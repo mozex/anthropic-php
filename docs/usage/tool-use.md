@@ -239,6 +239,48 @@ $reply = $client->messages()->toolRunner([
 
 To keep the notes somewhere else, extend `StoredMemoryTool` and implement its seven storage operations (`kind()`, `read()`, `write()`, `createFile()`, `remove()`, `move()`, and `children()`, which gives each entry's kind, size and whether it's a link in one call, so a listing on a remote store makes one request per directory). The commands, their texts and the path checks come with it. To run the commands yourself, against a database say, extend `MemoryTool` and implement `view()`, `create()`, `strReplace()`, `insert()`, `delete()` and `rename()`, throwing a `ToolError` with the text Claude should read. Extra definition keys, such as `cache_control`, go in the constructor's `$options`.
 
+## Running computer and browser toolsets
+
+The [computer](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool) and [browser](https://platform.claude.com/docs/en/agents-and-tools/tool-use/browser-use-tool) toolsets are one `tools` entry each, and Claude calls their members (`screenshot`, `left_click`, `navigate` ...) with `toolset_name` set to `computer` or `browser`. Extend `ComputerToolset` or `BrowserToolset`, override the members your machine or browser can run, and give it to the runner:
+
+```php
+use Anthropic\Tools\Toolsets\ComputerToolset;
+use Anthropic\Tools\Toolsets\Screenshot;
+use Anthropic\Tools\Toolsets\ToolsetCall;
+
+class Desktop extends ComputerToolset
+{
+    public function __construct(private Display $display)
+    {
+        parent::__construct();
+    }
+
+    protected function screenshot(ToolsetCall $call, array $input): Screenshot
+    {
+        return new Screenshot(base64_encode($this->display->capture()));
+    }
+
+    protected function leftClick(ToolsetCall $call, array $input): ?string
+    {
+        $this->display->click(...$input['coordinate']);
+
+        return null;
+    }
+}
+
+$reply = $client->messages()->toolRunner($parameters, [new Desktop($display)])->runUntilDone();
+```
+
+A member you don't override is sent to Claude as turned off, so it's never called. Each answer goes back with `toolset_name`: a click answers `Clicked.`, a screenshot as an image block, a browser call with the tabs in a `browser_state` block that `browserState()` (yours to write) reports after every call. Throw a `ToolError` to answer with an error Claude can act on, such as `Error: Failed to capture screenshot. Display may be locked or unavailable.`. A toolset runs its calls in Claude's order, and once one fails, the rest of that toolset's calls in the turn answer without running: `Not executed: an earlier action in this turn failed.` for the browser, `Not executed: an earlier computer action in this turn failed.` for the computer. In a streamed run with `runToolsEagerly`, a toolset's call starts while the reply streams only while none of that toolset's earlier calls was held or failed, so `confirm` can be asked mid-stream.
+
+Three hooks guard what runs, before a member does:
+
+- `confirm` (`fn (ToolsetCall $call): bool`) is asked before every call, and only `true` lets it run. For a browser call, `$call->tabUrl` and `$call->tabId` are the tab the call names (its `tab_id`), else the active one. It's required while a member that types (`type`, `key`, `hold_key` on the computer) or runs code or uploads (`javascript_exec`, `file_upload` on the browser, both off until `configs` turns them on) is served.
+- `urlPolicy` (`fn (ToolsetCall $call, string $url)`) gets each URL `navigate` goes to, as Claude wrote it. Return nothing to allow it, throw a `ToolError` to refuse. Any other exception refuses it too, without its message, which could hold the URL.
+- `filePolicy` decides what `file_upload` may send. Without one, every upload is refused; `new LocalFilePolicy([$uploads])` allows only files inside the directories you name, and the driver gets each path resolved, symlinks followed.
+
+`configs` turns members on or off (`['zoom' => ['enabled' => false]]`), and `toolConfigs` adds `cache_control` to the entry. A setup mistake, such as a `confirm` a toolset needs and lacks, or a `browserState()` that throws, is a `ToolsetException`, which stops the run. A toolset can't be added or removed mid-run with `addTools()`; give it in the runner's tools.
+
 ## Reading tool calls
 
 When Claude decides to use a tool, the response contains `tool_use` content blocks alongside any text:
@@ -344,6 +386,8 @@ foreach ($response->content as $block) {
 Send all results back in a single message.
 
 ## Computer and browser toolsets
+
+To run them with the tool runner, extend `ComputerToolset` or `BrowserToolset`: see [Running computer and browser toolsets](#running-computer-and-browser-toolsets).
 
 Computer use and browser use come as toolsets: one entry in `tools` gives Claude a family of member tools (`screenshot`, `left_click`, `navigate`, `read_page` and so on), which your code carries out. Neither needs a beta header:
 

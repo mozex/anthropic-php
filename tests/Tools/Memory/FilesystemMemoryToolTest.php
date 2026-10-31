@@ -44,20 +44,6 @@ function memoryCall(StoredMemoryTool $memory, array $input): array
     return $memory->result(['type' => 'tool_use', 'id' => 'toolu_01C4D5E6F7G8H9I0J1K2L3M4', 'name' => 'memory', 'input' => $input]);
 }
 
-/**
- * Links a directory: a junction on Windows, which needs no administrator, a symlink elsewhere.
- */
-function memoryLink(string $target, string $link): bool
-{
-    if (PHP_OS_FAMILY === 'Windows') {
-        exec('cmd /c mklink /J "'.$link.'" "'.$target.'" 2>NUL', $output, $code);
-
-        return $code === 0;
-    }
-
-    return @symlink($target, $link);
-}
-
 test('the definition is the docs\' entry, with the other keys given', function () {
     expect((new FilesystemMemoryTool($this->base))->toArray())->toBe(['type' => 'memory_20250818', 'name' => 'memory'])
         ->and((new FilesystemMemoryTool($this->base, ['cache_control' => ['type' => 'ephemeral']]))->toArray())->toBe(['type' => 'memory_20250818', 'name' => 'memory', 'cache_control' => ['type' => 'ephemeral']])

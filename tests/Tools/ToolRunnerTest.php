@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\ToolError;
+use Anthropic\Exceptions\ToolsetException;
 use Anthropic\Resources\Messages;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Testing\Blocks;
@@ -68,7 +69,7 @@ test('a call to a tool the runner has not, or a toolset member, answers with is_
 
     expect(runnerSent($fake)[1]['messages'][0]['content'])->toBe([
         ['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => "Error: Tool 'get_time' not found", 'is_error' => true],
-        ['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => "Error: Tool 'navigate' not found", 'is_error' => true, 'toolset_name' => 'browser'],
+        ['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => "Error: Toolset 'browser' member 'navigate' not found", 'is_error' => true, 'toolset_name' => 'browser'],
     ]);
 });
 
@@ -306,24 +307,23 @@ test('a handler without a name is sent as its definition and answers its toolset
         ->and($seen)->toBe([null]);
 });
 
-test('addTools() and removeTools() take a handler without a name too', function () {
-    $calls = runnerReply([[...Blocks::toolUse('screenshot'), 'toolset_name' => 'computer']]);
-    $fake = new ClientFake([runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'])]), $calls, $calls, runnerAnswer('msg_01XFDUDYJgAACzvnptvVoYEL')]);
-    $handler = new ScreenshotToolset;
-    $runner = $fake->messages()->toolRunner([...runnerParameters(), 'betas' => ['inline-tools-2026-09-15']], [runnerWeather()], thread: false);
-    $turn = 0;
+test('addTools() and removeTools() refuse a toolset, which a message can\'t define, as the SDKs do', function () {
+    $runner = (new ClientFake)->messages()->toolRunner(runnerParameters(), [runnerWeather()], thread: false);
 
-    foreach ($runner as $reply) {
-        match (++$turn) {
-            1 => $runner->addTools($handler),
-            3 => $runner->removeTools($handler),
-            default => null,
-        };
-    }
+    expect(fn () => $runner->addTools(new ScreenshotToolset))->toThrow(ToolsetException::class, "addTools() can't add the 'computer' toolset")
+        ->and(fn () => $runner->addTools(['type' => 'browser_toolset_20260801']))->toThrow(ToolsetException::class, "addTools() can't add the 'browser' toolset")
+        ->and(fn () => $runner->removeTools(new ScreenshotToolset))->toThrow(ToolsetException::class, "removeTools() can't remove the 'computer' toolset");
 
-    expect(runnerSent($fake)[1]['messages'][3]['content'])->toBe([['type' => 'tool_addition', 'tool' => ['type' => 'tool_definition', 'definition' => ['type' => 'computer_toolset_20260801']]]])
-        ->and(runnerSent($fake)[2]['messages'][5]['content'][0]['content'])->toBe('A screenshot.')
-        ->and(runnerSent($fake)[3]['messages'][7]['content'][0]['content'])->toBe("Error: Tool 'screenshot' not found");
+    $fake = new ClientFake([runnerAnswer()]);
+    $withToolset = $fake->messages()->toolRunner([...runnerParameters(), 'betas' => ['inline-tools-2026-09-15']], [runnerWeather(), new ScreenshotToolset], thread: false);
+
+    // refused by its name too, and a call with one toolset among its arguments changes nothing
+    expect(fn () => $withToolset->removeTools('get_weather', 'computer'))->toThrow(ToolsetException::class, "removeTools() can't remove the 'computer' toolset")
+        ->and(fn () => $withToolset->addTools(runnerSum(), new ScreenshotToolset))->toThrow(ToolsetException::class, "addTools() can't add the 'computer' toolset");
+
+    $withToolset->runUntilDone();
+
+    expect(array_column(runnerSent($fake)[0]['messages'], 'role'))->toBe(['user']);
 });
 
 test('removeTools() takes a tool, and a plain definition added takes the place of a runnable tool of its name', function () {

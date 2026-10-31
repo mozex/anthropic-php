@@ -78,6 +78,7 @@ arch('tools')->expect('Anthropic\Tools')->toOnlyUse([
     'Anthropic\Threads\MessageThread',
     'Anthropic\Exceptions\InvalidArgumentException',
     'Anthropic\Exceptions\ToolError',
+    'Anthropic\Exceptions\ToolsetException',
     'Anthropic\Responses\Messages\CreateResponseContent',
     'Anthropic\Schema',
     // the runner's spans

@@ -1,0 +1,488 @@
+<?php
+
+declare(strict_types=1);
+
+use Anthropic\Exceptions\ToolError;
+use Anthropic\Exceptions\ToolsetException;
+use Anthropic\Resources\Messages;
+use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Responses\Messages\CreateStreamedResponse;
+use Anthropic\Testing\ClientFake;
+use Anthropic\Tools\Toolsets\BrowserState;
+use Anthropic\Tools\Toolsets\BrowserToolset;
+use Anthropic\Tools\Toolsets\ComputerToolset;
+use Anthropic\Tools\Toolsets\FilePolicy;
+use Anthropic\Tools\Toolsets\LocalFilePolicy;
+use Anthropic\Tools\Toolsets\Navigation;
+use Anthropic\Tools\Toolsets\Screenshot;
+use Anthropic\Tools\Toolsets\Tab;
+use Anthropic\Tools\Toolsets\ToolsetCall;
+
+// The computer and browser pages' calls and results; the drivers are composed, the screenshot a PNG's signature.
+
+class DocsComputer extends ComputerToolset
+{
+    /** @var list<string> */
+    public array $ran = [];
+
+    public ?ToolError $failScreenshot = null;
+
+    protected function screenshot(ToolsetCall $call, array $input): Screenshot
+    {
+        $this->ran[] = 'screenshot';
+
+        return $this->failScreenshot === null ? new Screenshot('iVBORw0KGgo=') : throw $this->failScreenshot;
+    }
+
+    protected function leftClick(ToolsetCall $call, array $input): ?string
+    {
+        $this->ran[] = 'left_click';
+
+        return null;
+    }
+
+    protected function type(ToolsetCall $call, array $input): ?string
+    {
+        $this->ran[] = 'type';
+
+        return null;
+    }
+}
+
+class DocsBrowser extends BrowserToolset
+{
+    /** @var list<array<string, mixed>> */
+    public array $changes = [];
+
+    public bool $broken = false;
+
+    /** @var list<Tab> */
+    public array $tabs = [];
+
+    protected function browserState(ToolsetCall $call): BrowserState
+    {
+        if ($this->broken) {
+            throw new RuntimeException('the browser went away');
+        }
+
+        [$changes, $this->changes] = [$this->changes, []];
+
+        return new BrowserState($this->tabs === [] ? [new Tab('tab-1', 'https://example.com/docs', 'Documentation', true)] : $this->tabs, $changes);
+    }
+
+    protected function navigate(ToolsetCall $call, array $input): Navigation
+    {
+        return new Navigation($input['url']);
+    }
+
+    protected function readPage(ToolsetCall $call, array $input): string
+    {
+        return "link \"Documentation\" [ref_1]\nlink \"Getting started\" [ref_2]\ntextbox \"Search docs\" [ref_3]\nbutton \"Search\" [ref_4]\nlink \"Pricing\" [ref_5]";
+    }
+
+    protected function scrollTo(ToolsetCall $call, array $input): ?string
+    {
+        return null;
+    }
+
+    protected function newTab(ToolsetCall $call, array $input): Tab
+    {
+        $this->tabs = [new Tab('tab-1', 'https://example.com/docs', 'Documentation'), $tab = new Tab('tab-2', 'https://example.com/pricing', 'Pricing', true)];
+
+        return $tab;
+    }
+
+    protected function javascriptExec(ToolsetCall $call, array $input): string
+    {
+        return 'Documentation';
+    }
+
+    protected function fileUpload(ToolsetCall $call, array $input): ?string
+    {
+        return 'Uploaded '.count($input['paths'] ?? []).' file.';
+    }
+}
+
+/**
+ * @param  array<string, mixed>  $input
+ * @return array<string, mixed>
+ */
+function toolsetCall(string $toolset, string $name, array $input = [], string $id = 'toolu_01WkoTUvSHDzTBu2xnGk8Ep8'): array
+{
+    return ['type' => 'tool_use', 'id' => $id, 'name' => $name, 'toolset_name' => $toolset, 'input' => $input];
+}
+
+test('a computer toolset is one nameless entry, the members its driver doesn\'t serve sent as off, and type needs confirm', function () {
+    $computer = new DocsComputer(confirm: fn (): bool => true);
+    $configs = $computer->toArray()['configs'];
+
+    expect($computer->toArray()['type'])->toBe('computer_toolset_20260801')
+        ->and($computer->toArray())->not->toHaveKey('name')
+        ->and($configs)->not->toHaveKeys(['screenshot', 'left_click', 'type'])
+        ->and($configs['zoom'])->toBe(['enabled' => false])
+        ->and($configs)->toHaveCount(14)
+        ->and(fn () => new DocsComputer)->toThrow(ToolsetException::class, '["type"] requires a confirm callable: pass confirm: <callable>, or disable it in configs')
+        ->and((new DocsComputer(['type' => ['enabled' => false]]))->toArray()['configs']['type'])->toBe(['enabled' => false])
+        ->and(fn () => new DocsComputer(['zoom' => ['enabled' => true]], fn (): bool => true))->toThrow(ToolsetException::class, "configs enable 'zoom', which this toolset doesn't implement.")
+        ->and(fn () => new DocsComputer(['teleport' => ['enabled' => true]], fn (): bool => true))->toThrow(ToolsetException::class, "configs names 'teleport'");
+});
+
+test('a member\'s answer is its line or its image, toolset_name echoed, and every refusal Claude\'s to read', function () {
+    $asked = [];
+    $computer = new DocsComputer(confirm: function (ToolsetCall $call) use (&$asked): bool {
+        $asked[] = $call->member;
+
+        return $call->member !== 'type';
+    });
+
+    expect($computer->result(toolsetCall('computer', 'left_click', ['coordinate' => [512, 742]])))->toBe(['type' => 'tool_result', 'tool_use_id' => 'toolu_01WkoTUvSHDzTBu2xnGk8Ep8', 'toolset_name' => 'computer', 'content' => [['type' => 'text', 'text' => 'Clicked.']]])
+        ->and($computer->result(toolsetCall('computer', 'screenshot', [], 'toolu_017nJn3RgSCkTMwuZDb4uUov'))['content'])->toBe([['type' => 'image', 'source' => ['type' => 'base64', 'media_type' => 'image/png', 'data' => 'iVBORw0KGgo=']]])
+        ->and($computer->result(toolsetCall('computer', 'type', ['text' => 'cat pictures'])))->toMatchArray(['content' => [['type' => 'text', 'text' => "The user did not grant permission to run 'type'. Do not retry it unless the user asks you to."]], 'is_error' => true])
+        ->and($computer->result(toolsetCall('computer', 'zoom', ['region' => [0, 0, 10, 10]]))['content'][0]['text'])->toBe("The computer toolset member 'zoom' is not available in this environment.")
+        ->and($computer->result(toolsetCall('computer', "teleport'\ninjected"))['content'][0]['text'])->toBe("Error: unknown computer toolset member 'teleport injected'")
+        ->and($asked)->toBe(['left_click', 'screenshot', 'type'])
+        ->and($computer->ran)->toBe(['left_click', 'screenshot']);
+
+    $failing = new DocsComputer(confirm: fn (): bool => throw new RuntimeException('the prompt crashed'));
+
+    expect($failing->result(toolsetCall('computer', 'left_click'))['content'][0]['text'])->toBe("Permission to run 'left_click' could not be obtained (the confirmation prompt failed). Do not retry it unless the user asks you to.");
+});
+
+test('the runner stops a toolset\'s calls at its first failure in the turn, the others\' and other toolsets\' running on', function () {
+    $computer = new DocsComputer(confirm: fn (): bool => true);
+    $computer->failScreenshot = new ToolError('Error: Failed to capture screenshot. Display may be locked or unavailable.');
+    $fake = new ClientFake([
+        // composed: the computer page's screenshot, then a click and a browser call in the same turn
+        CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [
+            toolsetCall('computer', 'screenshot', [], 'toolu_017nJn3RgSCkTMwuZDb4uUov'),
+            toolsetCall('computer', 'left_click', ['coordinate' => [512, 742]]),
+            toolsetCall('browser', 'read_page', ['filter' => 'interactive'], 'toolu_01UvHU5cDyTZ2vXKf5wCkPqR'),
+        ]]),
+        CreateResponse::fake(),
+    ]);
+
+    $fake->messages()->toolRunner(runnerParameters(), [$computer, new DocsBrowser], thread: false)->runUntilDone();
+    $results = $fake->sent(Messages::class)[1]->args()[0]['messages'][2]['content'];
+
+    expect(array_column($results, 'content'))->toBe([
+        [['type' => 'text', 'text' => 'Error: Failed to capture screenshot. Display may be locked or unavailable.']],
+        'Not executed: an earlier computer action in this turn failed.',
+        $results[2]['content'],
+    ])
+        ->and($results[1])->toMatchArray(['is_error' => true, 'toolset_name' => 'computer'])
+        ->and($results[2]['content'][0]['text'])->toStartWith('link "Documentation" [ref_1]')
+        ->and($computer->ran)->toBe(['screenshot']);
+});
+
+test('a browser answer ends with its browser_state block, as the docs show it', function () {
+    $browser = new DocsBrowser;
+
+    expect($browser->result(toolsetCall('browser', 'navigate', ['url' => 'https://example.com/docs'], 'toolu_01NRLabsLyVHZPKxbKvkfSMn')))->toBe([
+        'type' => 'tool_result',
+        'tool_use_id' => 'toolu_01NRLabsLyVHZPKxbKvkfSMn',
+        'toolset_name' => 'browser',
+        'content' => [
+            ['type' => 'text', 'text' => 'Navigated to https://example.com/docs'],
+            ['type' => 'browser_state', 'tabs' => [['tab_id' => 'tab-1', 'title' => 'Documentation', 'url' => 'https://example.com/docs', 'active' => true]]],
+        ],
+    ])
+        // a model value holding a template's key stays as it is
+        ->and($browser->result(toolsetCall('browser', 'scroll_to', ['target' => ['type' => 'ref', 'ref' => '{ref}']]))['content'][0]['text'])->toBe('Scrolled to {ref}.')
+        ->and($browser->result(toolsetCall('browser', 'new_tab', ['url' => 'https://example.com/pricing']))['content'])->toBe([[
+            'type' => 'browser_state',
+            'tabs' => [['tab_id' => 'tab-1', 'title' => 'Documentation', 'url' => 'https://example.com/docs'], ['tab_id' => 'tab-2', 'title' => 'Pricing', 'url' => 'https://example.com/pricing', 'active' => true]],
+            'state_changes' => [['type' => 'tab_opened', 'tab_id' => 'tab-2']],
+        ]]);
+});
+
+test('an error answer carries no browser_state, its changes held for the next answer, and the SDKs\' own changes read as lines', function () {
+    $browser = new DocsBrowser(urlPolicy: fn (ToolsetCall $call, string $url) => str_starts_with($url, 'https://') ? null : throw new ToolError('Error: Navigation refused. Only http and https URLs are allowed.'));
+    $browser->changes = [['type' => 'download_started', 'download_id' => 'dl-1', 'url' => 'https://example.com/report.pdf'], ['type' => 'navigation_refused']];
+
+    $refused = $browser->result(toolsetCall('browser', 'navigate', ['url' => 'file:///etc/passwd']));
+    $next = $browser->result(toolsetCall('browser', 'read_page'));
+
+    expect($refused)->toMatchArray(['is_error' => true, 'content' => [['type' => 'text', 'text' => 'Error: Navigation refused. Only http and https URLs are allowed.'], ['type' => 'text', 'text' => 'A navigation was refused.']]])
+        ->and(end($next['content']))->toBe(['type' => 'browser_state', 'tabs' => [['tab_id' => 'tab-1', 'title' => 'Documentation', 'url' => 'https://example.com/docs', 'active' => true]], 'state_changes' => [['type' => 'download_started', 'download_id' => 'dl-1', 'url' => 'https://example.com/report.pdf']]])
+        ->and($browser->result(toolsetCall('browser', 'navigate', ['url' => 'BACK']))['content'][0]['text'])->toBe('Navigated to back');
+});
+
+test('a URL policy that fails refuses without its message, one that returns a value or a browserState() that throws stops the run', function () {
+    $throwing = new DocsBrowser(urlPolicy: fn (ToolsetCall $call, string $url) => throw new RuntimeException("can't reach {$url}"));
+    $predicate = new DocsBrowser(urlPolicy: fn (ToolsetCall $call, string $url): bool => false);
+    $broken = new DocsBrowser;
+    $broken->broken = true;
+
+    expect($throwing->result(toolsetCall('browser', 'navigate', ['url' => 'https://example.com/secret-token']))['content'][0]['text'])->toBe('refused by the URL policy')
+        ->and(fn () => $predicate->result(toolsetCall('browser', 'navigate', ['url' => 'https://example.com'])))->toThrow(ToolsetException::class, 'The URL policy must return nothing')
+        ->and(fn () => (new ClientFake([CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [toolsetCall('browser', 'read_page')]])]))->messages()->toolRunner(runnerParameters(), [$broken], thread: false)->runUntilDone())
+        ->toThrow(ToolsetException::class, 'browserState() failed');
+});
+
+test('file_upload refuses every upload without a file policy, and the local policy sends only resolved paths under its roots', function () {
+    $root = sys_get_temp_dir().DIRECTORY_SEPARATOR.'uploads-'.bin2hex(random_bytes(4));
+    mkdir($root);
+    file_put_contents($file = $root.DIRECTORY_SEPARATOR.'report.pdf', 'x');
+    $on = ['file_upload' => ['enabled' => true]];
+
+    try {
+        $unpoliced = new DocsBrowser($on, fn (): bool => true);
+        $policed = new DocsBrowser($on, fn (): bool => true, filePolicy: new LocalFilePolicy([$root]));
+
+        expect($unpoliced->result(toolsetCall('browser', 'file_upload', ['paths' => [$file]]))['content'][0]['text'])->toBe('file_upload has no configured upload roots')
+            ->and($policed->result(toolsetCall('browser', 'file_upload', ['paths' => [$file]]))['content'][1]['text'])->toBe('Uploaded 1 file.')
+            ->and($policed->result(toolsetCall('browser', 'file_upload', ['paths' => [__FILE__]]))['content'][0]['text'])->toBe('file_upload path is outside the configured upload roots')
+            ->and($policed->result(toolsetCall('browser', 'file_upload', ['paths' => [$root.DIRECTORY_SEPARATOR.'..'.DIRECTORY_SEPARATOR.'x']]))['content'][0]['text'])->toBe("file_upload path must not contain a '..' component")
+            ->and($policed->result(toolsetCall('browser', 'file_upload', ['paths' => 'report.pdf']))['content'][0]['text'])->toBe("invalid input for browser member 'file_upload': paths: expected a list of strings")
+            ->and(fn () => new DocsBrowser($on))->toThrow(ToolsetException::class, '["file_upload"] requires a confirm callable');
+    } finally {
+        unlink($file);
+        rmdir($root);
+    }
+});
+
+test('a streamed reply starts a toolset\'s call early only while none of its earlier calls is held or failed', function (bool $hold, array $early) {
+    $computer = new DocsComputer(confirm: fn (): bool => true);
+    $fake = new ClientFake([
+        CreateStreamedResponse::fake(CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [
+            toolsetCall('computer', 'left_click', ['coordinate' => [512, 742]]),
+            toolsetCall('computer', 'screenshot', [], 'toolu_017nJn3RgSCkTMwuZDb4uUov'),
+        ]])),
+        CreateStreamedResponse::fake(CreateResponse::fake()),
+    ]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$computer], thread: false, stream: true, runToolsEagerly: true);
+    $ranWhileStreaming = null;
+
+    foreach ($runner as $stream) {
+        $stream->onContentBlock(fn ($block) => $hold && $block->name === 'left_click' ? $runner->deferToolCall($block) : null);
+
+        foreach ($stream as $event) {
+            //
+        }
+
+        $ranWhileStreaming ??= $computer->ran;
+    }
+
+    // held, the click keeps the screenshot after it from starting early; either way both run once, in order
+    expect($ranWhileStreaming)->toBe($early)
+        ->and($computer->ran)->toBe(['left_click', 'screenshot']);
+})->with(['none held' => [false, ['left_click', 'screenshot']], 'the first held' => [true, []]]);
+
+test('confirm and the URL policy see the tab the call names, and a ToolsetException from confirm stops the run', function () {
+    $seen = [];
+    $browser = new DocsBrowser(
+        ['javascript_exec' => ['enabled' => true]],
+        function (ToolsetCall $call) use (&$seen): bool {
+            $seen[] = [$call->member, $call->tabId, $call->tabUrl];
+
+            return false;
+        },
+        urlPolicy: function (ToolsetCall $call, string $url) use (&$seen): void {
+            $seen[] = ['policy', $call->tabId, $call->tabUrl];
+        },
+    );
+    $browser->tabs = [new Tab('tab-1', 'https://app.example.com/', 'App', true), new Tab('tab-2', 'https://evil.example.net/', 'Other')];
+    // the first report, which the next calls' tabs come from
+    $browser->result(toolsetCall('browser', 'read_page'));
+    $seen = [];
+
+    $browser->result(toolsetCall('browser', 'javascript_exec', ['text' => 'document.title', 'tab_id' => 'tab-2']));
+    $browser->result(toolsetCall('browser', 'navigate', ['url' => 'https://example.com', 'tab_id' => 'tab-2']));
+    $browser->result(toolsetCall('browser', 'read_page'));
+
+    expect($seen)->toBe([
+        ['javascript_exec', 'tab-2', 'https://evil.example.net/'],
+        ['policy', 'tab-2', 'https://evil.example.net/'],
+        ['navigate', 'tab-2', 'https://evil.example.net/'],
+        ['read_page', 'tab-1', 'https://app.example.com/'],
+    ]);
+
+    $stopping = new DocsComputer(confirm: fn (): bool => throw new ToolsetException('the approvals service is misconfigured'));
+
+    expect(fn () => $stopping->result(toolsetCall('computer', 'left_click')))->toThrow(ToolsetException::class, 'misconfigured');
+});
+
+test('a tab member answers one browser_state block, its lines and other tabs\' openings held for the next answer', function () {
+    $browser = new DocsBrowser;
+    $browser->changes = [['type' => 'tab_opened', 'tab_id' => 'tab-1'], ['type' => 'dialog_dismissed', 'kind' => 'alert', 'message' => 'say "hi"']];
+
+    $tab = $browser->result(toolsetCall('browser', 'new_tab'));
+    $next = $browser->result(toolsetCall('browser', 'read_page'));
+
+    expect($tab['content'])->toHaveCount(1)
+        ->and($tab['content'][0]['state_changes'])->toBe([['type' => 'tab_opened', 'tab_id' => 'tab-2']])
+        ->and($next['content'][1])->toBe(['type' => 'text', 'text' => 'An alert dialog "say \"hi\"" was dismissed.'])
+        ->and(end($next['content'])['state_changes'])->toBe([['type' => 'tab_opened', 'tab_id' => 'tab-1']]);
+});
+
+test('a download\'s path reaches Claude only on a finished one the file policy shows, and a failing policy hides it', function () {
+    $downloads = sys_get_temp_dir().DIRECTORY_SEPARATOR.'downloads-'.bin2hex(random_bytes(4));
+    mkdir($downloads);
+    file_put_contents($file = $downloads.DIRECTORY_SEPARATOR.'report.pdf', 'x');
+    $failing = new class implements FilePolicy
+    {
+        public function uploadPaths(array $paths): array
+        {
+            return $paths;
+        }
+
+        public function allowsDocument(string $documentId): bool
+        {
+            return false;
+        }
+
+        public function showsDownload(string $path): bool
+        {
+            throw new RuntimeException("stat failed for {$path}");
+        }
+    };
+
+    try {
+        $shown = new DocsBrowser(filePolicy: new LocalFilePolicy([], $downloads, exposeDownloadPaths: true));
+        $hidden = new DocsBrowser(filePolicy: $failing);
+
+        foreach ([$shown, $hidden] as $browser) {
+            $browser->changes = [
+                ['type' => 'download_completed', 'download_id' => 'dl-1', 'url' => 'https://example.com/report.pdf', 'path' => $file],
+                ['type' => 'download_failed', 'download_id' => 'dl-2', 'url' => "https://example.com/\nx", 'path' => '/tmp/f.crdownload', 'error' => "net\nerror"],
+            ];
+        }
+
+        expect(end($shown->result(toolsetCall('browser', 'read_page'))['content'])['state_changes'])->toBe([
+            ['type' => 'download_completed', 'download_id' => 'dl-1', 'url' => 'https://example.com/report.pdf', 'path' => $file],
+            ['type' => 'download_failed', 'download_id' => 'dl-2', 'url' => 'https://example.com/ x', 'error' => 'net error'],
+        ])
+            ->and(end($hidden->result(toolsetCall('browser', 'read_page'))['content'])['state_changes'][0])->not->toHaveKey('path');
+    } finally {
+        unlink($file);
+        rmdir($downloads);
+    }
+});
+
+test('the local file policy refuses a link out of a root, a UNC path, and a download directory among the uploads', function () {
+    $base = sys_get_temp_dir().DIRECTORY_SEPARATOR.'policy-'.bin2hex(random_bytes(4));
+    mkdir($uploads = $base.DIRECTORY_SEPARATOR.'uploads', 0700, true);
+    mkdir($outside = $base.DIRECTORY_SEPARATOR.'outside');
+    file_put_contents($outside.DIRECTORY_SEPARATOR.'secret.txt', 'secret');
+    $policy = new LocalFilePolicy([$uploads]);
+
+    try {
+        expect(fn () => $policy->uploadPaths(['\\\\attacker\\share\\x']))->toThrow(ToolError::class, 'outside the configured upload roots')
+            ->and(fn () => new LocalFilePolicy([$uploads], $uploads.DIRECTORY_SEPARATOR.'downloads'))->toThrow(ToolsetException::class, 'download directory');
+
+        if (! memoryLink($outside, $uploads.DIRECTORY_SEPARATOR.'link')) {
+            $this->markTestSkipped('This system can\'t link directories.');
+        }
+
+        expect(fn () => $policy->uploadPaths([$uploads.DIRECTORY_SEPARATOR.'link'.DIRECTORY_SEPARATOR.'secret.txt']))->toThrow(ToolError::class, 'outside the configured upload roots');
+    } finally {
+        set_error_handler(fn (): bool => true);
+        @rmdir($uploads.DIRECTORY_SEPARATOR.'link') || @unlink($uploads.DIRECTORY_SEPARATOR.'link');
+        restore_error_handler();
+        unlink($outside.DIRECTORY_SEPARATOR.'secret.txt');
+        rmdir($outside);
+        rmdir($uploads);
+        rmdir($base);
+    }
+});
+
+test('an execute() override serves every member and still runs confirm first; a member configs turns off is not permitted', function () {
+    $asked = [];
+    $all = new class(confirm: function (ToolsetCall $call) use (&$asked): bool {
+        $asked[] = $call->member;
+
+        return true;
+    }) extends ComputerToolset
+    {
+        protected function execute(ToolsetCall $call): mixed
+        {
+            return in_array($call->member, ['screenshot', 'zoom'], true) ? new Screenshot('iVBORw0KGgo=') : null;
+        }
+    };
+    $off = new DocsComputer(['left_click' => ['enabled' => false]], fn (): bool => true, ['cache_control' => ['type' => 'ephemeral']]);
+
+    expect($all->toArray())->toBe(['type' => 'computer_toolset_20260801'])
+        ->and($all->result(toolsetCall('computer', 'mouse_move', ['coordinate' => [1, 2]]))['content'])->toBe([['type' => 'text', 'text' => 'Moved the mouse.']])
+        ->and($all->result(toolsetCall('computer', 'zoom', ['region' => [0, 0, 1, 1]]))['content'][0]['type'])->toBe('image')
+        ->and($asked)->toBe(['mouse_move', 'zoom'])
+        ->and($off->result(toolsetCall('computer', 'left_click'))['content'][0]['text'])->toBe("The 'left_click' action is not permitted by this application's permissions and cannot be used in this session.")
+        ->and($off->toArray()['cache_control'])->toBe(['type' => 'ephemeral']);
+});
+
+test('a toolset nobody handles halts nothing, and a browser\'s skipped call reads the browser\'s text and reaches onToolCall()', function () {
+    $seen = [];
+    $browser = new class extends DocsBrowser
+    {
+        protected function readPage(ToolsetCall $call, array $input): string
+        {
+            throw new ToolError('Error: ref_3 is stale or not found on the current page. Re-read the page to get fresh references.');
+        }
+    };
+    $fake = new ClientFake([
+        CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [
+            toolsetCall('computer', 'screenshot', [], 'toolu_017nJn3RgSCkTMwuZDb4uUov'),
+            toolsetCall('computer', 'left_click'),
+            toolsetCall('browser', 'read_page', [], 'toolu_01UvHU5cDyTZ2vXKf5wCkPqR'),
+            toolsetCall('browser', 'scroll_to', ['target' => ['type' => 'ref', 'ref' => 'ref_2']], 'toolu_01NRLabsLyVHZPKxbKvkfSMn'),
+        ]]),
+        CreateResponse::fake(),
+    ]);
+
+    $fake->messages()->toolRunner(runnerParameters(), [$browser], thread: false)
+        ->onToolCall(function (array $call, array $result) use (&$seen): void {
+            $seen[] = is_string($result['content']) ? $result['content'] : $result['content'][0]['text'];
+        })
+        ->runUntilDone();
+
+    expect($seen)->toBe([
+        "Error: Toolset 'computer' member 'screenshot' not found",
+        "Error: Toolset 'computer' member 'left_click' not found",
+        'Error: ref_3 is stale or not found on the current page. Re-read the page to get fresh references.',
+        'Not executed: an earlier action in this turn failed.',
+    ]);
+});
+
+test('a toolset\'s call that fails while the reply streams keeps the rest of its calls from starting, and they answer Not executed', function () {
+    $computer = new DocsComputer(confirm: fn (): bool => true);
+    $computer->failScreenshot = new ToolError('Error: Failed to capture screenshot. Display may be locked or unavailable.');
+    $fake = new ClientFake([
+        CreateStreamedResponse::fake(CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [
+            toolsetCall('computer', 'screenshot', [], 'toolu_017nJn3RgSCkTMwuZDb4uUov'),
+            toolsetCall('computer', 'left_click', ['coordinate' => [512, 742]]),
+        ]])),
+        CreateStreamedResponse::fake(CreateResponse::fake()),
+    ]);
+    $ranWhileStreaming = null;
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$computer], thread: false, stream: true, runToolsEagerly: true);
+
+    foreach ($runner as $stream) {
+        foreach ($stream as $event) {
+            //
+        }
+
+        $ranWhileStreaming ??= $computer->ran;
+    }
+
+    expect($ranWhileStreaming)->toBe(['screenshot'])
+        ->and($computer->ran)->toBe(['screenshot'])
+        ->and($fake->sent(Messages::class)[1]->args()[0]['messages'][2]['content'][1]['content'])->toBe('Not executed: an earlier computer action in this turn failed.');
+});
+
+test('the local file policy takes a relative path, and one with . parts or doubled separators, that is under a root', function () {
+    $base = sys_get_temp_dir().DIRECTORY_SEPARATOR.'relative-'.bin2hex(random_bytes(4));
+    mkdir($base.DIRECTORY_SEPARATOR.'uploads', 0700, true);
+    file_put_contents($file = $base.DIRECTORY_SEPARATOR.'uploads'.DIRECTORY_SEPARATOR.'r.pdf', 'x');
+    $working = (string) getcwd();
+    chdir($base);
+
+    try {
+        $policy = new LocalFilePolicy(['uploads']);
+
+        expect($policy->uploadPaths(['./uploads/r.pdf', $base.'/./uploads/r.pdf', $base.'//uploads/r.pdf', 'uploads/r.pdf']))->toBe([realpath($file), realpath($file), realpath($file), realpath($file)]);
+    } finally {
+        chdir($working);
+        unlink($file);
+        rmdir($base.DIRECTORY_SEPARATOR.'uploads');
+        rmdir($base);
+    }
+});

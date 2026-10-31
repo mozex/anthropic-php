@@ -8,6 +8,7 @@ use Anthropic\Contracts\Resources\MessagesContract;
 use Anthropic\Contracts\ToolContract;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\ToolError;
+use Anthropic\Exceptions\ToolsetException;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
@@ -521,14 +522,26 @@ abstract class BaseToolRunner implements IteratorAggregate
      * Gives Claude more tools without changing `tools`, which would miss the prompt cache: a tool the runner answers
      * runs at once, even for a call in the reply being handled, and its definition goes with the next request in a
      * `system` message. A plain definition is sent as given and never run, and takes the place of a runnable tool of
-     * the same name. Pass the `inline-tools-2026-09-15` beta in `betas`; the runner doesn't add it.
+     * the same name. Pass the `inline-tools-2026-09-15` beta in `betas`; the runner doesn't add it. A computer or
+     * browser toolset can't be added (a message can't define one, the docs say): it throws a `ToolsetException`, and
+     * nothing of the call is added.
      *
      * @param  ToolContract|array<array-key, mixed>  ...$tools
      */
     public function addTools(ToolContract|array ...$tools): void
     {
-        foreach ($tools as $tool) {
-            $definition = $tool instanceof ToolContract ? $tool->toArray() : $tool;
+        $definitions = array_map(fn (ToolContract|array $tool): array => $tool instanceof ToolContract ? $tool->toArray() : $tool, $tools);
+
+        foreach ($definitions as $definition) {
+            $family = self::toolsetFamily($definition);
+
+            if ($family !== null) {
+                throw new ToolsetException("addTools() can't add the '".self::quotedName($family)."' toolset: a tool runner's toolsets come only from its tools param; change them with setMessagesParams(), or build a new runner");
+            }
+        }
+
+        foreach ($tools as $index => $tool) {
+            $definition = $definitions[$index];
             $name = is_string($definition['name'] ?? null) ? $definition['name'] : null;
 
             if ($name !== null && $tool instanceof ToolContract) {
@@ -538,7 +551,7 @@ abstract class BaseToolRunner implements IteratorAggregate
             } elseif ($name !== null) {
                 unset($this->runnable[$name]);
             } elseif ($tool instanceof ToolContract && ! in_array($tool, $this->unnamed, true)) {
-                // a toolset's handler: answered by handles(), never by name
+                // a nameless handler that isn't a toolset's: answered by handles(), never by name
                 $this->unnamed[] = $tool;
             }
 
@@ -548,13 +561,33 @@ abstract class BaseToolRunner implements IteratorAggregate
 
     /**
      * Takes tools away from Claude without changing `tools`: they stop being run at once, even for a call in the reply
-     * being handled, and `addTools()` brings one back. Pass the `inline-tools-2026-09-15` beta in `betas`. A handler
-     * without a name (a toolset's) only stops being run, since no `tool_removal` can name it.
+     * being handled, and `addTools()` brings one back. Pass the `inline-tools-2026-09-15` beta in `betas`. A toolset, or a
+     * name a toolset of the runner's goes by (`computer`), can't be removed: it throws a `ToolsetException`, and nothing
+     * of the call is removed. A nameless handler that isn't a toolset's only stops being run, since no `tool_removal`
+     * can name it.
      *
      * @param  ToolContract|string  ...$tools  the tools, or their names
      */
     public function removeTools(ToolContract|string ...$tools): void
     {
+        $families = [];
+
+        foreach ([...$this->tools, ...$this->unnamed] as $tool) {
+            $family = self::toolsetFamily($tool instanceof ToolContract ? $tool->toArray() : $tool);
+
+            if ($family !== null) {
+                $families[$family] = true;
+            }
+        }
+
+        foreach ($tools as $tool) {
+            $family = $tool instanceof ToolContract ? self::toolsetFamily($tool->toArray()) : (isset($families[$tool]) ? $tool : null);
+
+            if ($family !== null) {
+                throw new ToolsetException("removeTools() can't remove the '".self::quotedName($family)."' toolset: a tool runner's toolsets come only from its tools param; remove it there with setMessagesParams(), or build a new runner without it");
+            }
+        }
+
         foreach ($tools as $tool) {
             $name = $tool instanceof ToolContract ? $tool->toArray()['name'] ?? null : $tool;
 
@@ -638,11 +671,13 @@ abstract class BaseToolRunner implements IteratorAggregate
      * Runs a call of the current reply now, before the reply is done, unless it has run: the result waits for the loop.
      *
      * @param  array<array-key, mixed>  $call
+     * @return array<string, mixed>
      */
-    protected function startCall(array $call): void
+    protected function startCall(array $call): array
     {
         $id = is_string($call['id'] ?? null) ? $call['id'] : '';
-        $this->ran[$id] ??= $this->run($call, $this->availableToolNames());
+
+        return $this->ran[$id] ??= $this->run($call, $this->availableToolNames());
     }
 
     /**
@@ -762,12 +797,31 @@ abstract class BaseToolRunner implements IteratorAggregate
         }
 
         $available = $this->availableToolNames();
+        $failed = [];
+        $results = [];
 
-        return array_map(function (array $call) use ($available): array {
+        foreach ($calls as $call) {
             $id = is_string($call['id'] ?? null) ? $call['id'] : '';
+            $family = is_string($call['toolset_name'] ?? null) ? $call['toolset_name'] : null;
 
-            return $this->ran[$id] ??= $this->run($call, $available);
-        }, $calls);
+            // a toolset's calls run in Claude's order, and stop at its first failure in the turn, as the SDKs' runners do
+            if ($family !== null && isset($failed[$family]) && ! isset($this->ran[$id])) {
+                $results[] = $this->ran[$id] = $this->notify($call, self::errorResult($call, $family === 'computer' ? 'Not executed: an earlier computer action in this turn failed.' : 'Not executed: an earlier action in this turn failed.'), null);
+
+                continue;
+            }
+
+            $result = $this->ran[$id] ??= $this->run($call, $available);
+
+            // a toolset nobody handles (its not-found answer) halts nothing
+            if ($family !== null && ($result['is_error'] ?? false) === true && $this->handler($call, $available) !== null) {
+                $failed[$family] = true;
+            }
+
+            $results[] = $result;
+        }
+
+        return $results;
     }
 
     /**
@@ -778,25 +832,18 @@ abstract class BaseToolRunner implements IteratorAggregate
     private function run(array $call, array $available): array
     {
         $name = is_string($call['name'] ?? null) ? $call['name'] : '';
-        $candidates = isset($available[$name], $this->runnable[$name]) ? [$this->runnable[$name], ...$this->unnamed] : $this->unnamed;
-        $tool = null;
-
-        foreach ($candidates as $candidate) {
-            if ($candidate->handles($call)) {
-                $tool = $candidate;
-
-                break;
-            }
-        }
-
+        $tool = $this->handler($call, $available);
         $error = null;
 
         if ($tool === null) {
-            $result = self::errorResult($call, "Error: Tool '{$name}' not found");
+            $result = self::errorResult($call, is_string($call['toolset_name'] ?? null) ? "Error: Toolset '".self::quotedName($call['toolset_name'])."' member '".self::quotedName($name)."' not found" : "Error: Tool '{$name}' not found");
         } else {
             $answer = function () use ($tool, $call, &$error): array {
                 try {
                     return $tool->result($call);
+                } catch (ToolsetException $e) {
+                    // a toolset set up or driven wrong: the run stops, as the SDKs' toolset usage errors stop it
+                    throw $e;
                 } catch (ToolError $e) {
                     // a handler's answer, as `Tool::result()` makes it: its content, and no exception for onToolCall()
                     return self::errorResult($call, $e->resultContent());
@@ -811,11 +858,55 @@ abstract class BaseToolRunner implements IteratorAggregate
             $result = $this->spans?->toolCall($call, $tool->toArray(), $answer) ?? $answer();
         }
 
+        return $this->notify($call, $result, $error);
+    }
+
+    /**
+     * Hands every answered call to the onToolCall() callbacks, one a toolset skipped after an earlier failure too.
+     *
+     * @param  array<array-key, mixed>  $call
+     * @param  array<string, mixed>  $result
+     * @return array<string, mixed>
+     */
+    private function notify(array $call, array $result, ?Throwable $error): array
+    {
         foreach ($this->onToolCall as $callback) {
             $callback($call, $result, $error);
         }
 
         return $result;
+    }
+
+    /**
+     * A name from Claude, for a refusal's text: one line, quotes and runs of spaces folded, at most 200 characters.
+     */
+    private static function quotedName(string $name): string
+    {
+        $name = (string) preg_replace('/[\p{Cc}\x{061C}\x{2028}\x{2029}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]+/u', ' ', preg_match('//u', $name) === 1 ? $name : '?');
+
+        $name = trim((string) preg_replace("/['\\s]+/u", ' ', $name));
+
+        return preg_match('/^.{0,200}/us', $name, $match) === 1 ? $match[0] : $name;
+    }
+
+    /**
+     * The tool a call goes to: the available one of its name, then the first unnamed handler (a toolset's) that takes it.
+     *
+     * @param  array<array-key, mixed>  $call
+     * @param  array<string, true>|null  $available
+     */
+    private function handler(array $call, ?array $available = null): ?ToolContract
+    {
+        $available ??= $this->availableToolNames();
+        $name = is_string($call['name'] ?? null) ? $call['name'] : '';
+
+        foreach (isset($available[$name], $this->runnable[$name]) ? [$this->runnable[$name], ...$this->unnamed] : $this->unnamed as $candidate) {
+            if ($candidate->handles($call)) {
+                return $candidate;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -830,6 +921,16 @@ abstract class BaseToolRunner implements IteratorAggregate
         $toolset = is_string($call['toolset_name'] ?? null) ? ['toolset_name' => $call['toolset_name']] : [];
 
         return ['type' => 'tool_result', 'tool_use_id' => is_string($call['id'] ?? null) ? $call['id'] : '', 'content' => $content, 'is_error' => true, ...$toolset];
+    }
+
+    /**
+     * The family of a toolset's definition (`browser` for `browser_toolset_20260801`), or null for any other tool.
+     *
+     * @param  array<array-key, mixed>  $definition
+     */
+    private static function toolsetFamily(array $definition): ?string
+    {
+        return is_string($definition['type'] ?? null) && preg_match('/^([a-z]+)_toolset_\d{8}$/', $definition['type'], $match) === 1 ? $match[1] : null;
     }
 
     /**

@@ -71,6 +71,13 @@ class StreamingToolRunner extends BaseToolRunner
     private bool $over = false;
 
     /**
+     * The toolsets whose later calls in the reply wait for it, one of their calls having been held or having failed.
+     *
+     * @var array<string, true>
+     */
+    private array $waiting = [];
+
+    /**
      * @param  array<string, mixed>  $parameters  the fields of `create()`, with `messages` as the start of the history
      * @param  list<ToolContract|array<array-key, mixed>>  $tools  tools the runner answers, and plain definitions it only sends
      * @param  MessageThread|bool  $thread  a thread of your own to run over, true for one of its own, false for none
@@ -245,7 +252,7 @@ class StreamingToolRunner extends BaseToolRunner
     private function resetTurn(): void
     {
         $this->closed = null;
-        $this->ready = $this->streamed = $this->held = $this->types = [];
+        $this->ready = $this->streamed = $this->held = $this->types = $this->waiting = [];
         $this->fallback = false;
     }
 
@@ -260,10 +267,22 @@ class StreamingToolRunner extends BaseToolRunner
 
         foreach ($this->ready as $call) {
             $id = is_string($call['id'] ?? null) ? $call['id'] : '';
+            $family = is_string($call['toolset_name'] ?? null) ? $call['toolset_name'] : null;
 
-            // a toolset runs its calls in Claude's order, so they wait for the reply
-            if (! isset($this->held[$id]) && ! is_string($call['toolset_name'] ?? null)) {
-                $this->startCall($call);
+            // a toolset runs its calls in Claude's order and stops at its first failure, so once one of its calls is
+            // held or fails, its later calls wait for the reply
+            if (isset($this->held[$id]) || ($family !== null && isset($this->waiting[$family]))) {
+                if ($family !== null) {
+                    $this->waiting[$family] = true;
+                }
+
+                continue;
+            }
+
+            $result = $this->startCall($call);
+
+            if ($family !== null && ($result['is_error'] ?? false) === true) {
+                $this->waiting[$family] = true;
             }
         }
 
