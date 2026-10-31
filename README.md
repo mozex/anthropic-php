@@ -21,6 +21,7 @@ A community-maintained PHP SDK for the [Anthropic API](https://platform.claude.c
   - [Messages](https://mozex.dev/docs/anthropic-php/v1/usage/messages)
   - [Streaming](https://mozex.dev/docs/anthropic-php/v1/usage/streaming)
   - [Tool Use](https://mozex.dev/docs/anthropic-php/v1/usage/tool-use)
+  - [Structured Output](https://mozex.dev/docs/anthropic-php/v1/usage/structured-output)
   - [Thinking](https://mozex.dev/docs/anthropic-php/v1/usage/thinking)
   - [Server Tools](https://mozex.dev/docs/anthropic-php/v1/usage/server-tools)
   - [Citations](https://mozex.dev/docs/anthropic-php/v1/usage/citations)

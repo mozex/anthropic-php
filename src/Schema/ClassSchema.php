@@ -1,0 +1,307 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Anthropic\Schema;
+
+use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Schema\Attributes\Constraints;
+use Anthropic\Schema\Attributes\Description;
+use Anthropic\Schema\Attributes\ListOf;
+use BackedEnum;
+use DateTime;
+use DateTimeImmutable;
+use DateTimeInterface;
+use ReflectionAttribute;
+use ReflectionClass;
+use ReflectionEnum;
+use ReflectionNamedType;
+use ReflectionParameter;
+use ReflectionUnionType;
+use UnitEnum;
+
+/**
+ * A class's JSON schema, from its constructor's parameters, and the class built back from a reply. Each parameter is a
+ * property: `string`, `int`, `float`, `bool`, a backed enum, a `DateTimeInterface` (a `date-time` string), another
+ * such class, or an `array` typed by `#[ListOf]` or a `@param list<...>` (a scalar or a fully qualified class). One
+ * that's nullable or has a default is optional, so a reply can leave it out. `#[Description]` and `#[Constraints]`
+ * add to its schema.
+ *
+ * @internal
+ */
+class ClassSchema
+{
+    private const SCALARS = ['string' => 'string', 'int' => 'integer', 'float' => 'number', 'bool' => 'boolean'];
+
+    /**
+     * @param  class-string  $class
+     * @param  array<class-string, true>  $visiting  the classes above this one, so a class that holds itself throws
+     * @return array<string, mixed>
+     */
+    public static function of(string $class, array $visiting = []): array
+    {
+        if (isset($visiting[$class])) {
+            throw new InvalidArgumentException("[{$class}] holds itself: the API takes no recursive schema.");
+        }
+
+        $visiting[$class] = true;
+        $reflection = new ReflectionClass($class);
+
+        if (! $reflection->isInstantiable()) {
+            throw new InvalidArgumentException("[{$class}] can't be built from a reply: it can't be instantiated (abstract, an interface, an enum or a constructor that isn't public).");
+        }
+
+        $properties = [];
+        $required = [];
+
+        foreach ($reflection->getConstructor()?->getParameters() ?? [] as $parameter) {
+            if ($parameter->isVariadic()) {
+                throw new InvalidArgumentException("[{$class}::\${$parameter->getName()}] is variadic: a schema property holds one value, so make it an array.");
+            }
+
+            $properties[$parameter->getName()] = self::property($class, $parameter, $visiting);
+
+            if (! $parameter->isOptional() && ! $parameter->allowsNull()) {
+                $required[] = $parameter->getName();
+            }
+        }
+
+        if ($properties === []) {
+            throw new InvalidArgumentException("[{$class}] needs constructor parameters to make a schema of.");
+        }
+
+        return [
+            'type' => 'object',
+            ...self::description($reflection->getAttributes(Description::class)),
+            'properties' => $properties,
+            'required' => $required,
+            'additionalProperties' => false,
+        ];
+    }
+
+    /**
+     * The class, built from a reply the schema validated.
+     *
+     * @template T of object
+     *
+     * @param  class-string<T>  $class
+     * @param  array<array-key, mixed>  $data
+     * @return T
+     */
+    public static function hydrate(string $class, array $data): object
+    {
+        $arguments = [];
+
+        foreach ((new ReflectionClass($class))->getConstructor()?->getParameters() ?? [] as $parameter) {
+            $name = $parameter->getName();
+
+            if (array_key_exists($name, $data)) {
+                $arguments[$name] = self::value($parameter, $data[$name]);
+            } elseif (! $parameter->isOptional() && $parameter->allowsNull()) {
+                $arguments[$name] = null;
+            }
+        }
+
+        return new $class(...$arguments);
+    }
+
+    /**
+     * @param  array<class-string, true>  $visiting
+     * @return array<string, mixed>
+     */
+    private static function property(string $class, ReflectionParameter $parameter, array $visiting): array
+    {
+        $type = self::type($class, $parameter);
+        $schema = $type === 'array'
+            ? ['type' => 'array', 'items' => self::schemaOf(self::itemType($class, $parameter), $class, $parameter, $visiting)]
+            : self::schemaOf($type, $class, $parameter, $visiting);
+
+        $constraints = $parameter->getAttributes(Constraints::class)[0] ?? null;
+        $schema = [...$schema, ...self::description($parameter->getAttributes(Description::class)), ...($constraints?->newInstance()->toArray() ?? [])];
+
+        $default = $parameter->isDefaultValueAvailable() ? $parameter->getDefaultValue() : null;
+
+        if ($default instanceof BackedEnum || is_scalar($default)) {
+            $schema['default'] = $default instanceof BackedEnum ? $default->value : $default;
+        }
+
+        return $schema;
+    }
+
+    /**
+     * @param  array<class-string, true>  $visiting
+     * @return array<string, mixed>
+     */
+    private static function schemaOf(string $type, string $class, ReflectionParameter $parameter, array $visiting): array
+    {
+        if (isset(self::SCALARS[$type])) {
+            return ['type' => self::SCALARS[$type]];
+        }
+
+        // a subclass is built through createFromInterface(), which skips its constructor, so only an abstract one can't be
+        if (strcasecmp($type, DateTimeInterface::class) === 0
+            || ((is_a($type, DateTime::class, true) || is_a($type, DateTimeImmutable::class, true)) && ! (new ReflectionClass($type))->isAbstract())) {
+            return ['type' => 'string', 'format' => 'date-time'];
+        }
+
+        if (is_a($type, DateTimeInterface::class, true)) {
+            throw new InvalidArgumentException("[{$class}::\${$parameter->getName()}] is a [{$type}], which a reply can't be built as: use DateTimeInterface, DateTimeImmutable, DateTime or a class extending one.");
+        }
+
+        if (enum_exists($type)) {
+            $enum = new ReflectionEnum($type);
+
+            if (! $enum->isBacked()) {
+                throw new InvalidArgumentException("[{$class}::\${$parameter->getName()}] is a pure enum: only a backed enum has values a schema can list.");
+            }
+
+            $backing = $enum->getBackingType();
+
+            /** @var class-string<BackedEnum> $type */
+            return ['type' => $backing instanceof ReflectionNamedType && $backing->getName() === 'int' ? 'integer' : 'string', 'enum' => array_map(fn (BackedEnum $case): int|string => $case->value, $type::cases())];
+        }
+
+        if (class_exists($type)) {
+            return self::of($type, $visiting);
+        }
+
+        throw new InvalidArgumentException("[{$class}::\${$parameter->getName()}] is a [{$type}], which has no schema: use a scalar, a backed enum, a date, a class or a typed array.");
+    }
+
+    /**
+     * The parameter's one type, its null left out.
+     */
+    private static function type(string $class, ReflectionParameter $parameter): string
+    {
+        $type = $parameter->getType();
+        $types = match (true) {
+            $type instanceof ReflectionUnionType => $type->getTypes(),
+            $type === null => [],
+            default => [$type],
+        };
+        $names = [];
+
+        foreach ($types as $named) {
+            if ($named instanceof ReflectionNamedType && $named->getName() !== 'null') {
+                $names[] = $named->getName();
+            }
+        }
+
+        if (count($names) !== 1 || $names[0] === 'mixed') {
+            throw new InvalidArgumentException("[{$class}::\${$parameter->getName()}] needs one type, besides null, for a schema.");
+        }
+
+        return $names[0];
+    }
+
+    /**
+     * What an array holds: `#[ListOf]`, else `list<...>`, `non-empty-list<...>`, `array<int, ...>` or `...[]` (with or
+     * without `|null`) from the constructor's `@param`, a scalar or a fully qualified class (a short name can't be
+     * resolved without the file's imports).
+     */
+    private static function itemType(string $class, ReflectionParameter $parameter): string
+    {
+        $listOf = $parameter->getAttributes(ListOf::class)[0] ?? null;
+
+        if ($listOf !== null) {
+            return self::normalize($listOf->newInstance()->type);
+        }
+
+        $doc = (string) $parameter->getDeclaringFunction()->getDocComment();
+        $name = preg_quote($parameter->getName(), '/');
+
+        if (preg_match('/@param\s+\??(?:null\|)?(?:(?:non-empty-)?list<\s*([\\\\\w]+)\s*>|array<\s*int\s*,\s*([\\\\\w]+)\s*>|([\\\\\w]+)\[\])(?:\|null)?\s+\$'.$name.'\b/', $doc, $match) === 1) {
+            $item = self::normalize(match (true) {
+                $match[1] !== '' => $match[1],
+                $match[2] !== '' => $match[2],
+                default => $match[3] ?? '',
+            });
+
+            if (isset(self::SCALARS[$item]) || class_exists($item) || enum_exists($item)) {
+                return $item;
+            }
+        }
+
+        throw new InvalidArgumentException("[{$class}::\${$parameter->getName()}] is an array: say what it holds with #[ListOf(Item::class)] or a @param list<...> of a scalar or a fully qualified class.");
+    }
+
+    private static function normalize(string $type): string
+    {
+        $type = ltrim($type, '\\');
+
+        return match ($type) {
+            'integer' => 'int',
+            'boolean' => 'bool',
+            'double' => 'float',
+            default => $type,
+        };
+    }
+
+    /**
+     * A reply's value as the parameter's type: a nested class built, an enum from its value (matched without regard to
+     * case, as Claude can change it), a date parsed as the parameter's class, a whole number for a `float`, and a
+     * whole-number float (`5.0`) for an `int`.
+     */
+    private static function value(ReflectionParameter $parameter, mixed $value): mixed
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $class = $parameter->getDeclaringClass()?->getName() ?? '';
+        $type = self::type($class, $parameter);
+
+        if ($type === 'array' && is_array($value)) {
+            $item = self::itemType($class, $parameter);
+
+            return array_map(fn (mixed $element): mixed => self::cast($item, $element), $value);
+        }
+
+        return self::cast($type, $value);
+    }
+
+    private static function cast(string $type, mixed $value): mixed
+    {
+        return match (true) {
+            $value === null => null,
+            $type === 'float' && is_int($value) => (float) $value,
+            $type === 'int' && is_float($value) => (int) $value,
+            (is_a($type, DateTime::class, true) || is_a($type, DateTimeImmutable::class, true)) && is_string($value) => $type::createFromInterface(new DateTimeImmutable($value)),
+            strcasecmp($type, DateTimeInterface::class) === 0 && is_string($value) => new DateTimeImmutable($value),
+            enum_exists($type) && (is_string($value) || is_int($value)) => self::enumCase($type, $value),
+            class_exists($type) && is_array($value) => self::hydrate($type, $value),
+            default => $value,
+        };
+    }
+
+    /**
+     * @param  class-string<UnitEnum>  $type
+     */
+    private static function enumCase(string $type, int|string $value): mixed
+    {
+        $cases = array_filter($type::cases(), fn (UnitEnum $case): bool => $case instanceof BackedEnum);
+
+        foreach ($cases as $case) {
+            if ($case->value === $value) {
+                return $case;
+            }
+        }
+
+        foreach ($cases as $case) {
+            if (is_string($value) && is_string($case->value) && Validator::sameText($value, $case->value)) {
+                return $case;
+            }
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param  list<ReflectionAttribute<Description>>  $attributes
+     * @return array{description?: string}
+     */
+    private static function description(array $attributes): array
+    {
+        return $attributes === [] ? [] : ['description' => $attributes[0]->newInstance()->description];
+    }
+}

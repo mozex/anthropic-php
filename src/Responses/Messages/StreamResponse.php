@@ -7,6 +7,7 @@ namespace Anthropic\Responses\Messages;
 use Anthropic\Contracts\ResponseHasMetaInformationContract;
 use Anthropic\Contracts\ResponseStreamContract;
 use Anthropic\Exceptions\ErrorException;
+use Anthropic\Exceptions\StructuredOutputException;
 use Anthropic\Responses\Concerns\ReadsStreams;
 use Anthropic\Responses\Meta\MetaInformation;
 use Closure;
@@ -180,6 +181,22 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
         }
 
         return $text;
+    }
+
+    /**
+     * The final message's structured output: `finalMessage()->parse()`, the rest of the stream read first.
+     *
+     * @template T of object
+     *
+     * @param  class-string<T>|array<array-key, mixed>  $schema
+     * @return ($schema is class-string<T> ? T : mixed)
+     *
+     * @throws StructuredOutputException when Claude refused or ran out of tokens, or the reply isn't the schema's
+     * @throws ErrorException on an `error` event in the stream
+     */
+    public function parse(string|array $schema): mixed
+    {
+        return $this->finalMessage()->parse($schema);
     }
 
     /**

@@ -6,9 +6,11 @@ namespace Anthropic\Responses\Messages;
 
 use Anthropic\Contracts\ResponseContract;
 use Anthropic\Contracts\ResponseHasMetaInformationContract;
+use Anthropic\Exceptions\StructuredOutputException;
 use Anthropic\Responses\Concerns\ArrayAccessible;
 use Anthropic\Responses\Concerns\HasMetaInformation;
 use Anthropic\Responses\Meta\MetaInformation;
+use Anthropic\Schema\Schema;
 use Anthropic\Testing\Responses\Concerns\Messages\Fakeable;
 use ArrayObject;
 
@@ -110,5 +112,58 @@ class CreateResponse implements ResponseContract, ResponseHasMetaInformationCont
         }
 
         return array_replace($this->attributes, $result);
+    }
+
+    /**
+     * The structured output in the reply, checked against the schema as written: a class built from it, or with a
+     * schema array the decoded value, its `enum` and `const` strings in their declared case. It reads the last text
+     * block, where JSON output goes. Pass the class or the schema as written: a `Schema::format()` is unwrapped, but
+     * its schema is the sanitized one, whose moved constraints are only descriptions.
+     *
+     * @template T of object
+     *
+     * @param  class-string<T>|array<array-key, mixed>  $schema
+     * @return ($schema is class-string<T> ? T : mixed)
+     *
+     * @throws StructuredOutputException when Claude refused or ran out of tokens, or the reply isn't the schema's
+     */
+    public function parse(string|array $schema): mixed
+    {
+        if ($this->stop_reason === 'refusal') {
+            throw StructuredOutputException::refused();
+        }
+
+        if ($this->stop_reason === 'max_tokens') {
+            throw StructuredOutputException::truncated();
+        }
+
+        $text = null;
+
+        foreach ($this->content as $block) {
+            if ($block->type === 'text' && is_string($block->text)) {
+                $text = $block->text;
+            }
+        }
+
+        if ($text === null) {
+            throw StructuredOutputException::noJson(null);
+        }
+
+        $value = json_decode($text, true);
+
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            throw StructuredOutputException::noJson($text);
+        }
+
+        // the format itself, passed by mistake: its schema is what the reply answers
+        if (is_array($schema) && ($schema['type'] ?? null) === 'json_schema' && is_array($schema['schema'] ?? null)) {
+            $schema = $schema['schema'];
+        }
+
+        if (($errors = Schema::errors($value, $schema)) !== []) {
+            throw StructuredOutputException::invalid($errors, $text);
+        }
+
+        return Schema::hydrate($schema, $value);
     }
 }

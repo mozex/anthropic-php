@@ -1,5 +1,13 @@
 # Upgrading
 
+## To 1.16.0
+
+### Messages Responses Gain parse()
+
+**Likelihood Of Impact: Low**
+
+The Messages `CreateResponse` and `StreamResponse` gain `parse()`, which turns a structured output reply into a class or a checked value. A subclass of either that declares `parse()` with another signature no longer loads.
+
 ## To 1.15.0
 
 ### RefusalFallbackMiddleware Handles Streams, And Takes Every fallback Block Out Of The History

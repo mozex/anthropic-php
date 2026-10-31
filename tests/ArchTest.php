@@ -45,10 +45,16 @@ arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
     'Http\Discovery\Psr17Factory',
     'Anthropic\Enums',
     'Anthropic\Exceptions\ErrorException',
+    'Anthropic\Exceptions\StructuredOutputException',
+    'Anthropic\Schema\Schema',
     'Anthropic\Contracts',
     'Anthropic\Testing\Responses\Concerns',
     'Psr\Http\Message\ResponseInterface',
     'Psr\Http\Message\StreamInterface',
+]);
+
+arch('schemas')->expect('Anthropic\Schema')->toOnlyUse([
+    'Anthropic\Exceptions\InvalidArgumentException',
 ]);
 
 arch('value objects')->expect('Anthropic\ValueObjects')->toOnlyUse([
