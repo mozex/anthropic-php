@@ -18,6 +18,7 @@ use Anthropic\Testing\Resources\CompletionsTestResource;
 use Anthropic\Testing\Resources\FilesTestResource;
 use Anthropic\Testing\Resources\MessagesTestResource;
 use Anthropic\Testing\Resources\ModelsTestResource;
+use Anthropic\Testing\Resources\OrganizationTestResource;
 use Anthropic\Testing\Resources\RawTestResource;
 use Anthropic\Testing\Resources\SkillsTestResource;
 use Anthropic\Testing\Resources\UserProfilesTestResource;
@@ -415,6 +416,11 @@ class ClientFake implements ClientContract
     public function userProfiles(): UserProfilesTestResource
     {
         return new UserProfilesTestResource($this);
+    }
+
+    public function organization(): OrganizationTestResource
+    {
+        return new OrganizationTestResource($this);
     }
 
     /**

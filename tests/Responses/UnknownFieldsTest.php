@@ -15,6 +15,9 @@ use Anthropic\Responses\Messages\CountTokensResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Models\ListResponse;
 use Anthropic\Responses\Models\RetrieveResponse;
+use Anthropic\Responses\Organization\ApiKeyResponse;
+use Anthropic\Responses\Organization\InviteResponse;
+use Anthropic\Responses\Organization\RateLimitResponse;
 use Anthropic\Responses\Skills\SkillResponse;
 use Anthropic\Responses\Skills\SkillVersionResponse;
 use Anthropic\Responses\UserProfiles\UserProfileResponse;
@@ -66,6 +69,29 @@ test('responses keep the fields they do not type', function (Closure $build, arr
     'user profile' => [
         fn (array $attributes) => UserProfileResponse::from($attributes, meta()),
         [...userProfileLegacyShape(), 'external_user_details' => [...json_decode(userProfilesDocsExamples()['profile'], true)['external_user_details'], 'future_field' => 'value'], 'future_field' => 'value'],
+    ],
+    'invite' => [
+        fn (array $attributes) => InviteResponse::from($attributes, meta()),
+        [...json_decode(organizationDocsExamples()['invite'], true), 'future_field' => 'value'],
+    ],
+    'API key' => [
+        fn (array $attributes) => ApiKeyResponse::from($attributes, meta()),
+        [
+            ...apiKeyComposedShapes()['2023-06-01'],
+            'created_by' => ['id' => 'user_01WxYzAbCdEfGhJkMnPqRsTu', 'type' => 'user', 'future_field' => 'value'],
+            'principal' => ['type' => 'user_actor', 'user_id' => 'user_01WxYzAbCdEfGhJkMnPqRsTu', 'future_field' => 'value'],
+            'scope' => ['type' => 'workspace', 'workspace_id' => 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', 'future_field' => 'value'],
+            'future_field' => 'value',
+        ],
+    ],
+    'rate limit' => [
+        fn (array $attributes) => RateLimitResponse::from($attributes, meta()),
+        [
+            ...json_decode(organizationDocsExamples()['rate limit list (2023-06-01)'], true)['data'][2],
+            'group' => ['type' => 'batch', 'id' => 'rlg_01Wn3pBz6kCg9vHtQ7mLxD5a', 'future_field' => 'value'],
+            'limits' => [['type' => 'enqueued_batch_requests', 'value' => 500000, 'future_field' => 'value']],
+            'future_field' => 'value',
+        ],
     ],
     'file' => [
         fn (array $attributes) => FileResponse::from($attributes, meta()),

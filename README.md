@@ -35,6 +35,7 @@ A community-maintained PHP SDK for the [Anthropic API](https://platform.claude.c
   - [Webhooks](https://mozex.dev/docs/anthropic-php/v1/usage/webhooks)
   - [Completions](https://mozex.dev/docs/anthropic-php/v1/usage/completions)
   - [Raw Requests](https://mozex.dev/docs/anthropic-php/v1/usage/raw-requests)
+  - [Admin API](https://mozex.dev/docs/anthropic-php/v1/usage/organization)
 - Reference
   - [Configuration](https://mozex.dev/docs/anthropic-php/v1/reference/configuration)
   - [Error Handling](https://mozex.dev/docs/anthropic-php/v1/reference/error-handling)

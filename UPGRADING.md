@@ -1,5 +1,19 @@
 # Upgrading
 
+## To 1.21.0
+
+### The Client Contract Gains organization()
+
+**Likelihood Of Impact: Low**
+
+For implementers of the contracts: `ClientContract` has a new `organization()` method, for the Admin API. A class of your own that implements it needs it:
+
+```php
+public function organization(): OrganizationContract;
+```
+
+`Client` and `ClientFake` implement it. No class is final, so a subclass of either that already declares an `organization()` method of its own needs this signature, or a new name for its method.
+
 ## To 1.20.0
 
 ### fromEnvironment() Reads Profiles And Workload Identity Federation

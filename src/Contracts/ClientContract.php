@@ -9,6 +9,7 @@ use Anthropic\Contracts\Resources\CompletionsContract;
 use Anthropic\Contracts\Resources\FilesContract;
 use Anthropic\Contracts\Resources\MessagesContract;
 use Anthropic\Contracts\Resources\ModelsContract;
+use Anthropic\Contracts\Resources\OrganizationContract;
 use Anthropic\Contracts\Resources\SkillsContract;
 use Anthropic\Contracts\Resources\UserProfilesContract;
 use Anthropic\Responses\Raw\RawResponse;
@@ -65,6 +66,13 @@ interface ClientContract
      * @see https://platform.claude.com/docs/en/manage-claude/user-profiles
      */
     public function userProfiles(): UserProfilesContract;
+
+    /**
+     * The Admin API: the organization, its members, invites, API keys and rate limits. It takes an Admin API key.
+     *
+     * @see https://platform.claude.com/docs/en/manage-claude/admin-api
+     */
+    public function organization(): OrganizationContract;
 
     /**
      * Returns a client whose requests also carry these options: `headers`, `query`, `betas`, `api_version`,

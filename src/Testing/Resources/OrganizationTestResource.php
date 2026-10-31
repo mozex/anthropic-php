@@ -1,0 +1,49 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Anthropic\Testing\Resources;
+
+use Anthropic\Contracts\Resources\OrganizationContract;
+use Anthropic\Resources\Organization;
+use Anthropic\Responses\Organization\OrganizationResponse;
+use Anthropic\Testing\Resources\Concerns\Testable;
+use Anthropic\Testing\Resources\Organization\ApiKeysTestResource;
+use Anthropic\Testing\Resources\Organization\InvitesTestResource;
+use Anthropic\Testing\Resources\Organization\RateLimitsTestResource;
+use Anthropic\Testing\Resources\Organization\UsersTestResource;
+
+class OrganizationTestResource implements OrganizationContract
+{
+    use Testable;
+
+    protected function resource(): string
+    {
+        return Organization::class;
+    }
+
+    public function retrieve(): OrganizationResponse
+    {
+        return $this->record(__FUNCTION__, func_get_args());
+    }
+
+    public function users(): UsersTestResource
+    {
+        return new UsersTestResource($this->fake);
+    }
+
+    public function invites(): InvitesTestResource
+    {
+        return new InvitesTestResource($this->fake);
+    }
+
+    public function apiKeys(): ApiKeysTestResource
+    {
+        return new ApiKeysTestResource($this->fake);
+    }
+
+    public function rateLimits(): RateLimitsTestResource
+    {
+        return new RateLimitsTestResource($this->fake);
+    }
+}

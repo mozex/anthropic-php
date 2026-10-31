@@ -94,6 +94,16 @@ Every response class has a `fake()` method:
 | `UserProfiles\UserProfileListResponse::fake()` | User profiles list |
 | `UserProfiles\DeletedUserProfileResponse::fake()` | User profiles delete |
 | `UserProfiles\UserProfileUrlResponse::fake()` | User profiles action and enrollment URLs |
+| `Organization\OrganizationResponse::fake()` | Organization retrieve |
+| `Organization\UserResponse::fake()` | Organization users retrieve/update |
+| `Organization\UserListResponse::fake()` | Organization users list |
+| `Organization\DeletedUserResponse::fake()` | Organization users remove |
+| `Organization\InviteResponse::fake()` | Organization invites create/retrieve |
+| `Organization\InviteListResponse::fake()` | Organization invites list |
+| `Organization\DeletedInviteResponse::fake()` | Organization invites delete |
+| `Organization\ApiKeyResponse::fake()` | Organization API keys retrieve/update |
+| `Organization\ApiKeyListResponse::fake()` | Organization API keys list |
+| `Organization\RateLimitListResponse::fake()` | Organization rate limits list |
 | `Raw\RawResponse::fake()` | `request()` (see [Raw Requests](../usage/raw-requests.md)) |
 
 ## Overriding response fields
