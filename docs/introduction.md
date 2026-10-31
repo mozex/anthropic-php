@@ -117,6 +117,7 @@ This documentation covers every feature the client supports:
 - [Files](./usage/files.md): Upload files once and reference them in messages
 - [Skills](./usage/skills.md): Upload your own skills from a directory and manage their versions
 - [User Profiles](./usage/user-profiles.md): Attribute requests to your end customers and check for restrictions
+- [Webhooks](./usage/webhooks.md): Verify Anthropic's signed webhook deliveries and read their events
 - [Completions](./usage/completions.md): The deprecated Text Completions API
 - [Raw Requests](./usage/raw-requests.md): Call an endpoint the client has no method for yet
 

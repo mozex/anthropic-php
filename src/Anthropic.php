@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 use Anthropic\Client;
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Exceptions\WebhookException;
 use Anthropic\Factory;
+use Anthropic\Webhooks\Webhook;
 
 class Anthropic
 {
@@ -50,6 +52,21 @@ class Anthropic
         }
 
         return $factory->make();
+    }
+
+    /**
+     * A webhook verifier for the endpoint's `whsec_` signing secret, or without one the
+     * ANTHROPIC_WEBHOOK_SIGNING_KEY environment variable, as the official SDKs read it.
+     */
+    public static function webhook(#[SensitiveParameter] ?string $secret = null): Webhook
+    {
+        $secret ??= self::environment('ANTHROPIC_WEBHOOK_SIGNING_KEY');
+
+        if ($secret === null || trim($secret) === '') {
+            throw new WebhookException('Pass the webhook signing secret, or set ANTHROPIC_WEBHOOK_SIGNING_KEY, to verify a webhook.');
+        }
+
+        return new Webhook($secret);
     }
 
     /**

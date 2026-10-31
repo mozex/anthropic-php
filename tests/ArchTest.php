@@ -60,6 +60,10 @@ arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
     'Psr\Http\Message\StreamInterface',
 ]);
 
+arch('webhooks')->expect('Anthropic\Webhooks')->toOnlyUse([
+    'Anthropic\Exceptions\WebhookException',
+]);
+
 arch('schemas')->expect('Anthropic\Schema')->toOnlyUse([
     'Anthropic\Exceptions\InvalidArgumentException',
 ]);
