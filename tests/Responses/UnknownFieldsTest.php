@@ -22,6 +22,11 @@ use Anthropic\Responses\Organization\ApiKeyResponse;
 use Anthropic\Responses\Organization\ClaudeCodeUsageReportResponse;
 use Anthropic\Responses\Organization\ComplianceSettingsResponse;
 use Anthropic\Responses\Organization\CostReportResponse;
+use Anthropic\Responses\Organization\ExternalKeyResponse;
+use Anthropic\Responses\Organization\ExternalKeyValidationResponse;
+use Anthropic\Responses\Organization\FederationIssuerResponse;
+use Anthropic\Responses\Organization\FederationRuleListResponse;
+use Anthropic\Responses\Organization\FederationRuleWorkspaceResponse;
 use Anthropic\Responses\Organization\InviteResponse;
 use Anthropic\Responses\Organization\MessagesUsageReportResponse;
 use Anthropic\Responses\Organization\RateLimitResponse;
@@ -140,6 +145,37 @@ test('responses keep the fields they do not type', function (Closure $build, arr
     'compliance settings' => [
         fn (array $attributes) => ComplianceSettingsResponse::from($attributes, meta()),
         [...json_decode(organizationDocsExamples()['compliance settings'], true), 'state' => ['type' => 'enabled', 'future_field' => 'value'], 'future_field' => 'value'],
+    ],
+    'federation issuer' => [
+        fn (array $attributes) => FederationIssuerResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(organizationDocsExamples()['federation issuer'], true), [
+            'jwks' => ['future_field' => 'value'],
+            'poll_status' => ['future_field' => 'value'],
+            'future_field' => 'value',
+        ]),
+    ],
+    'federation rule list' => [
+        fn (array $attributes) => FederationRuleListResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(organizationDocsExamples()['federation rule list'], true), [
+            'data' => [['match' => ['future_field' => 'value'], 'target' => ['future_field' => 'value'], 'future_field' => 'value']],
+            'future_field' => 'value',
+        ]),
+    ],
+    'federation rule workspace' => [
+        fn (array $attributes) => FederationRuleWorkspaceResponse::from($attributes, meta()),
+        [...json_decode(organizationDocsExamples()['federation rule workspace'], true), 'future_field' => 'value'],
+    ],
+    'external key' => [
+        fn (array $attributes) => ExternalKeyResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(organizationDocsExamples()['external key'], true), [
+            'attachment' => ['future_field' => 'value'],
+            'provider_config' => ['future_field' => 'value'],
+            'future_field' => 'value',
+        ]),
+    ],
+    'external key validation' => [
+        fn (array $attributes) => ExternalKeyValidationResponse::from($attributes, meta()),
+        [...json_decode(organizationDocsExamples()['external key validation'], true), 'future_field' => 'value'],
     ],
     'Messages usage report' => [
         fn (array $attributes) => MessagesUsageReportResponse::from($attributes, meta()),

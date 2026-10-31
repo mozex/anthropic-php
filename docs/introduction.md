@@ -120,7 +120,7 @@ This documentation covers every feature the client supports:
 - [Webhooks](./usage/webhooks.md): Verify Anthropic's signed webhook deliveries and read their events
 - [Completions](./usage/completions.md): The deprecated Text Completions API
 - [Raw Requests](./usage/raw-requests.md): Call an endpoint the client has no method for yet
-- [Admin API](./usage/organization.md): Manage your organization's members, workspaces, invites, API keys, rate limits, service accounts and compliance settings, and read its usage and cost, with an Admin key or an `org:admin` token
+- [Admin API](./usage/organization.md): Manage your organization's members, workspaces, invites, API keys, rate limits, service accounts, workload identity federation, encryption keys and compliance settings, and read its usage and cost, with an Admin key or an `org:admin` token
 
 **Reference** covers cross-cutting concerns:
 

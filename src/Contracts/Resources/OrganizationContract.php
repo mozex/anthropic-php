@@ -8,6 +8,8 @@ use Anthropic\Contracts\Resources\Organization\AnalyticsContract;
 use Anthropic\Contracts\Resources\Organization\ApiKeysContract;
 use Anthropic\Contracts\Resources\Organization\ComplianceSettingsContract;
 use Anthropic\Contracts\Resources\Organization\CostReportContract;
+use Anthropic\Contracts\Resources\Organization\ExternalKeysContract;
+use Anthropic\Contracts\Resources\Organization\FederationContract;
 use Anthropic\Contracts\Resources\Organization\InvitesContract;
 use Anthropic\Contracts\Resources\Organization\RateLimitsContract;
 use Anthropic\Contracts\Resources\Organization\ServiceAccountsContract;
@@ -61,6 +63,18 @@ interface OrganizationContract
      * Retrieves and updates the organization's compliance settings: whether the Compliance API is on.
      */
     public function complianceSettings(): ComplianceSettingsContract;
+
+    /**
+     * Lists, creates, retrieves, updates and archives the organization's federation issuers and rules, and reaches
+     * the workspaces a rule is enabled for. These calls take an `org:admin` OAuth token, never an Admin API key.
+     */
+    public function federation(): FederationContract;
+
+    /**
+     * Registers, lists, retrieves, updates, deletes and validates the organization's external keys: its
+     * customer-managed encryption keys.
+     */
+    public function externalKeys(): ExternalKeysContract;
 
     /**
      * Retrieves the organization's Messages API usage and its Claude Code usage. The Messages report is part of the

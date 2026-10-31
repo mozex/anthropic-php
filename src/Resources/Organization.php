@@ -9,6 +9,8 @@ use Anthropic\Resources\Organization\Analytics;
 use Anthropic\Resources\Organization\ApiKeys;
 use Anthropic\Resources\Organization\ComplianceSettings;
 use Anthropic\Resources\Organization\CostReport;
+use Anthropic\Resources\Organization\ExternalKeys;
+use Anthropic\Resources\Organization\Federation;
 use Anthropic\Resources\Organization\Invites;
 use Anthropic\Resources\Organization\RateLimits;
 use Anthropic\Resources\Organization\ServiceAccounts;
@@ -94,6 +96,25 @@ class Organization implements OrganizationContract
     public function complianceSettings(): ComplianceSettings
     {
         return new ComplianceSettings($this->transporter);
+    }
+
+    /**
+     * Reaches the organization's workload identity federation: `issuers()` (the OIDC identity providers it trusts)
+     * and `rules()` (which of their tokens act as which service account, and in which workspaces). These calls take
+     * an `org:admin` OAuth token, never an Admin API key.
+     */
+    public function federation(): Federation
+    {
+        return new Federation($this->transporter);
+    }
+
+    /**
+     * Registers, lists, retrieves, updates, deletes and validates the organization's external keys: its
+     * customer-managed encryption keys, which a workspace attaches through its `external_key_id`.
+     */
+    public function externalKeys(): ExternalKeys
+    {
+        return new ExternalKeys($this->transporter);
     }
 
     /**

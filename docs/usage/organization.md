@@ -3,7 +3,7 @@ title: Admin API
 weight: 12
 ---
 
-The Admin API manages your organization: its members, workspaces, invites, API keys, rate limits, service accounts and compliance settings. It also reports what the organization used and spent. `$client->organization()` reaches it, with the names the official SDKs use (`users()`, `workspaces()`, `invites()`, `apiKeys()`, `rateLimits()`, `serviceAccounts()`, `complianceSettings()`, `usageReport()`, `costReport()`, `analytics()`).
+The Admin API manages your organization: its members, workspaces, invites, API keys, rate limits, service accounts, workload identity federation, encryption keys and compliance settings. It also reports what the organization used and spent. `$client->organization()` reaches it, with the names the official SDKs use (`users()`, `workspaces()`, `invites()`, `apiKeys()`, `rateLimits()`, `serviceAccounts()`, `federation()`, `externalKeys()`, `complianceSettings()`, `usageReport()`, `costReport()`, `analytics()`).
 
 It takes an Admin API key, which starts with `sk-ant-admin`. Only a member with the admin role can create one, in the Console. It goes out in the `x-api-key` header like any other key, so build a client with it and keep that client for admin work:
 
@@ -16,7 +16,7 @@ $organization->id;   // '12345678-1234-5678-1234-567812345678'
 $organization->name; // 'Organization Name'
 ```
 
-An OAuth token with the `org:admin` scope works too, through `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), and so does a personal or service account key that isn't scoped to one workspace. The service account calls take only that `org:admin` token (see [Service accounts](#service-accounts)). Individual accounts have no Admin API: it needs an organization. A Claude Enterprise organization calls it with a scoped key created in claude.ai, and can use only the members and invites endpoints here, plus the usage and cost analytics with a key that has the `read:analytics` scope. Claude Platform on AWS serves only the workspace calls (`create()`, `list()`, `retrieve()`, `update()` and `archive()`) and the usage and cost analytics. A workspace's members, service accounts and rate limits aren't available there, and neither is anything else on this page.
+An OAuth token with the `org:admin` scope works too, through `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), and so does a personal or service account key that isn't scoped to one workspace. The service account and federation calls take only that `org:admin` token (see [Service accounts](#service-accounts) and [Workload identity federation](#workload-identity-federation)). Individual accounts have no Admin API: it needs an organization. A Claude Enterprise organization calls it with a scoped key created in claude.ai, and can use only the members and invites endpoints here, plus the usage and cost analytics with a key that has the `read:analytics` scope. Claude Platform on AWS serves only the workspace calls (`create()`, `list()`, `retrieve()`, `update()` and `archive()`), the external key calls but `validate()` (see [External keys on Claude Platform on AWS](#on-claude-platform-on-aws)) and the usage and cost analytics. A workspace's members, service accounts and rate limits aren't available there, and neither is anything else on this page.
 
 ## Members
 
@@ -372,6 +372,187 @@ While a service account has no explicit Default Workspace membership, the list s
 
 Removing is idempotent, and it answers the same when there was nothing to remove. Removing the implicit membership changes nothing, and removing an explicit Default Workspace membership puts the implicit `workspace_user` one back. The workspace's side of the same memberships is under [Workspace service accounts](#workspace-service-accounts).
 
+## Workload identity federation
+
+Workload identity federation lets a workload, such as a CI job, trade the OIDC token its platform gives it for a short-lived Anthropic token, so no API key has to be stored. Two resources set it up. An issuer (`fdis_...`) registers the identity provider whose tokens you trust, and a rule (`fdrl_...`) says which of its tokens act as which service account, with which scopes and in which workspaces. `federation()` reaches both, as `issuers()` and `rules()`.
+
+These calls take the same `org:admin` OAuth token as the [service account calls](#service-accounts), never an Admin API key, reads included. Through the API you can only create, change or archive rules whose `oauth_scope` is `workspace:developer` or `workspace:inference`, and you can't update an issuer behind a rule with any other scope (such as `org:admin`). Those take the Console, where the rule that grants a workload `org:admin` is created too.
+
+### Federation issuers
+
+```php
+$issuers = $admin->organization()->federation()->issuers();
+
+$issuer = $issuers->create([
+    'name' => 'github-actions',
+    'issuer_url' => 'https://token.actions.githubusercontent.com',
+    'jwks' => ['type' => 'discovery'],
+]);
+
+$issuer->id;                      // 'fdis_01SDCCSbTxrXDpWc1phhtcfK'
+$issuer->issuerUrl;               // 'https://token.actions.githubusercontent.com'
+$issuer->jwks->type;              // 'discovery'
+$issuer->checkJti;                // true: each token's jti is accepted once
+$issuer->maxJwtLifetimeSeconds;   // 3600 unless you set it
+$issuer->pollStatus?->nextPollAt; // when Anthropic fetches the keys next, null while polling is paused
+```
+
+`issuer_url` has to match the token's `iss` claim exactly. `jwks` says where Anthropic gets the signing keys:
+
+| `jwks` | When to use |
+|---|---|
+| `['type' => 'discovery']` | The provider serves `/.well-known/openid-configuration` at the issuer URL. It's the default; add `discovery_base` when the document lives somewhere else. |
+| `['type' => 'explicit_url', 'url' => '...']` | Point at a JWKS endpoint directly. |
+| `['type' => 'inline', 'keys' => [...]]` | Upload the key set, for a provider that isn't reachable from the public internet. |
+
+With `discovery` and no `discovery_base`, the issuer URL has to be reachable over HTTPS, since Anthropic fetches the discovery document from it. `ca_cert_pem` adds a custom CA for that fetch. `check_jti` (on by default) accepts a token's `jti` only once, and `max_jwt_lifetime_seconds` (1 to 176400, 3600 by default) caps the time between its `iat` and `exp`. A token without `iat` is refused.
+
+```php
+$page = $issuers->list(['limit' => 20]);
+
+$issuer = $issuers->update('fdis_01ABCDEFabcdef0123456789XY', ['jwks_polling_disabled' => false]);
+```
+
+`update()` takes the same fields, and a new `jwks` replaces the old one whole. After repeated failed fetches, Anthropic pauses polling the keys and sets `jwksPollingDisabledAt`; once the endpoint works again, send `jwks_polling_disabled` as `false` to resume it (`true` is refused). An archived issuer can't be updated, so create a new one instead.
+
+### Federation rules
+
+```php
+$rules = $admin->organization()->federation()->rules();
+
+$rule = $rules->create([
+    'name' => 'gha-deploy',
+    'issuer_id' => 'fdis_01ABCDEFabcdef0123456789XY',
+    'match' => [
+        'subject_prefix' => 'repo:my-org/my-repo:ref:refs/heads/main',
+        'claims' => ['repository_owner' => 'my-org'],
+    ],
+    'target' => [
+        'type' => 'service_account',
+        'service_account_id' => 'svac_01ABCDEFabcdef0123456789XY',
+    ],
+    'workspace_id' => 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ',
+    'oauth_scope' => 'workspace:developer',
+    'token_lifetime_seconds' => 600,
+]);
+
+$rule->id;                       // 'fdrl_01SDCCSbTxrXDpWc1phhtcfK'
+$rule->match->subjectPrefix;     // 'repo:my-org/my-repo:ref:refs/heads/main'
+$rule->target->serviceAccountId; // 'svac_01ABCDEFabcdef0123456789XY'
+$rule->oauthScope;               // 'workspace:developer'
+$rule->workspaceIds;             // the workspaces it mints tokens in
+$rule->appliesToAllWorkspaces;   // true when it mints in every workspace
+```
+
+`match` needs at least one of `subject_prefix` (a `*` alone doesn't count), `claims` and `condition`; `audience` alone isn't enough. `subject_prefix` matches the `sub` claim exactly, unless it ends in `*`, which makes it a prefix. `claims` matches top-level string claims exactly, and `condition` is a CEL expression over `claims` for anything else. On a well-known shared issuer (GitHub Actions, GitLab, Buildkite, Terraform Cloud, Google) the rule has to pin your tenant, through an identity claim such as `repository_owner`, a subject prefix such as `repo:my-org/...`, or a condition on one of those.
+
+Pin the subject to one exact workload. For GitHub Actions, `repo:my-org/my-repo:*` also matches pull request runs, those from forks included, so anyone who can open a pull request against the repository could mint a token through the rule.
+
+A rule needs `workspace_id`, or `applies_to_all_workspaces` set to `true`. Its service account has to be a member of the workspace a token is minted in, which isn't checked until the exchange; every service account is a member of the Default Workspace (see [A service account's workspaces](#a-service-accounts-workspaces)). `token_lifetime_seconds` runs from 60 to 86400 (3600 by default). The rule's `attributes` field isn't supported yet: the API refuses a non-empty one, and you read it as `$rule['attributes']`, since `attributes` is the name of the array every response keeps. An empty `match`, `match.claims` or `attributes` goes out as `{}`.
+
+```php
+$page = $rules->list(['issuer_id' => 'fdis_01ABCDEFabcdef0123456789XY']);
+
+$rule = $rules->update('fdrl_01ABCDEFabcdef0123456789XY', ['description' => null]);
+```
+
+`list()` takes `issuer_id` to keep one issuer's rules. `update()` replaces `match` and `target` whole, and `description` `null` clears it (it's stored as an empty string). The issuer can't change. On a shared issuer, a rule whose stored `match` doesn't pin the tenant needs a `match` that does in every update, even a rename.
+
+### A rule's workspaces
+
+`workspaces()` enables a rule in more workspaces, each call taking the rule's ID first:
+
+```php
+$workspaces = $admin->organization()->federation()->rules()->workspaces();
+
+$enabled = $workspaces->add('fdrl_01ABCDEFabcdef0123456789XY', [
+    'workspace_id' => 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ',
+]);
+
+$enabled->workspaceId;   // 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ'
+$enabled->workspaceName; // null here; list() fills it in
+
+$page = $workspaces->list('fdrl_01ABCDEFabcdef0123456789XY');
+
+$workspaces->remove('fdrl_01ABCDEFabcdef0123456789XY', 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ');
+```
+
+`add()` and `remove()` are both idempotent, and `add()` refuses an archived rule. `list()` returns every workspace in one answer: it takes `limit` and `page` but ignores them, and `nextPage` is always null. It shows only the workspaces enabled one by one, so read `appliesToAllWorkspaces` and the legacy `workspaceId` on the rule itself. A `workspace_id` sent to `update()` replaces a rule's single workspace, and on a rule enabled in more than one it's a 400.
+
+### Archiving issuers and rules
+
+```php
+$rule = $rules->archive('fdrl_01ABCDEFabcdef0123456789XY');
+$issuer = $issuers->archive('fdis_01ABCDEFabcdef0123456789XY');
+
+$issuer->archivedAt; // '2019-12-27T18:11:19.117Z'
+```
+
+Archive a rule before its issuer and its service account. Archiving either one answers 400 while a live rule still references it, and a rule's issuer can't be changed, so archive the rule first or recreate it against another issuer. Archiving a rule stops its token exchange at once and empties its `workspaceId` and `workspaceIds`; tokens it already minted keep working until they expire. Archiving again succeeds and keeps the first `archivedAt`, and archived issuers and rules drop out of `list()` unless you pass `include_archived`.
+
+## External keys
+
+An external key registers a customer-managed encryption key (CMEK) from AWS KMS, Google Cloud KMS or Azure Key Vault, so a workspace can encrypt its data with it. CMEK has to be turned on for the organization, and an Admin API key works for these calls, as it does for most of the Admin API:
+
+```php
+$externalKey = $admin->organization()->externalKeys()->create([
+    'display_name' => 'prod-us-key',
+    'geo' => 'us',
+    'provider_config' => [
+        'type' => 'aws',
+        'kms_arn' => 'arn:aws:kms:us-east-1:111122223333:key/abcd1234-5678-90ab-cdef-000011112222',
+    ],
+]);
+
+$externalKey->id;                     // 'ekey_01SDCCSbTxrXDpWc1phhtcfK'
+$externalKey->providerConfig->region; // 'us-east-1', read from the ARN when you don't send it
+$externalKey->attachment->type;       // 'unattached' until a workspace uses it, then 'attached'
+$externalKey->userProfileId;          // null unless the key is bound to a user profile
+```
+
+`provider_config` takes one of three shapes: `aws` with `kms_arn`, `gcp` with `key_name` (the Cloud KMS key's full resource name, `projects/.../cryptoKeys/...`), or `azure` with `vault_uri`, `key_name` and `tenant_id`, plus `client_id` only for a single-tenant app registration in your own directory. `$externalKey->providerConfig` has a property for each of them, null where the provider has none. `geo` takes only `us`. `user_profile_id` binds the key to a user profile for good, and a bound key attaches only to a workspace with the same profile.
+
+`update()` changes `display_name` at any time, but `geo` and `provider_config` only while no workspace uses the key: the data it already encrypted needs the original key to decrypt. `list()` puts the newest keys first.
+
+### Validating a key
+
+```php
+$validation = $admin->organization()->externalKeys()->validate('ekey_01SDCCSbTxrXDpWc1phhtcfK');
+
+$validation->status; // 'success' or 'failure'
+$validation->error;  // why it failed, null on success
+```
+
+Anthropic runs an encrypt and decrypt round trip against your key and waits up to 30 seconds for it, so a client built with a shorter `withTimeout()` gives up first (see [Configuration](../reference/configuration.md#timeout-configuration)). A round trip that failed or timed out still answers 200, with `status` `failure`.
+
+### Attaching a key to a workspace
+
+A workspace uses the key once you set its `external_key_id`, on [`create()` or `update()`](#workspaces):
+
+```php
+$workspace = $admin->organization()->workspaces()->update('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', [
+    'external_key_id' => 'ekey_01SDCCSbTxrXDpWc1phhtcfK',
+]);
+
+$workspace->externalKeyId; // 'ekey_01SDCCSbTxrXDpWc1phhtcfK'
+```
+
+Attaching can't be undone, and if the key is deleted, Anthropic can't recover the data it protects. Data the workspace held before stays under Anthropic's key, so a new workspace that retains data is the place to start.
+
+### Deleting a key
+
+```php
+$deleted = $admin->organization()->externalKeys()->delete('ekey_01SDCCSbTxrXDpWc1phhtcfK');
+
+$deleted->type; // 'external_key_deleted'
+```
+
+Only an `unattached` key can be deleted. While any workspace uses it, archived workspaces included, the request is refused.
+
+### On Claude Platform on AWS
+
+Claude Platform on AWS serves every external key call but `validate()`: it validates a key when a workspace attaches it. A key's ID there is the KMS key's ARN, and the client encodes it into the path, so pass it as it is. Alias ARNs are refused, and the key has to be a single-Region key in your organization's AWS account. Its [CMEK setup page](https://platform.claude.com/docs/en/manage-claude/cmek-claude-platform-on-aws) walks through the rest. Claude Enterprise sets up CMEK through its own [setup page](https://platform.claude.com/docs/en/manage-claude/cmek#set-it-up), not these calls.
+
 ## Compliance settings
 
 ```php
@@ -583,7 +764,7 @@ foreach ($report->data as $record) {
 
 ## Every page with iterate()
 
-`list()` returns one page. For members, invites, keys, workspaces and workspace members, `limit` sets its size (1 to 1000, 20 by default), `hasMore` says whether another page follows, and `after_id` or `before_id` take a page's `lastId` or `firstId`. Service accounts and their workspace memberships, from either side, page with `nextPage` instead, which the next call takes as `page`, and their `limit` runs from 1 to 100 (20 by default). Rate limits, the organization's and a workspace's, page with `nextPage` too, and so do the usage and cost calls.
+`list()` returns one page. For members, invites, keys, workspaces and workspace members, `limit` sets its size (1 to 1000, 20 by default), `hasMore` says whether another page follows, and `after_id` or `before_id` take a page's `lastId` or `firstId`. Service accounts and their workspace memberships, from either side, federation issuers and rules, and external keys page with `nextPage` instead, which the next call takes as `page`, and their `limit` runs from 1 to 100 (20 by default). A federation rule's workspaces come in one answer, so `iterate()` on them makes one request. Rate limits, the organization's and a workspace's, page with `nextPage` too, and so do the usage and cost calls.
 
 `iterate()` takes the same filters, follows the cursor for you and yields one item at a time. It requests the next page only when your loop gets there:
 
@@ -601,7 +782,7 @@ For the usage and cost calls, each item is what a page's `data` holds. `iterate(
 
 ## Testing
 
-Under `ClientFake`, `retrieve()` is recorded under `Anthropic\Resources\Organization`, and each part's calls under its own class: `Anthropic\Resources\Organization\Users`, `Invites`, `ApiKeys`, `RateLimits`, `Workspaces`, `WorkspaceMembers`, `WorkspaceServiceAccounts`, `WorkspaceRateLimits`, `ServiceAccounts`, `ServiceAccountWorkspaces`, `ComplianceSettings`, `UsageReport`, `CostReport`, `AnalyticsUsage` and `AnalyticsCost`. The fakes answer with the reference's examples:
+Under `ClientFake`, `retrieve()` is recorded under `Anthropic\Resources\Organization`, and each part's calls under its own class: `Anthropic\Resources\Organization\Users`, `Invites`, `ApiKeys`, `RateLimits`, `Workspaces`, `WorkspaceMembers`, `WorkspaceServiceAccounts`, `WorkspaceRateLimits`, `ServiceAccounts`, `ServiceAccountWorkspaces`, `FederationIssuers`, `FederationRules`, `FederationRuleWorkspaces`, `ExternalKeys`, `ComplianceSettings`, `UsageReport`, `CostReport`, `AnalyticsUsage` and `AnalyticsCost`. The fakes answer with the reference's examples:
 
 ```php
 use Anthropic\Resources\Organization\Users;
@@ -617,7 +798,9 @@ $client->organization()->users()->list()->data[0]->role; // 'developer'
 $client->assertSent(Users::class, fn (string $method) => $method === 'list');
 ```
 
-A call on a workspace's members, service accounts or rate limits is recorded with the workspace's ID as its first argument, and a call on a service account's workspaces with the service account's ID:
+Some of those examples aren't the happy path: a faked `validate()` answers `status` `failure`, and the issuer and rule fakes are archived. Queue your own, such as `ExternalKeyValidationResponse::fake(['status' => 'success', 'error' => null])`, when a test needs one.
+
+A call on a workspace's members, service accounts or rate limits is recorded with the workspace's ID as its first argument, a call on a service account's workspaces with the service account's ID, and a call on a federation rule's workspaces with the rule's ID:
 
 ```php
 use Anthropic\Resources\Organization\WorkspaceMembers;
@@ -642,4 +825,4 @@ $client->assertSent(AnalyticsCost::class, fn (string $method, array $parameters)
 
 ---
 
-For the full API reference, see the [Admin API guide](https://platform.claude.com/docs/en/manage-claude/admin-api), the [Workspaces guide](https://platform.claude.com/docs/en/manage-claude/workspaces), the [guide to managing workload identity federation with the Admin API](https://platform.claude.com/docs/en/manage-claude/wif-admin-api), the [Rate Limits API guide](https://platform.claude.com/docs/en/manage-claude/rate-limits-api), the [Usage and Cost Analytics API guide](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api), the [Usage and Cost API guide](https://platform.claude.com/docs/en/manage-claude/usage-cost-api), the [Claude Code Analytics API guide](https://platform.claude.com/docs/en/manage-claude/claude-code-analytics-api) and the [organization endpoint reference](https://platform.claude.com/docs/en/api/organization) on the Anthropic docs.
+For the full API reference, see the [Admin API guide](https://platform.claude.com/docs/en/manage-claude/admin-api), the [Workspaces guide](https://platform.claude.com/docs/en/manage-claude/workspaces), the [guide to managing workload identity federation with the Admin API](https://platform.claude.com/docs/en/manage-claude/wif-admin-api), the [guide to adding an encryption key with the Admin API](https://platform.claude.com/docs/en/manage-claude/cmek-admin-api), the [Rate Limits API guide](https://platform.claude.com/docs/en/manage-claude/rate-limits-api), the [Usage and Cost Analytics API guide](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api), the [Usage and Cost API guide](https://platform.claude.com/docs/en/manage-claude/usage-cost-api), the [Claude Code Analytics API guide](https://platform.claude.com/docs/en/manage-claude/claude-code-analytics-api) and the [organization endpoint reference](https://platform.claude.com/docs/en/api/organization) on the Anthropic docs.

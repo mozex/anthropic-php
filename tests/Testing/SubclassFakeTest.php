@@ -14,6 +14,8 @@ use Anthropic\Responses\Messages\StreamResponse as MessagesStreamResponse;
 use Anthropic\Responses\Models\RetrieveResponse;
 use Anthropic\Responses\Organization\AnalyticsUsageListResponse;
 use Anthropic\Responses\Organization\ApiKeyResponse;
+use Anthropic\Responses\Organization\ExternalKeyResponse;
+use Anthropic\Responses\Organization\FederationRuleResponse;
 use Anthropic\Responses\Organization\ServiceAccountResponse;
 use Anthropic\Responses\Organization\WorkspaceResponse;
 use Anthropic\Responses\Skills\SkillResponse;
@@ -45,6 +47,10 @@ class SubclassedAnalyticsUsageListResponse extends AnalyticsUsageListResponse {}
 
 class SubclassedServiceAccountResponse extends ServiceAccountResponse {}
 
+class SubclassedFederationRuleResponse extends FederationRuleResponse {}
+
+class SubclassedExternalKeyResponse extends ExternalKeyResponse {}
+
 class SubclassedRetrieveResponse extends RetrieveResponse {}
 
 test('a subclass of a response fakes from its parent fixture', function (string $subclass, string $parent) {
@@ -65,6 +71,8 @@ test('a subclass of a response fakes from its parent fixture', function (string 
     'workspaces' => [SubclassedWorkspaceResponse::class, WorkspaceResponse::class],
     'usage and cost' => [SubclassedAnalyticsUsageListResponse::class, AnalyticsUsageListResponse::class],
     'service accounts' => [SubclassedServiceAccountResponse::class, ServiceAccountResponse::class],
+    'federation' => [SubclassedFederationRuleResponse::class, FederationRuleResponse::class],
+    'external keys' => [SubclassedExternalKeyResponse::class, ExternalKeyResponse::class],
 ]);
 
 test('a subclass of a streamed response fakes from its parent fixture', function (string $subclass, string $stream) {

@@ -12,6 +12,8 @@ use Anthropic\Testing\Resources\Organization\AnalyticsTestResource;
 use Anthropic\Testing\Resources\Organization\ApiKeysTestResource;
 use Anthropic\Testing\Resources\Organization\ComplianceSettingsTestResource;
 use Anthropic\Testing\Resources\Organization\CostReportTestResource;
+use Anthropic\Testing\Resources\Organization\ExternalKeysTestResource;
+use Anthropic\Testing\Resources\Organization\FederationTestResource;
 use Anthropic\Testing\Resources\Organization\InvitesTestResource;
 use Anthropic\Testing\Resources\Organization\RateLimitsTestResource;
 use Anthropic\Testing\Resources\Organization\ServiceAccountsTestResource;
@@ -66,6 +68,16 @@ class OrganizationTestResource implements OrganizationContract
     public function complianceSettings(): ComplianceSettingsTestResource
     {
         return new ComplianceSettingsTestResource($this->fake);
+    }
+
+    public function federation(): FederationTestResource
+    {
+        return new FederationTestResource($this->fake);
+    }
+
+    public function externalKeys(): ExternalKeysTestResource
+    {
+        return new ExternalKeysTestResource($this->fake);
     }
 
     public function usageReport(): UsageReportTestResource

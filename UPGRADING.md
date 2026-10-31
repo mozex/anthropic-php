@@ -2,22 +2,24 @@
 
 ## To 1.22.0
 
-### The Organization Contracts Gain serviceAccounts() And complianceSettings()
+### The Organization Contracts Gain serviceAccounts(), federation(), externalKeys() And complianceSettings()
 
 **Likelihood Of Impact: Low**
 
-For implementers of the contracts: `OrganizationContract` has two new methods, for service accounts and the compliance settings, and `WorkspacesContract` one, for a workspace's service accounts. A class of your own that implements either needs them:
+For implementers of the contracts: `OrganizationContract` has four new methods, for service accounts, workload identity federation, external keys and the compliance settings, and `WorkspacesContract` one, for a workspace's service accounts. A class of your own that implements either needs them:
 
 ```php
 // OrganizationContract
 public function serviceAccounts(): ServiceAccountsContract;
+public function federation(): FederationContract;
+public function externalKeys(): ExternalKeysContract;
 public function complianceSettings(): ComplianceSettingsContract;
 
 // WorkspacesContract
 public function serviceAccounts(): WorkspaceServiceAccountsContract;
 ```
 
-`Organization`, `Workspaces` and their test resources implement them.
+`Organization`, `Workspaces` and their test resources implement them. No class is final, so a subclass of one of them that already declares one of these methods needs its signature, or a new name for its method.
 
 ## To 1.21.0
 

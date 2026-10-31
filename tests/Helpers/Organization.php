@@ -5,11 +5,13 @@ declare(strict_types=1);
 /**
  * The organization reference's examples as JSON text, by operation, in `2026-10-21`'s shapes, and the rate limits
  * guide's organization and workspace examples, in `2023-06-01`'s. A service account's workspace membership, its
- * list and its removal are one example each: the references give the same on both sides.
+ * list and its removal are one example each: the references give the same on both sides. The CMEK guide adds a
+ * successful validation, which the reference shows only failing.
  *
  * https://platform.claude.com/docs/en/api/organization
  * https://platform.claude.com/docs/en/manage-claude/rate-limits-api#quick-start
  * https://platform.claude.com/docs/en/manage-claude/rate-limits-api#workspace-rate-limits
+ * https://platform.claude.com/docs/en/manage-claude/cmek-admin-api#create-validate-and-attach-the-key
  *
  * @return array<string, string>
  */
@@ -22,6 +24,10 @@ function organizationDocsExamples(): array
     $workspaceMember = '{"type":"workspace_member","user_id":"user_01WxYzAbCdEfGhJkMnPqRsTu","workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","workspace_role":"workspace_admin"}';
     $serviceAccount = '{"id":"svac_01SDCCSbTxrXDpWc1phhtcfK","archived_at":"2019-12-27T18:11:19.117Z","archived_by_actor_id":"archived_by_actor_id","created_at":"2024-10-30T23:58:27.427722Z","created_by_actor_id":"created_by_actor_id","description":"description","name":"ci-deploy-bot","organization_role":"admin","type":"service_account","updated_at":"2024-10-30T23:58:27.427722Z","updated_by_actor_id":"updated_by_actor_id"}';
     $serviceAccountMember = '{"created_by_actor_id":"created_by_actor_id","implicit":true,"service_account_id":"service_account_id","type":"service_account_workspace_member","workspace_id":"workspace_id","workspace_role":"workspace_admin"}';
+    $federationIssuer = '{"id":"fdis_01SDCCSbTxrXDpWc1phhtcfK","archived_at":"2019-12-27T18:11:19.117Z","archived_by_actor_id":"archived_by_actor_id","check_jti":true,"created_at":"2024-10-30T23:58:27.427722Z","created_by_actor_id":"created_by_actor_id","issuer_url":"https://token.actions.githubusercontent.com","jwks":{"type":"discovery","ca_cert_pem":"ca_cert_pem","discovery_base":"discovery_base"},"jwks_polling_disabled_at":"2019-12-27T18:11:19.117Z","max_jwt_lifetime_seconds":0,"name":"github-actions","poll_status":{"consecutive_failures":0,"last_fetched_at":"2019-12-27T18:11:19.117Z","next_poll_at":"2019-12-27T18:11:19.117Z"},"type":"federation_issuer","updated_at":"2024-10-30T23:58:27.427722Z","updated_by_actor_id":"updated_by_actor_id"}';
+    $federationRule = '{"id":"fdrl_01SDCCSbTxrXDpWc1phhtcfK","applies_to_all_workspaces":true,"archived_at":"2019-12-27T18:11:19.117Z","archived_by_actor_id":"archived_by_actor_id","attributes":{"foo":"string"},"created_at":"2024-10-30T23:58:27.427722Z","created_by_actor_id":"created_by_actor_id","description":"description","issuer_id":"issuer_id","issuer_name":"issuer_name","match":{"audience":"audience","claims":{"foo":"string"},"condition":"condition","subject_prefix":"subject_prefix"},"name":"prod-deploy-pipeline","oauth_scope":"oauth_scope","target":{"service_account_id":"svac_01SDCCSbTxrXDpWc1phhtcfK","type":"service_account","service_account_name":"service_account_name"},"token_lifetime_seconds":0,"type":"federation_rule","updated_at":"2024-10-30T23:58:27.427722Z","updated_by_actor_id":"updated_by_actor_id","workspace_id":"workspace_id","workspace_ids":["string"]}';
+    $federationRuleWorkspace = '{"created_at":"2024-10-30T23:58:27.427722Z","created_by_actor_id":"created_by_actor_id","federation_rule_id":"federation_rule_id","type":"federation_rule_workspace","workspace_id":"workspace_id","workspace_name":"workspace_name"}';
+    $externalKey = '{"id":"ekey_01SDCCSbTxrXDpWc1phhtcfK","attachment":{"type":"attached"},"created_at":"2024-10-30T23:58:27.427722Z","display_name":"prod-us-key","geo":"us","provider_config":{"kms_arn":"arn:aws:kms:us-east-1:111122223333:key/abcd1234-5678-90ab-cdef-000011112222","type":"aws","region":"us-east-1","role_arn":"arn:aws:iam::111122223333:role/anthropic-cmek"},"type":"external_key","updated_at":"2024-10-30T23:58:27.427722Z","user_profile_id":"uprof_01SDCCSbTxrXDpWc1phhtcfK"}';
     $workspaceRateLimit = '{"group":{"id":"id","display_name":"display_name","type":"model_group"},"limits":[{"org_limit":0,"source":{"type":"workspace"},"type":"type","value":0}],"models":["string"],"rate_limit_id":"rate_limit_id","type":"workspace_rate_limit","workspace_id":"workspace_id"}';
 
     return [
@@ -52,6 +58,18 @@ function organizationDocsExamples(): array
         'service account workspace member list' => '{"data":['.$serviceAccountMember.'],"next_page":"next_page"}',
         'deleted service account workspace member' => '{"service_account_id":"service_account_id","type":"service_account_workspace_member_deleted","workspace_id":"workspace_id"}',
         'compliance settings' => '{"state":{"type":"enabled"},"type":"compliance_settings"}',
+        'federation issuer' => $federationIssuer,
+        'federation issuer list' => '{"data":['.$federationIssuer.'],"next_page":"next_page"}',
+        'federation rule' => $federationRule,
+        'federation rule list' => '{"data":['.$federationRule.'],"next_page":"next_page"}',
+        'federation rule workspace' => $federationRuleWorkspace,
+        'federation rule workspace list' => '{"data":['.$federationRuleWorkspace.'],"next_page":"next_page"}',
+        'deleted federation rule workspace' => '{"federation_rule_id":"federation_rule_id","type":"federation_rule_workspace_deleted","workspace_id":"workspace_id"}',
+        'external key' => $externalKey,
+        'external key list' => '{"data":['.$externalKey.'],"next_page":"next_page"}',
+        'deleted external key' => '{"id":"ekey_01AbCdEfGhIjKlMnOpQrStUv","type":"external_key_deleted"}',
+        'external key validation' => '{"error":"error","status":"failure","type":"external_key_validation"}',
+        'external key validation (guide)' => '{"type":"external_key_validation","status":"success","error":null}',
     ];
 }
 
@@ -157,5 +175,89 @@ function serviceAccountComposedShapes(): array
         ],
         'explicit membership' => [...$member, 'created_by_actor_id' => null, 'implicit' => false, 'workspace_role' => 'workspace_developer'],
         'compliance disabled' => [...$settings, 'state' => ['type' => 'disabled']],
+    ];
+}
+
+/**
+ * The federation shapes no docs example shows, composed from the references' examples and field descriptions and the
+ * WIF guide: an issuer whose keys are given inline (each key the references' `{"foo": "string"}` placeholder for a
+ * map, since no example shows a JWK), never archived, with no poll status and no recorded creator; an issuer with an
+ * explicit JWKS URL (the reference's placeholder for its value) and no custom CA, whose polling is paused
+ * (`next_poll_at` null) and has never succeeded; an older rule bound only through its legacy `workspace_id`
+ * (`workspace_ids` empty), with the guide's subject prefix as its only condition, no description, issuer name or
+ * attributes, and a target whose name wasn't read; and a workspace as enabling answers it, with no name and no
+ * recorded actor.
+ *
+ * https://platform.claude.com/docs/en/api/organization/federation/issuers/retrieve
+ * https://platform.claude.com/docs/en/api/organization/federation/rules/retrieve
+ * https://platform.claude.com/docs/en/api/organization/federation/rules/workspaces/add
+ * https://platform.claude.com/docs/en/manage-claude/wif-admin-api#federation-rules
+ *
+ * @return array<string, array<string, mixed>>
+ */
+function federationComposedShapes(): array
+{
+    $issuer = json_decode(organizationDocsExamples()['federation issuer'], true);
+    $rule = json_decode(organizationDocsExamples()['federation rule'], true);
+    $workspace = json_decode(organizationDocsExamples()['federation rule workspace'], true);
+
+    return [
+        'inline issuer' => [
+            ...$issuer,
+            'archived_at' => null,
+            'archived_by_actor_id' => null,
+            'created_by_actor_id' => null,
+            'jwks' => ['type' => 'inline', 'keys' => [['foo' => 'string']]],
+            'jwks_polling_disabled_at' => null,
+            'poll_status' => null,
+        ],
+        'explicit URL issuer' => [
+            ...$issuer,
+            'jwks' => ['type' => 'explicit_url', 'url' => 'url', 'ca_cert_pem' => null],
+            'poll_status' => ['consecutive_failures' => 0, 'last_fetched_at' => null, 'next_poll_at' => null],
+        ],
+        'legacy rule' => [
+            ...$rule,
+            'applies_to_all_workspaces' => false,
+            'archived_at' => null,
+            'archived_by_actor_id' => null,
+            'attributes' => null,
+            'description' => null,
+            'issuer_name' => null,
+            'match' => ['audience' => null, 'claims' => null, 'condition' => null, 'subject_prefix' => 'repo:my-org/my-repo:ref:refs/heads/main'],
+            'target' => ['service_account_id' => 'svac_01SDCCSbTxrXDpWc1phhtcfK', 'type' => 'service_account', 'service_account_name' => null],
+            'workspace_ids' => [],
+        ],
+        'enabled workspace' => [...$workspace, 'created_by_actor_id' => null, 'workspace_name' => null],
+    ];
+}
+
+/**
+ * The external keys no reference example shows, composed from the CMEK guide's Google Cloud and Azure create bodies
+ * (placeholders kept) and the reference's field descriptions: a Google Cloud key nothing uses yet (`unattached`),
+ * bound to no user profile, and an Azure key with no display name and Anthropic's multitenant app (`client_id` null).
+ *
+ * https://platform.claude.com/docs/en/manage-claude/cmek-admin-api#create-validate-and-attach-the-key
+ * https://platform.claude.com/docs/en/api/organization/external_keys/retrieve
+ *
+ * @return array<string, array<string, mixed>>
+ */
+function externalKeyComposedShapes(): array
+{
+    $key = json_decode(organizationDocsExamples()['external key'], true);
+
+    return [
+        'Google Cloud' => [
+            ...$key,
+            'attachment' => ['type' => 'unattached'],
+            'display_name' => '<friendly-name>',
+            'provider_config' => ['type' => 'gcp', 'key_name' => 'projects/<your-project-id>/locations/<region>/keyRings/<your-keyring-name>/cryptoKeys/<your-key-name>'],
+            'user_profile_id' => null,
+        ],
+        'Azure' => [
+            ...$key,
+            'display_name' => null,
+            'provider_config' => ['type' => 'azure', 'vault_uri' => 'https://<your-vault-name>.vault.azure.net/', 'key_name' => '<your-key-name>', 'tenant_id' => '<your-tenant-id>', 'client_id' => null],
+        ],
     ];
 }

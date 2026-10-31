@@ -116,6 +116,17 @@ Every response class has a `fake()` method:
 | `Organization\ServiceAccountWorkspaceMemberResponse::fake()` | Service account workspaces add, workspace service accounts add/retrieve/update |
 | `Organization\ServiceAccountWorkspaceMemberListResponse::fake()` | Service account workspaces list, workspace service accounts list |
 | `Organization\DeletedServiceAccountWorkspaceMemberResponse::fake()` | Service account workspaces remove, workspace service accounts remove |
+| `Organization\FederationIssuerResponse::fake()` | Federation issuers create/retrieve/update/archive |
+| `Organization\FederationIssuerListResponse::fake()` | Federation issuers list |
+| `Organization\FederationRuleResponse::fake()` | Federation rules create/retrieve/update/archive |
+| `Organization\FederationRuleListResponse::fake()` | Federation rules list |
+| `Organization\FederationRuleWorkspaceResponse::fake()` | Federation rule workspaces add |
+| `Organization\FederationRuleWorkspaceListResponse::fake()` | Federation rule workspaces list |
+| `Organization\DeletedFederationRuleWorkspaceResponse::fake()` | Federation rule workspaces remove |
+| `Organization\ExternalKeyResponse::fake()` | External keys create/retrieve/update |
+| `Organization\ExternalKeyListResponse::fake()` | External keys list |
+| `Organization\DeletedExternalKeyResponse::fake()` | External keys delete |
+| `Organization\ExternalKeyValidationResponse::fake()` | External keys validate |
 | `Organization\ComplianceSettingsResponse::fake()` | Compliance settings retrieve/update |
 | `Organization\MessagesUsageReportResponse::fake()` | Messages usage report |
 | `Organization\ClaudeCodeUsageReportResponse::fake()` | Claude Code usage report |
