@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 /**
  * The organization reference's examples as JSON text, by operation, in `2026-10-21`'s shapes, and the rate limits
- * guide's organization and workspace examples, in `2023-06-01`'s.
+ * guide's organization and workspace examples, in `2023-06-01`'s. A service account's workspace membership, its
+ * list and its removal are one example each: the references give the same on both sides.
  *
  * https://platform.claude.com/docs/en/api/organization
  * https://platform.claude.com/docs/en/manage-claude/rate-limits-api#quick-start
@@ -19,6 +20,8 @@ function organizationDocsExamples(): array
     $apiKey = '{"id":"apikey_01Rj2N8SVvo6BePZj99NhmiT","created_at":"2024-10-30T23:58:27.427722Z","created_by":{"id":"user_01WxYzAbCdEfGhJkMnPqRsTu","type":"user"},"expires_at":"2024-10-30T23:58:27.427722Z","name":"Developer Key","partial_key_hint":"sk-ant-api03-R2D...igAA","principal":{"type":"user_actor","user_id":"user_01WxYzAbCdEfGhJkMnPqRsTu"},"scope":{"type":"workspace","workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ"},"status":"active","type":"api_key"}';
     $workspace = '{"id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","archived_at":"2024-11-01T23:59:27.427722Z","compartment_id":"f8a7b6c5-4d3e-4f1a-8b9c-0d1e2f3a4b5c","created_at":"2024-10-30T23:58:27.427722Z","data_residency":{"allowed_inference_geos":"unrestricted","default_inference_geo":"global","workspace_geo":"us"},"display_color":"#6C5BB9","external_key_id":"ekey_01SDCCSbTxrXDpWc1phhtcfK","name":"Workspace Name","tags":{"env":"prod","team":"platform"},"type":"workspace","user_profile_id":"uprof_01SDCCSbTxrXDpWc1phhtcfK"}';
     $workspaceMember = '{"type":"workspace_member","user_id":"user_01WxYzAbCdEfGhJkMnPqRsTu","workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","workspace_role":"workspace_admin"}';
+    $serviceAccount = '{"id":"svac_01SDCCSbTxrXDpWc1phhtcfK","archived_at":"2019-12-27T18:11:19.117Z","archived_by_actor_id":"archived_by_actor_id","created_at":"2024-10-30T23:58:27.427722Z","created_by_actor_id":"created_by_actor_id","description":"description","name":"ci-deploy-bot","organization_role":"admin","type":"service_account","updated_at":"2024-10-30T23:58:27.427722Z","updated_by_actor_id":"updated_by_actor_id"}';
+    $serviceAccountMember = '{"created_by_actor_id":"created_by_actor_id","implicit":true,"service_account_id":"service_account_id","type":"service_account_workspace_member","workspace_id":"workspace_id","workspace_role":"workspace_admin"}';
     $workspaceRateLimit = '{"group":{"id":"id","display_name":"display_name","type":"model_group"},"limits":[{"org_limit":0,"source":{"type":"workspace"},"type":"type","value":0}],"models":["string"],"rate_limit_id":"rate_limit_id","type":"workspace_rate_limit","workspace_id":"workspace_id"}';
 
     return [
@@ -43,6 +46,12 @@ function organizationDocsExamples(): array
         'workspace rate limit list (2023-06-01)' => '{"data":[{"workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","rate_limit_id":"rlt_01NwFawrTvAijwqn8AjKVBPS","type":"workspace_rate_limit","group_type":"model_group","group":{"type":"model_group","id":"rlg_01Hq7YkP3mZ9dTwRx4cVbN2s","display_name":"Claude Opus 5.5"},"models":["claude-opus-5-5"],"limits":[{"type":"requests_per_minute","value":1000,"org_limit":4000,"source":{"type":"workspace"}},{"type":"input_tokens_per_minute","value":500000,"org_limit":10000000,"source":{"type":"workspace"}}]},{"workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","rate_limit_id":"rlt_016qriyigbdebqkzhMujdHkX","type":"workspace_rate_limit","group_type":"model_group","group":{"type":"model_group","id":"rlg_01Kd5wMv8nSq2LcXy6tRfJ4b","display_name":"Claude Opus 4.x"},"models":["claude-opus-4-5","claude-opus-4-5-20251101","claude-opus-4-6","claude-opus-4-7","claude-opus-4-8"],"limits":[{"type":"requests_per_minute","value":1000,"org_limit":4000,"source":{"type":"workspace"}},{"type":"input_tokens_per_minute","value":500000,"org_limit":10000000,"source":{"type":"workspace"}}]}],"next_page":null}',
         'workspace rate limit list, inherited (2023-06-01)' => '{"data":[{"workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","rate_limit_id":"rlt_01NwFawrTvAijwqn8AjKVBPS","type":"workspace_rate_limit","group_type":"model_group","group":{"type":"model_group","id":"rlg_01Hq7YkP3mZ9dTwRx4cVbN2s","display_name":"Claude Opus 5.5"},"models":["claude-opus-5-5"],"limits":[{"type":"requests_per_minute","value":1000,"org_limit":4000,"source":{"type":"workspace"}},{"type":"input_tokens_per_minute","value":500000,"org_limit":10000000,"source":{"type":"workspace"}},{"type":"output_tokens_per_minute","value":800000,"org_limit":800000,"source":{"type":"organization"}}]},{"workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","rate_limit_id":"rlt_016qriyigbdebqkzhMujdHkX","type":"workspace_rate_limit","group_type":"model_group","group":{"type":"model_group","id":"rlg_01Kd5wMv8nSq2LcXy6tRfJ4b","display_name":"Claude Opus 4.x"},"models":["claude-opus-4-5","claude-opus-4-5-20251101","claude-opus-4-6","claude-opus-4-7","claude-opus-4-8"],"limits":[{"type":"requests_per_minute","value":1000,"org_limit":4000,"source":{"type":"workspace"}},{"type":"input_tokens_per_minute","value":500000,"org_limit":10000000,"source":{"type":"workspace"}},{"type":"output_tokens_per_minute","value":800000,"org_limit":800000,"source":{"type":"organization"}}]},{"workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","rate_limit_id":"rlt_01EyY8kq14eviKJPgepbgBH4","type":"workspace_rate_limit","group_type":"batch","group":{"type":"batch","id":"rlg_01Wn3pBz6kCg9vHtQ7mLxD5a"},"models":null,"limits":[{"type":"enqueued_batch_requests","value":500000,"org_limit":500000,"source":{"type":"organization"}}]}],"next_page":null}',
         'workspace rate limit (2023-06-01)' => '{"workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","rate_limit_id":"rlt_01NwFawrTvAijwqn8AjKVBPS","type":"workspace_rate_limit","group_type":"model_group","group":{"type":"model_group","id":"rlg_01Hq7YkP3mZ9dTwRx4cVbN2s","display_name":"Claude Opus 5.5"},"models":["claude-opus-5-5"],"limits":[{"type":"requests_per_minute","value":2000,"org_limit":4000,"source":{"type":"workspace"}}]}',
+        'service account' => $serviceAccount,
+        'service account list' => '{"data":['.$serviceAccount.'],"next_page":"next_page"}',
+        'service account workspace member' => $serviceAccountMember,
+        'service account workspace member list' => '{"data":['.$serviceAccountMember.'],"next_page":"next_page"}',
+        'deleted service account workspace member' => '{"service_account_id":"service_account_id","type":"service_account_workspace_member_deleted","workspace_id":"workspace_id"}',
+        'compliance settings' => '{"state":{"type":"enabled"},"type":"compliance_settings"}',
     ];
 }
 
@@ -53,6 +62,15 @@ function organizationDocsExamples(): array
 function organizationLastPage(string $example): string
 {
     return (string) json_encode([...json_decode(organizationDocsExamples()[$example], true), 'has_more' => false]);
+}
+
+/**
+ * A `next_page` list example made the last page (`next_page` null), so a walk ends on it. Composed: the docs show
+ * only a page with more after it.
+ */
+function organizationLastCursorPage(string $example): string
+{
+    return (string) json_encode([...json_decode(organizationDocsExamples()[$example], true), 'next_page' => null]);
 }
 
 /**
@@ -107,5 +125,37 @@ function workspaceComposedShapes(): array
         ],
         'older' => array_diff_key($workspace, array_flip(['compartment_id', 'data_residency', 'external_key_id', 'tags', 'user_profile_id'])),
         'no organization limit' => [...$entry, 'limits' => [[...$entry['limits'][0], 'org_limit' => null]]],
+    ];
+}
+
+/**
+ * The service account shapes no docs example shows, composed from the references' examples and field
+ * descriptions: a `developer` service account never archived, with no description and no recorded creator (each
+ * null); an explicit workspace membership (`implicit` false) with no recorded creator; and compliance settings with
+ * the Compliance API off.
+ *
+ * https://platform.claude.com/docs/en/api/organization/service_accounts/retrieve
+ * https://platform.claude.com/docs/en/api/organization/workspaces/service_accounts/retrieve
+ * https://platform.claude.com/docs/en/api/organization/compliance_settings/retrieve
+ *
+ * @return array<string, array<string, mixed>>
+ */
+function serviceAccountComposedShapes(): array
+{
+    $serviceAccount = json_decode(organizationDocsExamples()['service account'], true);
+    $member = json_decode(organizationDocsExamples()['service account workspace member'], true);
+    $settings = json_decode(organizationDocsExamples()['compliance settings'], true);
+
+    return [
+        'active' => [
+            ...$serviceAccount,
+            'archived_at' => null,
+            'archived_by_actor_id' => null,
+            'created_by_actor_id' => null,
+            'description' => null,
+            'organization_role' => 'developer',
+        ],
+        'explicit membership' => [...$member, 'created_by_actor_id' => null, 'implicit' => false, 'workspace_role' => 'workspace_developer'],
+        'compliance disabled' => [...$settings, 'state' => ['type' => 'disabled']],
     ];
 }

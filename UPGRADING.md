@@ -1,5 +1,24 @@
 # Upgrading
 
+## To 1.22.0
+
+### The Organization Contracts Gain serviceAccounts() And complianceSettings()
+
+**Likelihood Of Impact: Low**
+
+For implementers of the contracts: `OrganizationContract` has two new methods, for service accounts and the compliance settings, and `WorkspacesContract` one, for a workspace's service accounts. A class of your own that implements either needs them:
+
+```php
+// OrganizationContract
+public function serviceAccounts(): ServiceAccountsContract;
+public function complianceSettings(): ComplianceSettingsContract;
+
+// WorkspacesContract
+public function serviceAccounts(): WorkspaceServiceAccountsContract;
+```
+
+`Organization`, `Workspaces` and their test resources implement them.
+
 ## To 1.21.0
 
 ### The Client Contract Gains organization()

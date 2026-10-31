@@ -129,6 +129,15 @@ class Workspaces implements WorkspacesContract
     }
 
     /**
+     * Lists, adds, retrieves, updates and removes a workspace's service accounts, each call taking the workspace's
+     * ID. These calls take an `org:admin` OAuth token, never an Admin API key.
+     */
+    public function serviceAccounts(): WorkspaceServiceAccounts
+    {
+        return new WorkspaceServiceAccounts($this->transporter);
+    }
+
+    /**
      * Lists a workspace's rate limits and sets its overrides, each call taking the workspace's ID.
      */
     public function rateLimits(): WorkspaceRateLimits

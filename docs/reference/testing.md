@@ -111,6 +111,12 @@ Every response class has a `fake()` method:
 | `Organization\DeletedWorkspaceMemberResponse::fake()` | Workspace members remove |
 | `Organization\WorkspaceRateLimitResponse::fake()` | Workspace rate limits update |
 | `Organization\WorkspaceRateLimitListResponse::fake()` | Workspace rate limits list |
+| `Organization\ServiceAccountResponse::fake()` | Organization service accounts create/retrieve/update/archive |
+| `Organization\ServiceAccountListResponse::fake()` | Organization service accounts list |
+| `Organization\ServiceAccountWorkspaceMemberResponse::fake()` | Service account workspaces add, workspace service accounts add/retrieve/update |
+| `Organization\ServiceAccountWorkspaceMemberListResponse::fake()` | Service account workspaces list, workspace service accounts list |
+| `Organization\DeletedServiceAccountWorkspaceMemberResponse::fake()` | Service account workspaces remove, workspace service accounts remove |
+| `Organization\ComplianceSettingsResponse::fake()` | Compliance settings retrieve/update |
 | `Organization\MessagesUsageReportResponse::fake()` | Messages usage report |
 | `Organization\ClaudeCodeUsageReportResponse::fake()` | Claude Code usage report |
 | `Organization\CostReportResponse::fake()` | Cost report |

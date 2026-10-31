@@ -20,10 +20,13 @@ use Anthropic\Responses\Organization\AnalyticsCostListResponse;
 use Anthropic\Responses\Organization\AnalyticsUsageListResponse;
 use Anthropic\Responses\Organization\ApiKeyResponse;
 use Anthropic\Responses\Organization\ClaudeCodeUsageReportResponse;
+use Anthropic\Responses\Organization\ComplianceSettingsResponse;
 use Anthropic\Responses\Organization\CostReportResponse;
 use Anthropic\Responses\Organization\InviteResponse;
 use Anthropic\Responses\Organization\MessagesUsageReportResponse;
 use Anthropic\Responses\Organization\RateLimitResponse;
+use Anthropic\Responses\Organization\ServiceAccountListResponse;
+use Anthropic\Responses\Organization\ServiceAccountWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\WorkspaceMemberResponse;
 use Anthropic\Responses\Organization\WorkspaceRateLimitResponse;
 use Anthropic\Responses\Organization\WorkspaceResponse;
@@ -122,6 +125,21 @@ test('responses keep the fields they do not type', function (Closure $build, arr
             'limits' => [['type' => 'enqueued_batch_requests', 'value' => 500000, 'org_limit' => 500000, 'source' => ['type' => 'organization', 'future_field' => 'value'], 'future_field' => 'value']],
             'future_field' => 'value',
         ],
+    ],
+    'service account list' => [
+        fn (array $attributes) => ServiceAccountListResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(organizationDocsExamples()['service account list'], true), [
+            'data' => [['future_field' => 'value']],
+            'future_field' => 'value',
+        ]),
+    ],
+    'service account workspace member' => [
+        fn (array $attributes) => ServiceAccountWorkspaceMemberResponse::from($attributes, meta()),
+        [...json_decode(organizationDocsExamples()['service account workspace member'], true), 'future_field' => 'value'],
+    ],
+    'compliance settings' => [
+        fn (array $attributes) => ComplianceSettingsResponse::from($attributes, meta()),
+        [...json_decode(organizationDocsExamples()['compliance settings'], true), 'state' => ['type' => 'enabled', 'future_field' => 'value'], 'future_field' => 'value'],
     ],
     'Messages usage report' => [
         fn (array $attributes) => MessagesUsageReportResponse::from($attributes, meta()),

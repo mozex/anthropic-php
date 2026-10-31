@@ -7,9 +7,11 @@ namespace Anthropic\Resources;
 use Anthropic\Contracts\Resources\OrganizationContract;
 use Anthropic\Resources\Organization\Analytics;
 use Anthropic\Resources\Organization\ApiKeys;
+use Anthropic\Resources\Organization\ComplianceSettings;
 use Anthropic\Resources\Organization\CostReport;
 use Anthropic\Resources\Organization\Invites;
 use Anthropic\Resources\Organization\RateLimits;
+use Anthropic\Resources\Organization\ServiceAccounts;
 use Anthropic\Resources\Organization\UsageReport;
 use Anthropic\Resources\Organization\Users;
 use Anthropic\Resources\Organization\Workspaces;
@@ -69,12 +71,29 @@ class Organization implements OrganizationContract
     }
 
     /**
-     * Lists, creates, retrieves, updates and archives the organization's workspaces; `members()` and `rateLimits()`
-     * on it reach a workspace's members and rate limits.
+     * Lists, creates, retrieves, updates and archives the organization's workspaces; `members()`,
+     * `serviceAccounts()` and `rateLimits()` on it reach a workspace's members, service accounts and rate limits.
      */
     public function workspaces(): Workspaces
     {
         return new Workspaces($this->transporter);
+    }
+
+    /**
+     * Lists, creates, retrieves, updates and archives the organization's service accounts; `workspaces()` on it
+     * reaches a service account's workspaces. These calls take an `org:admin` OAuth token, never an Admin API key.
+     */
+    public function serviceAccounts(): ServiceAccounts
+    {
+        return new ServiceAccounts($this->transporter);
+    }
+
+    /**
+     * Retrieves and updates the organization's compliance settings: whether the Compliance API is on.
+     */
+    public function complianceSettings(): ComplianceSettings
+    {
+        return new ComplianceSettings($this->transporter);
     }
 
     /**

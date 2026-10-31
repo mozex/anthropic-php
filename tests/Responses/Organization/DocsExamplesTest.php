@@ -8,8 +8,10 @@ use Anthropic\Responses\Organization\AnalyticsUsageListResponse;
 use Anthropic\Responses\Organization\ApiKeyListResponse;
 use Anthropic\Responses\Organization\ApiKeyResponse;
 use Anthropic\Responses\Organization\ClaudeCodeUsageReportResponse;
+use Anthropic\Responses\Organization\ComplianceSettingsResponse;
 use Anthropic\Responses\Organization\CostReportResponse;
 use Anthropic\Responses\Organization\DeletedInviteResponse;
+use Anthropic\Responses\Organization\DeletedServiceAccountWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\DeletedUserResponse;
 use Anthropic\Responses\Organization\DeletedWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\InviteListResponse;
@@ -17,6 +19,10 @@ use Anthropic\Responses\Organization\InviteResponse;
 use Anthropic\Responses\Organization\MessagesUsageReportResponse;
 use Anthropic\Responses\Organization\OrganizationResponse;
 use Anthropic\Responses\Organization\RateLimitListResponse;
+use Anthropic\Responses\Organization\ServiceAccountListResponse;
+use Anthropic\Responses\Organization\ServiceAccountResponse;
+use Anthropic\Responses\Organization\ServiceAccountWorkspaceMemberListResponse;
+use Anthropic\Responses\Organization\ServiceAccountWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\UserListResponse;
 use Anthropic\Responses\Organization\UserResponse;
 use Anthropic\Responses\Organization\WorkspaceListResponse;
@@ -52,6 +58,12 @@ test('docs examples round-trip through toArray()', function (string $class, stri
     'workspace rate limit list (2023-06-01)' => [WorkspaceRateLimitListResponse::class, 'workspace rate limit list (2023-06-01)'],
     'workspace rate limit list, inherited (2023-06-01)' => [WorkspaceRateLimitListResponse::class, 'workspace rate limit list, inherited (2023-06-01)'],
     'workspace rate limit (2023-06-01)' => [WorkspaceRateLimitResponse::class, 'workspace rate limit (2023-06-01)'],
+    'service account' => [ServiceAccountResponse::class, 'service account'],
+    'service account list' => [ServiceAccountListResponse::class, 'service account list'],
+    'service account workspace member' => [ServiceAccountWorkspaceMemberResponse::class, 'service account workspace member'],
+    'service account workspace member list' => [ServiceAccountWorkspaceMemberListResponse::class, 'service account workspace member list'],
+    'deleted service account workspace member' => [DeletedServiceAccountWorkspaceMemberResponse::class, 'deleted service account workspace member'],
+    'compliance settings' => [ComplianceSettingsResponse::class, 'compliance settings'],
 ]);
 
 test('usage and cost docs examples round-trip through toArray()', function (string $class, string $example) {
@@ -97,6 +109,16 @@ test('composed workspaces and workspace rate limits round-trip through toArray()
     'no organization limit' => [WorkspaceRateLimitResponse::class, 'no organization limit'],
 ]);
 
+test('composed service accounts, memberships and compliance settings round-trip through toArray()', function (string $class, string $shape) {
+    $attributes = serviceAccountComposedShapes()[$shape];
+
+    expect($class::from($attributes, meta())->toArray())->toBe($attributes);
+})->with([
+    'active service account' => [ServiceAccountResponse::class, 'active'],
+    'explicit membership' => [ServiceAccountWorkspaceMemberResponse::class, 'explicit membership'],
+    'compliance disabled' => [ComplianceSettingsResponse::class, 'compliance disabled'],
+]);
+
 test('a fake round-trips through from()', function () {
     $key = ApiKeyResponse::fake(['name' => 'New Key Name']);
 
@@ -108,5 +130,10 @@ test('a fake round-trips through from()', function () {
         ->and(OrganizationResponse::fake()->id)->toBe('12345678-1234-5678-1234-567812345678')
         ->and(WorkspaceResponse::fake(['tags' => ['env' => 'dev']])->tags)->toBe(['env' => 'dev', 'team' => 'platform'])
         ->and(WorkspaceRateLimitResponse::fake()->limits[0]->source->type)->toBe('workspace')
-        ->and(DeletedWorkspaceMemberResponse::fake()->type)->toBe('workspace_member_deleted');
+        ->and(DeletedWorkspaceMemberResponse::fake()->type)->toBe('workspace_member_deleted')
+        ->and(ServiceAccountResponse::fake(['organization_role' => 'developer'])->organizationRole)->toBe('developer')
+        ->and(ServiceAccountListResponse::fake()->data[0]->id)->toBe('svac_01SDCCSbTxrXDpWc1phhtcfK')
+        ->and(ServiceAccountWorkspaceMemberListResponse::fake(['data' => [['implicit' => false]]])->data[0]->implicit)->toBeFalse()
+        ->and(DeletedServiceAccountWorkspaceMemberResponse::fake()->type)->toBe('service_account_workspace_member_deleted')
+        ->and(ComplianceSettingsResponse::fake(['state' => ['type' => 'disabled']])->state->type)->toBe('disabled');
 });

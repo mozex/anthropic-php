@@ -6,9 +6,11 @@ namespace Anthropic\Contracts\Resources;
 
 use Anthropic\Contracts\Resources\Organization\AnalyticsContract;
 use Anthropic\Contracts\Resources\Organization\ApiKeysContract;
+use Anthropic\Contracts\Resources\Organization\ComplianceSettingsContract;
 use Anthropic\Contracts\Resources\Organization\CostReportContract;
 use Anthropic\Contracts\Resources\Organization\InvitesContract;
 use Anthropic\Contracts\Resources\Organization\RateLimitsContract;
+use Anthropic\Contracts\Resources\Organization\ServiceAccountsContract;
 use Anthropic\Contracts\Resources\Organization\UsageReportContract;
 use Anthropic\Contracts\Resources\Organization\UsersContract;
 use Anthropic\Contracts\Resources\Organization\WorkspacesContract;
@@ -44,10 +46,21 @@ interface OrganizationContract
     public function rateLimits(): RateLimitsContract;
 
     /**
-     * Lists, creates, retrieves, updates and archives the organization's workspaces, and reaches their members and
-     * rate limits.
+     * Lists, creates, retrieves, updates and archives the organization's workspaces, and reaches their members,
+     * service accounts and rate limits.
      */
     public function workspaces(): WorkspacesContract;
+
+    /**
+     * Lists, creates, retrieves, updates and archives the organization's service accounts, and reaches their
+     * workspaces. These calls take an `org:admin` OAuth token, never an Admin API key.
+     */
+    public function serviceAccounts(): ServiceAccountsContract;
+
+    /**
+     * Retrieves and updates the organization's compliance settings: whether the Compliance API is on.
+     */
+    public function complianceSettings(): ComplianceSettingsContract;
 
     /**
      * Retrieves the organization's Messages API usage and its Claude Code usage. The Messages report is part of the

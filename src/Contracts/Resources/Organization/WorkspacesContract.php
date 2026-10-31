@@ -66,6 +66,12 @@ interface WorkspacesContract
     public function members(): WorkspaceMembersContract;
 
     /**
+     * Lists, adds, retrieves, updates and removes a workspace's service accounts. These calls take an `org:admin`
+     * OAuth token, never an Admin API key.
+     */
+    public function serviceAccounts(): WorkspaceServiceAccountsContract;
+
+    /**
      * Lists a workspace's rate limits and sets its overrides.
      */
     public function rateLimits(): WorkspaceRateLimitsContract;

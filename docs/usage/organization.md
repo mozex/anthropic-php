@@ -3,7 +3,7 @@ title: Admin API
 weight: 12
 ---
 
-The Admin API manages your organization: its members, workspaces, invites, API keys and rate limits. It also reports what the organization used and spent. `$client->organization()` reaches it, with the names the official SDKs use (`users()`, `workspaces()`, `invites()`, `apiKeys()`, `rateLimits()`, `usageReport()`, `costReport()`, `analytics()`).
+The Admin API manages your organization: its members, workspaces, invites, API keys, rate limits, service accounts and compliance settings. It also reports what the organization used and spent. `$client->organization()` reaches it, with the names the official SDKs use (`users()`, `workspaces()`, `invites()`, `apiKeys()`, `rateLimits()`, `serviceAccounts()`, `complianceSettings()`, `usageReport()`, `costReport()`, `analytics()`).
 
 It takes an Admin API key, which starts with `sk-ant-admin`. Only a member with the admin role can create one, in the Console. It goes out in the `x-api-key` header like any other key, so build a client with it and keep that client for admin work:
 
@@ -16,7 +16,7 @@ $organization->id;   // '12345678-1234-5678-1234-567812345678'
 $organization->name; // 'Organization Name'
 ```
 
-An OAuth token with the `org:admin` scope works too, through `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), and so does a personal or service account key that isn't scoped to one workspace. Individual accounts have no Admin API: it needs an organization. A Claude Enterprise organization calls it with a scoped key created in claude.ai, and can use only the members and invites endpoints here, plus the usage and cost analytics with a key that has the `read:analytics` scope. Claude Platform on AWS serves only the workspace calls (`create()`, `list()`, `retrieve()`, `update()` and `archive()`) and the usage and cost analytics. A workspace's members and rate limits aren't available there, and neither is anything else on this page.
+An OAuth token with the `org:admin` scope works too, through `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), and so does a personal or service account key that isn't scoped to one workspace. The service account calls take only that `org:admin` token (see [Service accounts](#service-accounts)). Individual accounts have no Admin API: it needs an organization. A Claude Enterprise organization calls it with a scoped key created in claude.ai, and can use only the members and invites endpoints here, plus the usage and cost analytics with a key that has the `read:analytics` scope. Claude Platform on AWS serves only the workspace calls (`create()`, `list()`, `retrieve()`, `update()` and `archive()`) and the usage and cost analytics. A workspace's members, service accounts and rate limits aren't available there, and neither is anything else on this page.
 
 ## Members
 
@@ -227,6 +227,31 @@ $removed->type; // 'workspace_member_deleted'
 
 The workspace roles are `workspace_user` (the Console's playground only), `workspace_restricted_developer` and `workspace_developer` (API keys and the API; the restricted role can do less in the Console), and `workspace_admin` (the workspace's settings and members). `workspace_billing` can't be given: it comes with the organization's billing role. Organization admins get `workspace_admin` in every workspace and billing members get `workspace_billing`, and while they hold those organization roles they can't be removed from a workspace or given another workspace role, except that a billing member can be raised to `workspace_admin`. The Default Workspace has no members of its own: access to it follows each member's organization role.
 
+### Workspace service accounts
+
+A workspace's service accounts are the memberships [Service accounts](#service-accounts) manages from the other side, and these calls take the same `org:admin` OAuth token, never an Admin API key. Each one takes the workspace's ID first, then the service account's:
+
+```php
+$serviceAccounts = $admin->organization()->workspaces()->serviceAccounts();
+
+$membership = $serviceAccounts->add('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', [
+    'service_account_id' => 'svac_01ABCDEFabcdef0123456789XY',
+    'workspace_role' => 'workspace_developer',
+]);
+
+$membership->serviceAccountId; // 'svac_01ABCDEFabcdef0123456789XY'
+$membership->workspaceRole;    // 'workspace_developer'
+
+$page = $serviceAccounts->list('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', ['limit' => 10]);
+
+$serviceAccounts->update('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', 'svac_01ABCDEFabcdef0123456789XY', ['workspace_role' => 'workspace_admin']);
+
+$removed = $serviceAccounts->remove('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', 'svac_01ABCDEFabcdef0123456789XY');
+$removed->type; // 'service_account_workspace_member_deleted'
+```
+
+`retrieve()` takes the same two IDs. The list leaves out the implicit Default Workspace memberships and archived service accounts, while `retrieve()` on the Default Workspace returns a service account's implicit membership when it has no explicit one. Only an explicit membership can be updated, so to give a service account a role in the Default Workspace, `add()` it there. An archived workspace answers each of these calls with a 400; to see which service accounts belonged to one, list each service account's workspaces instead.
+
 ### Workspace rate limits
 
 A workspace can override the organization's limits, group by group:
@@ -271,6 +296,97 @@ $entry->limits; // the overrides left on the group: requests_per_minute at 2000
 ```
 
 Changes take effect within about an hour. A value above the organization's limit is stored, but the lower of the two is enforced. A `model_group` takes every limiter type except `tool_uses_per_second`, `web_search` takes only that one, and `batch` takes only `requests_per_minute`. A type the list shows but you can't set, such as `enqueued_batch_requests`, is a 400. To find the ID of a group the workspace doesn't override yet, list with `include_inherited`.
+
+## Service accounts
+
+A service account (`svac_...`) is the identity that service account keys and workload identity federation tokens act as. These calls don't take an Admin API key, for reads or writes. They need an OAuth token with the `org:admin` scope, which only a member with the admin, owner or primary owner role can get. Log in with the `ant` CLI (`ant auth login --profile admin --scope org:admin`) and pass its access token to `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), or let a workload mint one through a federation rule that grants `org:admin`, with [`withCredentials()`](../reference/credentials.md):
+
+```php
+$admin = Anthropic::factory()
+    ->withAuthToken($token) // ant auth print-credentials --profile admin --access-token
+    ->make();
+
+$serviceAccount = $admin->organization()->serviceAccounts()->create([
+    'name' => 'inference-worker',
+    'organization_role' => 'developer',
+]);
+
+$serviceAccount->id;               // 'svac_01SDCCSbTxrXDpWc1phhtcfK'
+$serviceAccount->name;             // 'inference-worker'
+$serviceAccount->organizationRole; // 'developer'
+$serviceAccount->description;      // null when it has none, or '' once cleared
+$serviceAccount->archivedAt;       // null until it's archived
+$serviceAccount->createdByActorId; // the user_ or svac_ ID of whoever created it
+```
+
+`name` takes lowercase letters, digits and hyphens, has to be unique in the organization (a duplicate is a 409), and can't be changed later. `organization_role` is `developer` unless you send `admin`. A federation rule can grant `org:admin` only to an `admin` service account, and those rules are created in the Console. Creating an `admin` service account, or setting the role to `admin`, takes a user's token: a workload's federated token can only create `developer` ones.
+
+```php
+$page = $admin->organization()->serviceAccounts()->list(['limit' => 20]);
+
+$serviceAccount = $admin->organization()->serviceAccounts()->update('svac_01ABCDEFabcdef0123456789XY', [
+    'description' => null,
+]);
+```
+
+`update()` takes `description` (`null` clears it) and `organization_role`, and refuses an archived service account. `list()` puts the newest first and leaves out archived service accounts unless you pass `include_archived`.
+
+### Archiving a service account
+
+```php
+$serviceAccount = $admin->organization()->serviceAccounts()->archive('svac_01ABCDEFabcdef0123456789XY');
+
+$serviceAccount->archivedAt; // '2019-12-27T18:11:19.117Z'
+```
+
+The service account's keys stop working, and it drops out of `list()`. While a live federation rule still targets it, archiving fails with a 400, so archive those rules first or point them at another service account. Archiving it again succeeds and keeps the first `archivedAt`. An archived service account can't be added to a workspace or have its role there changed, its list of workspaces comes back empty, and `retrieve()` on one of its memberships is a 404.
+
+### A service account's workspaces
+
+Federated tokens can act only in a workspace the service account belongs to. Every service account is an implicit `workspace_user` member of the Default Workspace; other memberships are added explicitly. `workspaces()` manages them from the service account's side, each call taking its ID first:
+
+```php
+$workspaces = $admin->organization()->serviceAccounts()->workspaces();
+
+$membership = $workspaces->add('svac_01ABCDEFabcdef0123456789XY', [
+    'workspace_id' => 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ',
+    'workspace_role' => 'workspace_developer',
+]);
+
+$membership->workspaceId;      // 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ'
+$membership->workspaceRole;    // 'workspace_developer'
+$membership->implicit;         // true only for the implicit Default Workspace membership
+$membership->createdByActorId; // the user_ or svac_ ID of whoever added it
+
+foreach ($workspaces->iterate('svac_01ABCDEFabcdef0123456789XY') as $membership) {
+    // ...
+}
+
+$removed = $workspaces->remove('svac_01ABCDEFabcdef0123456789XY', 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ');
+$removed->type; // 'service_account_workspace_member_deleted'
+```
+
+The roles are `workspace_user`, `workspace_restricted_developer`, `workspace_developer` and `workspace_admin`. A service account can't hold `workspace_billing`. Adding a service account where it's already an explicit member replaces its role, and an archived workspace answers 400.
+
+While a service account has no explicit Default Workspace membership, the list starts with the implicit one, so the first page can hold one entry more than `limit`. A page cursor stops working once its membership is removed, its workspace deleted or the service account archived: the next page is then a 400, and the walk has to start again from the first page.
+
+Removing is idempotent, and it answers the same when there was nothing to remove. Removing the implicit membership changes nothing, and removing an explicit Default Workspace membership puts the implicit `workspace_user` one back. The workspace's side of the same memberships is under [Workspace service accounts](#workspace-service-accounts).
+
+## Compliance settings
+
+```php
+$settings = $admin->organization()->complianceSettings()->retrieve();
+
+$settings->state->type; // 'enabled' or 'disabled'
+
+$settings = $admin->organization()->complianceSettings()->update([
+    'state' => ['type' => 'disabled'],
+]);
+```
+
+An organization has one set of compliance settings, and `state` says whether the Compliance API is on. Turning it on starts capturing organization activity events, and `disabled` turns both off. Access Transparency events are the exception: they're captured while the Compliance API is off, and its activity feed returns them once it's on again. `update()` also takes the shorthand `['state' => 'enabled']`, and the answer always has the object form. Sending the current state changes nothing. An organization with a parent organization reads the state the parent sets, and provisioning that enables Access Transparency turns the Compliance API back on, even after a `disabled` request.
+
+The reference names no credential for these two calls; an Admin API key reads the settings. The Compliance API's own data, its activity feed and audit records, takes the keys its [setup guide](https://platform.claude.com/docs/en/manage-claude/compliance-api-access) describes.
 
 ## Usage and cost
 
@@ -467,7 +583,7 @@ foreach ($report->data as $record) {
 
 ## Every page with iterate()
 
-`list()` returns one page. For members, invites, keys, workspaces and workspace members, `limit` sets its size (1 to 1000, 20 by default), `hasMore` says whether another page follows, and `after_id` or `before_id` take a page's `lastId` or `firstId`. Rate limits, the organization's and a workspace's, page with `nextPage`, which the next call takes as `page`, and so do the usage and cost calls.
+`list()` returns one page. For members, invites, keys, workspaces and workspace members, `limit` sets its size (1 to 1000, 20 by default), `hasMore` says whether another page follows, and `after_id` or `before_id` take a page's `lastId` or `firstId`. Service accounts and their workspace memberships, from either side, page with `nextPage` instead, which the next call takes as `page`, and their `limit` runs from 1 to 100 (20 by default). Rate limits, the organization's and a workspace's, page with `nextPage` too, and so do the usage and cost calls.
 
 `iterate()` takes the same filters, follows the cursor for you and yields one item at a time. It requests the next page only when your loop gets there:
 
@@ -485,7 +601,7 @@ For the usage and cost calls, each item is what a page's `data` holds. `iterate(
 
 ## Testing
 
-Under `ClientFake`, `retrieve()` is recorded under `Anthropic\Resources\Organization`, and each part's calls under its own class: `Anthropic\Resources\Organization\Users`, `Invites`, `ApiKeys`, `RateLimits`, `Workspaces`, `WorkspaceMembers`, `WorkspaceRateLimits`, `UsageReport`, `CostReport`, `AnalyticsUsage` and `AnalyticsCost`. The fakes answer with the reference's examples:
+Under `ClientFake`, `retrieve()` is recorded under `Anthropic\Resources\Organization`, and each part's calls under its own class: `Anthropic\Resources\Organization\Users`, `Invites`, `ApiKeys`, `RateLimits`, `Workspaces`, `WorkspaceMembers`, `WorkspaceServiceAccounts`, `WorkspaceRateLimits`, `ServiceAccounts`, `ServiceAccountWorkspaces`, `ComplianceSettings`, `UsageReport`, `CostReport`, `AnalyticsUsage` and `AnalyticsCost`. The fakes answer with the reference's examples:
 
 ```php
 use Anthropic\Resources\Organization\Users;
@@ -501,7 +617,7 @@ $client->organization()->users()->list()->data[0]->role; // 'developer'
 $client->assertSent(Users::class, fn (string $method) => $method === 'list');
 ```
 
-A workspace member's or rate limit's call is recorded with the workspace's ID as its first argument:
+A call on a workspace's members, service accounts or rate limits is recorded with the workspace's ID as its first argument, and a call on a service account's workspaces with the service account's ID:
 
 ```php
 use Anthropic\Resources\Organization\WorkspaceMembers;
@@ -526,4 +642,4 @@ $client->assertSent(AnalyticsCost::class, fn (string $method, array $parameters)
 
 ---
 
-For the full API reference, see the [Admin API guide](https://platform.claude.com/docs/en/manage-claude/admin-api), the [Workspaces guide](https://platform.claude.com/docs/en/manage-claude/workspaces), the [Rate Limits API guide](https://platform.claude.com/docs/en/manage-claude/rate-limits-api), the [Usage and Cost Analytics API guide](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api), the [Usage and Cost API guide](https://platform.claude.com/docs/en/manage-claude/usage-cost-api), the [Claude Code Analytics API guide](https://platform.claude.com/docs/en/manage-claude/claude-code-analytics-api) and the [organization endpoint reference](https://platform.claude.com/docs/en/api/organization) on the Anthropic docs.
+For the full API reference, see the [Admin API guide](https://platform.claude.com/docs/en/manage-claude/admin-api), the [Workspaces guide](https://platform.claude.com/docs/en/manage-claude/workspaces), the [guide to managing workload identity federation with the Admin API](https://platform.claude.com/docs/en/manage-claude/wif-admin-api), the [Rate Limits API guide](https://platform.claude.com/docs/en/manage-claude/rate-limits-api), the [Usage and Cost Analytics API guide](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api), the [Usage and Cost API guide](https://platform.claude.com/docs/en/manage-claude/usage-cost-api), the [Claude Code Analytics API guide](https://platform.claude.com/docs/en/manage-claude/claude-code-analytics-api) and the [organization endpoint reference](https://platform.claude.com/docs/en/api/organization) on the Anthropic docs.

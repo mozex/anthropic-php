@@ -64,6 +64,11 @@ class WorkspacesTestResource implements WorkspacesContract
         return new WorkspaceMembersTestResource($this->fake);
     }
 
+    public function serviceAccounts(): WorkspaceServiceAccountsTestResource
+    {
+        return new WorkspaceServiceAccountsTestResource($this->fake);
+    }
+
     public function rateLimits(): WorkspaceRateLimitsTestResource
     {
         return new WorkspaceRateLimitsTestResource($this->fake);
