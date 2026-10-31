@@ -3,7 +3,7 @@ title: Admin API
 weight: 12
 ---
 
-The Admin API manages your organization: its members, invites, API keys and rate limits. `$client->organization()` reaches it, with the names the official SDKs use (`users()`, `invites()`, `apiKeys()`, `rateLimits()`).
+The Admin API manages your organization: its members, workspaces, invites, API keys and rate limits. `$client->organization()` reaches it, with the names the official SDKs use (`users()`, `workspaces()`, `invites()`, `apiKeys()`, `rateLimits()`).
 
 It takes an Admin API key, which starts with `sk-ant-admin`. Only a member with the admin role can create one, in the Console. It goes out in the `x-api-key` header like any other key, so build a client with it and keep that client for admin work:
 
@@ -16,7 +16,7 @@ $organization->id;   // '12345678-1234-5678-1234-567812345678'
 $organization->name; // 'Organization Name'
 ```
 
-An OAuth token with the `org:admin` scope works too, through `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), and so does a personal or service account key that isn't scoped to one workspace. Individual accounts have no Admin API: it needs an organization. A Claude Enterprise organization calls it with a scoped key created in claude.ai, and can use only the members and invites endpoints here. Claude Platform on AWS serves none of this page's endpoints.
+An OAuth token with the `org:admin` scope works too, through `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), and so does a personal or service account key that isn't scoped to one workspace. Individual accounts have no Admin API: it needs an organization. A Claude Enterprise organization calls it with a scoped key created in claude.ai, and can use only the members and invites endpoints here. Claude Platform on AWS serves only the workspace calls: `create()`, `list()`, `retrieve()`, `update()` and `archive()`. A workspace's members and rate limits aren't available there, and neither is anything else on this page.
 
 ## Members
 
@@ -132,9 +132,149 @@ Each entry covers one group: a family of models, or an API surface such as the M
 
 `2023-06-01` also sends `group_type` beside `group`, and `2026-10-21` drops it. Read `$entry->group->type`, which both versions send; `$entry['group_type']` is there only when the API sent it.
 
+## Workspaces
+
+```php
+$workspace = $admin->organization()->workspaces()->create(['name' => 'Production']);
+
+$workspace->id;            // 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ'
+$workspace->name;          // 'Production'
+$workspace->displayColor;  // '#6C5BB9'
+$workspace->tags;          // ['env' => 'prod', 'team' => 'platform'], [] when it has none
+$workspace->archivedAt;    // null until it's archived
+$workspace->externalKeyId; // 'ekey_01SDCCSbTxrXDpWc1phhtcfK', null without a customer-managed key
+$workspace->userProfileId; // 'uprof_01SDCCSbTxrXDpWc1phhtcfK', null without a user profile
+```
+
+`create()` also takes `display_color` (a hex color such as `#6C5BB9`), `tags` (string pairs whose keys can't start with `anthropic`), `data_residency`, `external_key_id` and `user_profile_id`. A workspace with a user profile refuses every inference request that doesn't name that profile. Once attached, the encryption key and the user profile can't be replaced or removed. `update()` takes the same fields:
+
+```php
+$workspace = $admin->organization()->workspaces()->update('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', [
+    'name' => 'Production EU',
+    'tags' => ['env' => 'prod', 'team' => 'platform'],
+]);
+```
+
+An organization has at most 100 workspaces by default, archived ones not counted; ask your account team for more. An empty `tags` (or `data_residency`) goes out as `{}`, the object the API takes for a map, never as a JSON list.
+
+`list()` leaves out archived workspaces unless you pass `include_archived`, and the Default Workspace unless you pass `include_default`. The Default Workspace has a `wrkspc_` ID like any other, and `retrieve()` returns it with the name `Default`. It can't be renamed or archived.
+
+```php
+$page = $admin->organization()->workspaces()->list(['limit' => 10, 'include_default' => true]);
+```
+
+A boolean filter goes out as `include_default=true`, the way the official SDKs send it.
+
+### Archiving a workspace
+
+```php
+$workspace = $admin->organization()->workspaces()->archive('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ');
+
+$workspace->archivedAt; // '2024-11-01T23:59:27.427722Z'
+```
+
+Archiving can't be undone. Every API key created for the workspace is archived within seconds, and keys that aren't scoped to a workspace can no longer act in it. If you archive the Claude Code workspace, your members can no longer sign in to Claude Code through Console billing.
+
+### Data residency
+
+`dataResidency` says where a workspace stores its data and where its requests may run:
+
+```php
+$residency = $workspace->dataResidency; // null only in a payload from before the field was sent
+
+$residency->workspaceGeo;         // 'us', fixed when the workspace is created
+$residency->allowedInferenceGeos; // 'unrestricted', or a list such as ['us']
+$residency->defaultInferenceGeo;  // 'global', for a request that names no geo
+```
+
+`allowedInferenceGeos` is the string `'unrestricted'` when every geo is allowed and an array otherwise, so compare it with `'unrestricted'` before you loop over it. You can narrow it when you create the workspace or later:
+
+```php
+$admin->organization()->workspaces()->update('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', [
+    'data_residency' => [
+        'allowed_inference_geos' => ['us'],
+        'default_inference_geo' => 'us',
+    ],
+]);
+```
+
+The default geo has to be one of the allowed ones, unless they're `unrestricted`. A workspace created without `data_residency` stores its data in `us`, allows every geo and defaults to `global`. `workspace_geo` can only be set on `create()`.
+
+### Workspace members
+
+Each call takes the workspace's ID first, then the member's user ID, in the order of the URL path:
+
+```php
+$members = $admin->organization()->workspaces()->members();
+
+$member = $members->add('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', [
+    'user_id' => 'user_01WxYzAbCdEfGhJkMnPqRsTu',
+    'workspace_role' => 'workspace_developer',
+]);
+
+$member->userId;        // 'user_01WxYzAbCdEfGhJkMnPqRsTu'
+$member->workspaceRole; // 'workspace_developer'
+
+$page = $members->list('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', ['limit' => 10]);
+
+$members->update('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', 'user_01WxYzAbCdEfGhJkMnPqRsTu', ['workspace_role' => 'workspace_admin']);
+
+$removed = $members->remove('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', 'user_01WxYzAbCdEfGhJkMnPqRsTu');
+$removed->type; // 'workspace_member_deleted'
+```
+
+`retrieve()` takes the same two IDs. The user has to be a member of the organization already, and `remove()` takes them out of the workspace only.
+
+The workspace roles are `workspace_user` (the Console's playground only), `workspace_restricted_developer` and `workspace_developer` (API keys and the API; the restricted role can do less in the Console), and `workspace_admin` (the workspace's settings and members). `workspace_billing` can't be given: it comes with the organization's billing role. Organization admins get `workspace_admin` in every workspace and billing members get `workspace_billing`, and while they hold those organization roles they can't be removed from a workspace or given another workspace role, except that a billing member can be raised to `workspace_admin`. The Default Workspace has no members of its own: access to it follows each member's organization role.
+
+### Workspace rate limits
+
+A workspace can override the organization's limits, group by group:
+
+```php
+$limits = $admin->organization()->workspaces()->rateLimits()->list('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ');
+
+foreach ($limits->data as $entry) {
+    $entry->rateLimitId;        // 'rlt_01NwFawrTvAijwqn8AjKVBPS'
+    $entry->group->displayName; // 'Claude Opus 5.5'
+
+    foreach ($entry->limits as $limit) {
+        $limit->type;         // 'requests_per_minute'
+        $limit->value;        // 1000, what the workspace gets
+        $limit->orgLimit;     // 4000, the organization's value, null when it sets none
+        $limit->source->type; // 'workspace' for an override, 'organization' for an inherited value
+    }
+}
+```
+
+By default the list holds overrides only. A group missing from `data`, or a limiter missing from an entry's `limits`, gets the organization's value, not unlimited. Pass `include_inherited` to see everything the workspace gets in one call: every group it can use that has organization limits, with each value marked by `source`. An inherited value equals `orgLimit`.
+
+```php
+$limits = $admin->organization()->workspaces()->rateLimits()->list('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', [
+    'include_inherited' => true,
+]);
+```
+
+`group_type` keeps one kind of group, as on the organization's list, but there's no `model` filter here. As there, `2023-06-01` also sends `group_type` on each entry, so read `$entry->group->type`.
+
+`update()` sets or clears the overrides of one group. It takes the entry's `rateLimitId` (or the `id` of the organization's entry for the same group) and the limiters to change. An integer sets an override, `null` clears it so the organization's value applies again, and limiters you leave out keep their values:
+
+```php
+$entry = $admin->organization()->workspaces()->rateLimits()->update('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', 'rlt_01NwFawrTvAijwqn8AjKVBPS', [
+    'limits' => [
+        ['type' => 'requests_per_minute', 'value' => 2000],
+        ['type' => 'input_tokens_per_minute', 'value' => null],
+    ],
+]);
+
+$entry->limits; // the overrides left on the group: requests_per_minute at 2000
+```
+
+Changes take effect within about an hour. A value above the organization's limit is stored, but the lower of the two is enforced. A `model_group` takes every limiter type except `tool_uses_per_second`, `web_search` takes only that one, and `batch` takes only `requests_per_minute`. A type the list shows but you can't set, such as `enqueued_batch_requests`, is a 400. To find the ID of a group the workspace doesn't override yet, list with `include_inherited`.
+
 ## Every page with iterate()
 
-`list()` returns one page. For members, invites and keys, `limit` sets its size (1 to 1000, 20 by default), `hasMore` says whether another page follows, and `after_id` or `before_id` take a page's `lastId` or `firstId`. Rate limits page with `nextPage`, which the next call takes as `page`.
+`list()` returns one page. For members, invites, keys, workspaces and workspace members, `limit` sets its size (1 to 1000, 20 by default), `hasMore` says whether another page follows, and `after_id` or `before_id` take a page's `lastId` or `firstId`. Rate limits, the organization's and a workspace's, page with `nextPage`, which the next call takes as `page`.
 
 `iterate()` takes the same filters, follows the cursor for you and yields one item at a time. It requests the next page only when your loop gets there:
 
@@ -143,14 +283,14 @@ foreach ($admin->organization()->users()->iterate(['roles' => ['developer']]) as
     // ...
 }
 
-foreach ($admin->organization()->apiKeys()->iterate(['status' => 'active']) as $key) {
+foreach ($admin->organization()->workspaces()->members()->iterate('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ') as $member) {
     // ...
 }
 ```
 
 ## Testing
 
-Under `ClientFake`, `retrieve()` is recorded under `Anthropic\Resources\Organization`, and each part's calls under its own class: `Anthropic\Resources\Organization\Users`, `Invites`, `ApiKeys` and `RateLimits`. The fakes answer with the reference's examples:
+Under `ClientFake`, `retrieve()` is recorded under `Anthropic\Resources\Organization`, and each part's calls under its own class: `Anthropic\Resources\Organization\Users`, `Invites`, `ApiKeys`, `RateLimits`, `Workspaces`, `WorkspaceMembers` and `WorkspaceRateLimits`. The fakes answer with the reference's examples:
 
 ```php
 use Anthropic\Resources\Organization\Users;
@@ -166,6 +306,14 @@ $client->organization()->users()->list()->data[0]->role; // 'developer'
 $client->assertSent(Users::class, fn (string $method) => $method === 'list');
 ```
 
+A workspace member's or rate limit's call is recorded with the workspace's ID as its first argument:
+
+```php
+use Anthropic\Resources\Organization\WorkspaceMembers;
+
+$client->assertSent(WorkspaceMembers::class, fn (string $method, string $workspaceId) => $method === 'add' && $workspaceId === 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ');
+```
+
 ---
 
-For the full API reference, see the [Admin API guide](https://platform.claude.com/docs/en/manage-claude/admin-api), the [Rate Limits API guide](https://platform.claude.com/docs/en/manage-claude/rate-limits-api) and the [organization endpoint reference](https://platform.claude.com/docs/en/api/organization) on the Anthropic docs.
+For the full API reference, see the [Admin API guide](https://platform.claude.com/docs/en/manage-claude/admin-api), the [Workspaces guide](https://platform.claude.com/docs/en/manage-claude/workspaces), the [Rate Limits API guide](https://platform.claude.com/docs/en/manage-claude/rate-limits-api) and the [organization endpoint reference](https://platform.claude.com/docs/en/api/organization) on the Anthropic docs.

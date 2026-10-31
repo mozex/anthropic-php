@@ -17,7 +17,7 @@ $response->meta()->requestId; // 'req_018EeWyXxfu5pfWkrYcMdjWG'
 
 The path is relative to the API root, and the form the API reference prints works too: `/v1/skills` and `skills` go to the same place.
 
-For `GET` and `DELETE`, the parameters go in the query string, with a list sent as `key[]=value` once per value. For `POST` and `PUT`, they go in a JSON body:
+For `GET` and `DELETE`, the parameters go in the query string, with a list sent as `key[]=value` once per value and a boolean as `true` or `false`. For `POST` and `PUT`, they go in a JSON body:
 
 ```php
 $response = $client->request('POST', 'messages/count_tokens', [

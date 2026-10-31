@@ -236,6 +236,19 @@ test('a list parameter goes into the query as key[]= once per value', function (
         ->toBe('lifecycle%5B%5D=active&lifecycle%5B%5D=retired');
 });
 
+test('a boolean goes into the query as true or false, alone or in a list, as the official SDKs send it', function () {
+    // the workspaces guide's list, then the rate limits guide's include_inherited
+    expect(payloadRequest(Payload::list('organizations/workspaces', ['limit' => 10, 'include_archived' => false]))->getUri()->getQuery())
+        ->toBe('limit=10&include_archived=false')
+        ->and(payloadRequest(Payload::list('organizations/workspaces/wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ/rate_limits', ['include_inherited' => true]))->getUri()->getQuery())
+        ->toBe('include_inherited=true')
+        // composed: no list filter takes a list of booleans today
+        ->and(payloadRequest(Payload::list('models', ['flags' => [true, false]]))->getUri()->getQuery())
+        ->toBe('flags%5B%5D=true&flags%5B%5D=false')
+        ->and(payloadRequest(Payload::raw('GET', 'organizations/workspaces', ['include_default' => true]))->getUri()->getQuery())
+        ->toBe('include_default=true');
+});
+
 test('the query keeps the keys of a map, skips nulls and empty lists, and keeps the factory query params', function () {
     // composed: no list endpoint takes a map today
     $request = payloadRequest(

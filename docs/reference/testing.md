@@ -104,6 +104,13 @@ Every response class has a `fake()` method:
 | `Organization\ApiKeyResponse::fake()` | Organization API keys retrieve/update |
 | `Organization\ApiKeyListResponse::fake()` | Organization API keys list |
 | `Organization\RateLimitListResponse::fake()` | Organization rate limits list |
+| `Organization\WorkspaceResponse::fake()` | Organization workspaces create/retrieve/update/archive |
+| `Organization\WorkspaceListResponse::fake()` | Organization workspaces list |
+| `Organization\WorkspaceMemberResponse::fake()` | Workspace members add/retrieve/update |
+| `Organization\WorkspaceMemberListResponse::fake()` | Workspace members list |
+| `Organization\DeletedWorkspaceMemberResponse::fake()` | Workspace members remove |
+| `Organization\WorkspaceRateLimitResponse::fake()` | Workspace rate limits update |
+| `Organization\WorkspaceRateLimitListResponse::fake()` | Workspace rate limits list |
 | `Raw\RawResponse::fake()` | `request()` (see [Raw Requests](../usage/raw-requests.md)) |
 
 ## Overriding response fields

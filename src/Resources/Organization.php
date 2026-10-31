@@ -9,6 +9,7 @@ use Anthropic\Resources\Organization\ApiKeys;
 use Anthropic\Resources\Organization\Invites;
 use Anthropic\Resources\Organization\RateLimits;
 use Anthropic\Resources\Organization\Users;
+use Anthropic\Resources\Organization\Workspaces;
 use Anthropic\Responses\Organization\OrganizationResponse;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
@@ -62,5 +63,14 @@ class Organization implements OrganizationContract
     public function rateLimits(): RateLimits
     {
         return new RateLimits($this->transporter);
+    }
+
+    /**
+     * Lists, creates, retrieves, updates and archives the organization's workspaces; `members()` and `rateLimits()`
+     * on it reach a workspace's members and rate limits.
+     */
+    public function workspaces(): Workspaces
+    {
+        return new Workspaces($this->transporter);
     }
 }

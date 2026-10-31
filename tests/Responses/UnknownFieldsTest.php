@@ -18,6 +18,9 @@ use Anthropic\Responses\Models\RetrieveResponse;
 use Anthropic\Responses\Organization\ApiKeyResponse;
 use Anthropic\Responses\Organization\InviteResponse;
 use Anthropic\Responses\Organization\RateLimitResponse;
+use Anthropic\Responses\Organization\WorkspaceMemberResponse;
+use Anthropic\Responses\Organization\WorkspaceRateLimitResponse;
+use Anthropic\Responses\Organization\WorkspaceResponse;
 use Anthropic\Responses\Skills\SkillResponse;
 use Anthropic\Responses\Skills\SkillVersionResponse;
 use Anthropic\Responses\UserProfiles\UserProfileResponse;
@@ -90,6 +93,27 @@ test('responses keep the fields they do not type', function (Closure $build, arr
             ...json_decode(organizationDocsExamples()['rate limit list (2023-06-01)'], true)['data'][2],
             'group' => ['type' => 'batch', 'id' => 'rlg_01Wn3pBz6kCg9vHtQ7mLxD5a', 'future_field' => 'value'],
             'limits' => [['type' => 'enqueued_batch_requests', 'value' => 500000, 'future_field' => 'value']],
+            'future_field' => 'value',
+        ],
+    ],
+    'workspace' => [
+        fn (array $attributes) => WorkspaceResponse::from($attributes, meta()),
+        [
+            ...json_decode(organizationDocsExamples()['workspace'], true),
+            'data_residency' => ['allowed_inference_geos' => 'unrestricted', 'default_inference_geo' => 'global', 'workspace_geo' => 'us', 'future_field' => 'value'],
+            'future_field' => 'value',
+        ],
+    ],
+    'workspace member' => [
+        fn (array $attributes) => WorkspaceMemberResponse::from($attributes, meta()),
+        [...json_decode(organizationDocsExamples()['workspace member'], true), 'future_field' => 'value'],
+    ],
+    'workspace rate limit' => [
+        fn (array $attributes) => WorkspaceRateLimitResponse::from($attributes, meta()),
+        [
+            ...json_decode(organizationDocsExamples()['workspace rate limit list, inherited (2023-06-01)'], true)['data'][2],
+            'group' => ['type' => 'batch', 'id' => 'rlg_01Wn3pBz6kCg9vHtQ7mLxD5a', 'future_field' => 'value'],
+            'limits' => [['type' => 'enqueued_batch_requests', 'value' => 500000, 'org_limit' => 500000, 'source' => ['type' => 'organization', 'future_field' => 'value'], 'future_field' => 'value']],
             'future_field' => 'value',
         ],
     ],

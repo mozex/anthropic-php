@@ -14,6 +14,12 @@ public function organization(): OrganizationContract;
 
 `Client` and `ClientFake` implement it. No class is final, so a subclass of either that already declares an `organization()` method of its own needs this signature, or a new name for its method.
 
+### Booleans In The Query String Go As true Or false
+
+**Likelihood Of Impact: Low**
+
+A boolean query parameter, at the top level or in a top-level list, goes out as `true` or `false`, as the official SDKs send it, where earlier releases sent `1` or `0`. The API reads both. A test of your own that asserts the query string, such as `include_archived=1`, needs the new form.
+
 ## To 1.20.0
 
 ### fromEnvironment() Reads Profiles And Workload Identity Federation

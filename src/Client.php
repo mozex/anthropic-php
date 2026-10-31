@@ -102,9 +102,9 @@ class Client implements ClientContract
     }
 
     /**
-     * The Admin API: the organization, its members, invites, API keys and rate limits. It takes an Admin API key
-     * (`sk-ant-admin...`), an `org:admin` OAuth token, or a personal or service account key that isn't scoped to a
-     * workspace, so build the client with one.
+     * The Admin API: the organization, its members, workspaces, invites, API keys and rate limits. It takes an Admin
+     * API key (`sk-ant-admin...`), an `org:admin` OAuth token, or a personal or service account key that isn't scoped
+     * to a workspace, so build the client with one.
      *
      * @see https://platform.claude.com/docs/en/manage-claude/admin-api
      */

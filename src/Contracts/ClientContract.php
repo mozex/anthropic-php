@@ -68,7 +68,8 @@ interface ClientContract
     public function userProfiles(): UserProfilesContract;
 
     /**
-     * The Admin API: the organization, its members, invites, API keys and rate limits. It takes an Admin API key.
+     * The Admin API: the organization, its members, workspaces, invites, API keys and rate limits. It takes an Admin
+     * API key.
      *
      * @see https://platform.claude.com/docs/en/manage-claude/admin-api
      */

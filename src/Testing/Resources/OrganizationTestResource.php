@@ -12,6 +12,7 @@ use Anthropic\Testing\Resources\Organization\ApiKeysTestResource;
 use Anthropic\Testing\Resources\Organization\InvitesTestResource;
 use Anthropic\Testing\Resources\Organization\RateLimitsTestResource;
 use Anthropic\Testing\Resources\Organization\UsersTestResource;
+use Anthropic\Testing\Resources\Organization\WorkspacesTestResource;
 
 class OrganizationTestResource implements OrganizationContract
 {
@@ -45,5 +46,10 @@ class OrganizationTestResource implements OrganizationContract
     public function rateLimits(): RateLimitsTestResource
     {
         return new RateLimitsTestResource($this->fake);
+    }
+
+    public function workspaces(): WorkspacesTestResource
+    {
+        return new WorkspacesTestResource($this->fake);
     }
 }

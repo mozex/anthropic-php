@@ -241,7 +241,8 @@ class Payload
     /**
      * Builds the query string, sending a top-level list (an array with int keys, gaps included, as `array_filter()`
      * leaves them) as `key[]=` once per value: the API ignores the indexed `key[0]=` that `http_build_query()` writes
-     * for one. Other values keep `http_build_query()`'s form.
+     * for one. A boolean, alone or in such a list, goes as `true` or `false`, as the official SDKs send it, where
+     * `http_build_query()` writes `1` or `0`. Other values keep `http_build_query()`'s form.
      *
      * @param  array<array-key, mixed>  $parameters
      */
@@ -252,16 +253,28 @@ class Payload
         foreach ($parameters as $key => $value) {
             if (is_array($value) && array_filter(array_keys($value), is_string(...)) === []) {
                 foreach ($value as $item) {
-                    $pairs[] = http_build_query([$key.'[]' => $item]);
+                    $pairs[] = http_build_query([$key.'[]' => self::queryValue($item)]);
                 }
 
                 continue;
             }
 
-            $pairs[] = http_build_query([$key => $value]);
+            $pairs[] = http_build_query([$key => self::queryValue($value)]);
         }
 
         return implode('&', array_filter($pairs, fn (string $pair): bool => $pair !== ''));
+    }
+
+    /**
+     * A boolean as `true` or `false` (`include_archived=false`), any other value as it is.
+     */
+    private static function queryValue(mixed $value): mixed
+    {
+        if (! is_bool($value)) {
+            return $value;
+        }
+
+        return $value ? 'true' : 'false';
     }
 
     /**

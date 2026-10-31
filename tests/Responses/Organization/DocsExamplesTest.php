@@ -6,12 +6,19 @@ use Anthropic\Responses\Organization\ApiKeyListResponse;
 use Anthropic\Responses\Organization\ApiKeyResponse;
 use Anthropic\Responses\Organization\DeletedInviteResponse;
 use Anthropic\Responses\Organization\DeletedUserResponse;
+use Anthropic\Responses\Organization\DeletedWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\InviteListResponse;
 use Anthropic\Responses\Organization\InviteResponse;
 use Anthropic\Responses\Organization\OrganizationResponse;
 use Anthropic\Responses\Organization\RateLimitListResponse;
 use Anthropic\Responses\Organization\UserListResponse;
 use Anthropic\Responses\Organization\UserResponse;
+use Anthropic\Responses\Organization\WorkspaceListResponse;
+use Anthropic\Responses\Organization\WorkspaceMemberListResponse;
+use Anthropic\Responses\Organization\WorkspaceMemberResponse;
+use Anthropic\Responses\Organization\WorkspaceRateLimitListResponse;
+use Anthropic\Responses\Organization\WorkspaceRateLimitResponse;
+use Anthropic\Responses\Organization\WorkspaceResponse;
 
 test('docs examples round-trip through toArray()', function (string $class, string $example) {
     $attributes = json_decode(organizationDocsExamples()[$example], true);
@@ -29,11 +36,31 @@ test('docs examples round-trip through toArray()', function (string $class, stri
     'API key list' => [ApiKeyListResponse::class, 'API key list'],
     'rate limit list' => [RateLimitListResponse::class, 'rate limit list'],
     'rate limit list (2023-06-01)' => [RateLimitListResponse::class, 'rate limit list (2023-06-01)'],
+    'workspace' => [WorkspaceResponse::class, 'workspace'],
+    'workspace list' => [WorkspaceListResponse::class, 'workspace list'],
+    'workspace member' => [WorkspaceMemberResponse::class, 'workspace member'],
+    'workspace member list' => [WorkspaceMemberListResponse::class, 'workspace member list'],
+    'deleted workspace member' => [DeletedWorkspaceMemberResponse::class, 'deleted workspace member'],
+    'workspace rate limit' => [WorkspaceRateLimitResponse::class, 'workspace rate limit'],
+    'workspace rate limit list' => [WorkspaceRateLimitListResponse::class, 'workspace rate limit list'],
+    'workspace rate limit list (2023-06-01)' => [WorkspaceRateLimitListResponse::class, 'workspace rate limit list (2023-06-01)'],
+    'workspace rate limit list, inherited (2023-06-01)' => [WorkspaceRateLimitListResponse::class, 'workspace rate limit list, inherited (2023-06-01)'],
+    'workspace rate limit (2023-06-01)' => [WorkspaceRateLimitResponse::class, 'workspace rate limit (2023-06-01)'],
 ]);
 
 test('composed API keys round-trip through toArray()', function (array $attributes) {
     expect(ApiKeyResponse::from($attributes, meta())->toArray())->toBe($attributes);
 })->with(fn (): array => array_map(fn (array $attributes): array => [$attributes], apiKeyComposedShapes()));
+
+test('composed workspaces and workspace rate limits round-trip through toArray()', function (string $class, string $shape) {
+    $attributes = workspaceComposedShapes()[$shape];
+
+    expect($class::from($attributes, meta())->toArray())->toBe($attributes);
+})->with([
+    'restricted workspace' => [WorkspaceResponse::class, 'restricted'],
+    'older workspace' => [WorkspaceResponse::class, 'older'],
+    'no organization limit' => [WorkspaceRateLimitResponse::class, 'no organization limit'],
+]);
 
 test('a fake round-trips through from()', function () {
     $key = ApiKeyResponse::fake(['name' => 'New Key Name']);
@@ -43,5 +70,8 @@ test('a fake round-trips through from()', function () {
         ->and(UserListResponse::fake()->data[0]->id)->toBe('user_01WxYzAbCdEfGhJkMnPqRsTu')
         ->and(InviteResponse::fake()['rbac_group_ids'])->toBe(['string'])
         ->and(RateLimitListResponse::fake(['data' => [['group_type' => 'model_group']]])->data[0]['group_type'])->toBe('model_group')
-        ->and(OrganizationResponse::fake()->id)->toBe('12345678-1234-5678-1234-567812345678');
+        ->and(OrganizationResponse::fake()->id)->toBe('12345678-1234-5678-1234-567812345678')
+        ->and(WorkspaceResponse::fake(['tags' => ['env' => 'dev']])->tags)->toBe(['env' => 'dev', 'team' => 'platform'])
+        ->and(WorkspaceRateLimitResponse::fake()->limits[0]->source->type)->toBe('workspace')
+        ->and(DeletedWorkspaceMemberResponse::fake()->type)->toBe('workspace_member_deleted');
 });
