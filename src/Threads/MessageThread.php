@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace Anthropic\Threads;
 
 use Anthropic\Contracts\Resources\MessagesContract;
+use Anthropic\Contracts\ToolContract;
 use Anthropic\Exceptions\ErrorException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
-use Anthropic\Tools\Tool;
 use ArrayObject;
 use Closure;
 use LogicException;
@@ -277,6 +277,46 @@ class MessageThread
     public function stopThreading(): void
     {
         $this->next = 'unthreaded';
+    }
+
+    /**
+     * Throws what `send()` with nothing to send would throw before any request: a turn in progress, or a `system` or
+     * `tools` the thread it continues wasn't created with.
+     *
+     * @internal for the tool runner
+     *
+     * @throws LogicException
+     */
+    public function assertNextTurnCanBeSent(): void
+    {
+        $this->assertIdle();
+        $this->createdWith($this->fields);
+    }
+
+    /**
+     * A message or a reply as a request's `messages` holds it.
+     *
+     * @internal for the tool runner
+     *
+     * @param  array<array-key, mixed>|CreateResponse  $message
+     * @return array<array-key, mixed>
+     */
+    public static function messageParameter(array|CreateResponse $message): array
+    {
+        return self::messageParam($message);
+    }
+
+    /**
+     * Whether two messages are the same in a request.
+     *
+     * @internal for the tool runner
+     *
+     * @param  array<array-key, mixed>|CreateResponse  $message
+     * @param  array<array-key, mixed>|CreateResponse  $other
+     */
+    public static function sameMessage(array|CreateResponse $message, array|CreateResponse $other): bool
+    {
+        return self::json(self::messageParam($message)) === self::json(self::messageParam($other));
     }
 
     /**
@@ -590,10 +630,12 @@ class MessageThread
      * Container-bound server tools reject a request that leaves out the container the one before it ran in, so its ID
      * goes on later turns unless the caller named one.
      *
+     * @internal for the tool runner
+     *
      * @param  array<string, mixed>  $fields
      * @return array<string, mixed>
      */
-    private static function withContainerOf(array $fields, CreateResponse $reply): array
+    public static function withContainerOf(array $fields, CreateResponse $reply): array
     {
         $id = is_string($reply->container['id'] ?? null) ? $reply->container['id'] : null;
         $container = $fields['container'] ?? null;
@@ -750,13 +792,13 @@ class MessageThread
     }
 
     /**
-     * `tools` as the API receives them: a `Tool` as its definition.
+     * `tools` as the API receives them: a `ToolContract` (a `Tool`) as its definition.
      *
      * @return list<mixed>
      */
     private static function definitions(mixed $tools): array
     {
-        return array_map(fn (mixed $tool): mixed => $tool instanceof Tool ? $tool->toArray() : $tool, is_array($tools) ? array_values($tools) : []);
+        return array_map(fn (mixed $tool): mixed => $tool instanceof ToolContract ? $tool->toArray() : $tool, is_array($tools) ? array_values($tools) : []);
     }
 
     /**

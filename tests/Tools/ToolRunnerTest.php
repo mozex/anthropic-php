@@ -1,0 +1,487 @@
+<?php
+
+declare(strict_types=1);
+
+use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Exceptions\ToolError;
+use Anthropic\Resources\Messages;
+use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Testing\Blocks;
+use Anthropic\Testing\ClientFake;
+use Anthropic\Tools\Tool;
+
+// The tool runner page's example: get_weather and calculate_sum, asked about Paris and 15 + 27. The replies are
+// composed in the default fake's envelope.
+
+function runnerWeather(): Tool
+{
+    return Tool::make('get_weather', fn (string $location, ?string $unit = null): string => (string) json_encode(['temperature' => '20°C', 'condition' => 'Sunny'], JSON_UNESCAPED_UNICODE), 'Get the current weather in a given location.');
+}
+
+function runnerSum(): Tool
+{
+    return Tool::make('calculate_sum', fn (float $a, float $b): string => (string) ($a + $b), 'Add two numbers together.');
+}
+
+/**
+ * @param  list<array<string, mixed>>  $content
+ */
+function runnerReply(array $content, string $stopReason = 'tool_use', string $id = 'msg_011CgZT9wyRuVTS1vFiVBniU'): CreateResponse
+{
+    return CreateResponse::fake(['id' => $id, 'content' => $content, 'stop_reason' => $stopReason]);
+}
+
+function runnerCalls(): CreateResponse
+{
+    return runnerReply([
+        Blocks::toolUse('get_weather', ['location' => 'Paris'], 'toolu_01A09q90qw90lq917835lq9'),
+        Blocks::toolUse('calculate_sum', ['a' => 15, 'b' => 27], 'toolu_01T1x1fJ34qAmk2tNTrN7Up6'),
+    ]);
+}
+
+function runnerAnswer(string $id = 'msg_011CgZT9zeQfqX2AGTJXoTEF'): CreateResponse
+{
+    return runnerReply([Blocks::text('It is 20°C and sunny in Paris, and 15 + 27 is 42.')], 'end_turn', $id);
+}
+
+function runnerCompaction(): CreateResponse
+{
+    // composed: the compaction on demand page's summary block
+    return runnerReply([['type' => 'compaction', 'content' => 'The user asked about the weather in Paris and a sum.']], 'compaction', 'msg_01XFDUDYJgAACzvnptvVoYEL');
+}
+
+/**
+ * @return array<string, mixed>
+ */
+function runnerParameters(): array
+{
+    return ['model' => 'claude-haiku-4-5', 'max_tokens' => 1024, 'messages' => [['role' => 'user', 'content' => "What's the weather like in Paris? Also, what's 15 + 27?"]]];
+}
+
+/**
+ * @return list<array<string, mixed>>
+ */
+function runnerSent(ClientFake $fake): array
+{
+    return array_map(fn ($request): array => $request->args()[0], $fake->sent(Messages::class));
+}
+
+test('the runner answers parallel calls in one message and stops at a reply without calls, on a thread', function () {
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+
+    $final = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()])->runUntilDone();
+    [$first, $second] = runnerSent($fake);
+
+    expect($final->content[0]->text)->toBe('It is 20°C and sunny in Paris, and 15 + 27 is 42.')
+        ->and($first['thread'])->toBe(['type' => 'create'])
+        ->and(array_column($first['tools'], 'name'))->toBe(['get_weather', 'calculate_sum'])
+        ->and($second['thread'])->toBe(['type' => 'continue', 'previous_message_id' => 'msg_011CgZT9wyRuVTS1vFiVBniU'])
+        ->and($second['messages'])->toBe([['role' => 'user', 'content' => [
+            ['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => '{"temperature":"20°C","condition":"Sunny"}'],
+            ['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => '42'],
+        ]]]);
+});
+
+test('without a thread, every request sends the whole history, the reply replayed as it came', function () {
+    $fake = new ClientFake([runnerReply([Blocks::thinking('I need the weather and a sum.'), ...runnerCalls()->toArray()['content']]), runnerAnswer()]);
+
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()], thread: false);
+    $replies = iterator_to_array($runner, false);
+    $second = runnerSent($fake)[1];
+
+    expect($replies)->toHaveCount(2)
+        ->and($second)->not->toHaveKey('thread')
+        ->and(array_column($second['messages'], 'role'))->toBe(['user', 'assistant', 'user'])
+        // the reply goes as its assistant turn, never the response object, and thinking verbatim, signature and all
+        ->and($second['messages'][1])->toBeArray()
+        ->and(json_encode($second['messages'][1]['content'][0]))->toBe(json_encode(Blocks::thinking('I need the weather and a sum.')))
+        ->and($runner->getParams()['messages'])->toHaveCount(4);
+});
+
+test('a tool that throws answers with is_error and its message, and onToolCall() sees every call', function () {
+    $seen = [];
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $failing = Tool::make('get_weather', fn (string $location): string => throw new RuntimeException('the weather service is down'));
+    $refusing = Tool::make('calculate_sum', fn (float $a, float $b): string => throw new ToolError('Rate limit exceeded. Retry after 60 seconds.'));
+
+    $fake->messages()->toolRunner(runnerParameters(), [$failing, $refusing])
+        ->onToolCall(function (array $call, array $result, ?Throwable $error) use (&$seen): void {
+            $seen[] = [$call['name'], $result['content'], $error?->getMessage()];
+        })
+        ->runUntilDone();
+
+    expect($seen)->toBe([
+        ['get_weather', 'Error: the weather service is down', 'the weather service is down'],
+        ['calculate_sum', 'Rate limit exceeded. Retry after 60 seconds.', null],
+    ])->and(runnerSent($fake)[1]['messages'][0]['content'][0]['is_error'])->toBeTrue();
+});
+
+test('a call to a tool the runner has not, or a toolset member, answers with is_error, echoing the toolset', function () {
+    // composed: a call to an unknown tool, and the browser toolset member the computer and browser page names
+    $fake = new ClientFake([runnerReply([Blocks::toolUse('get_time', [], 'toolu_01A09q90qw90lq917835lq9'), [...Blocks::toolUse('navigate', ['url' => 'https://example.com']), 'toolset_name' => 'browser']]), runnerAnswer()]);
+
+    $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()])->runUntilDone();
+
+    expect(runnerSent($fake)[1]['messages'][0]['content'])->toBe([
+        ['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => "Error: Tool 'get_time' not found", 'is_error' => true],
+        ['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => "Error: Tool 'navigate' not found", 'is_error' => true, 'toolset_name' => 'browser'],
+    ]);
+});
+
+test('a paused turn goes back as it is, with no messages on a thread, and a server tool call is never run', function () {
+    // composed: the stop reasons page's pause_turn, after a web search
+    $paused = runnerReply([Blocks::serverToolUse(), Blocks::text('Let me search for that.')], 'pause_turn');
+    $fake = new ClientFake([$paused, runnerAnswer()]);
+
+    $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()])->runUntilDone();
+
+    expect(runnerSent($fake)[1]['messages'])->toBe([])
+        ->and(runnerSent($fake)[1]['thread'])->toBe(['type' => 'continue', 'previous_message_id' => 'msg_011CgZT9wyRuVTS1vFiVBniU']);
+
+    $unthreaded = new ClientFake([$paused, runnerAnswer()]);
+    $unthreaded->messages()->toolRunner(runnerParameters(), [runnerWeather()], thread: false)->runUntilDone();
+
+    expect(array_column(runnerSent($unthreaded)[1]['messages'], 'role'))->toBe(['user', 'assistant']);
+});
+
+test('a refusal, a max_tokens cut and max_iterations end the run', function () {
+    $refused = new ClientFake([runnerReply([], 'refusal')]);
+    $bounded = new ClientFake([runnerCalls(), runnerCalls()]);
+
+    expect($refused->messages()->toolRunner(runnerParameters(), [runnerWeather()])->runUntilDone()->stop_reason)->toBe('refusal')
+        ->and($refused->sent(Messages::class))->toHaveCount(1)
+        ->and(iterator_to_array($bounded->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()], maxIterations: 1), false))->toHaveCount(1)
+        ->and($bounded->sent(Messages::class))->toHaveCount(1);
+});
+
+test('a call made from code execution runs, and its container goes on the next request', function () {
+    // composed: the programmatic tool calling page's call from code execution, in its container
+    $call = [...Blocks::toolUse('get_weather', ['location' => 'Paris']), 'caller' => ['type' => 'code_execution_20260120', 'tool_id' => 'srvtoolu_014hJH82Qum7Td6UV8gDXThB']];
+    $fake = new ClientFake([CreateResponse::fake(['content' => [$call], 'stop_reason' => 'tool_use', 'container' => ['id' => 'container_011CRrLVTn2mHGgrjvFXRUvj', 'expires_at' => '2025-08-14T20:20:42.574Z']]), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()], thread: false);
+
+    foreach ($runner as $reply) {
+        $runner->addTools(runnerSum());
+    }
+
+    $second = runnerSent($fake)[1];
+
+    expect($second['container'])->toBe('container_011CRrLVTn2mHGgrjvFXRUvj')
+        // the tool change waits: code execution takes a message of tool results alone
+        ->and(array_column($second['messages'], 'role'))->toBe(['user', 'assistant', 'user'])
+        ->and($second['messages'][2]['content'][0]['content'])->toBe('{"temperature":"20°C","condition":"Sunny"}');
+});
+
+test('pushMessages() during a reply hands the history to the caller for that turn', function () {
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()], thread: false);
+
+    foreach ($runner as $reply) {
+        if ($reply->stop_reason === 'tool_use') {
+            $runner->pushMessages($reply, ['role' => 'user', 'content' => [
+                ['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => '15 degrees', 'cache_control' => ['type' => 'ephemeral']],
+                ['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => '42'],
+            ]]);
+        }
+    }
+
+    expect(runnerSent($fake)[1]['messages'][2]['content'][0]['cache_control'])->toBe(['type' => 'ephemeral'])
+        ->and(runnerSent($fake)[1]['messages'])->toHaveCount(3);
+});
+
+test('addTools() and removeTools() change what runs without touching tools, in a system message', function () {
+    $fake = new ClientFake([runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'])]), runnerReply([Blocks::toolUse('calculate_sum', ['a' => 15, 'b' => 27])], id: 'msg_011CgZT9zeQfqX2AGTJXoTEF'), runnerAnswer('msg_01XFDUDYJgAACzvnptvVoYEL')]);
+    $runner = $fake->messages()->toolRunner([...runnerParameters(), 'betas' => ['inline-tools-2026-09-15']], [runnerWeather()]);
+
+    foreach ($runner as $reply) {
+        if ($reply->id === 'msg_011CgZT9wyRuVTS1vFiVBniU') {
+            $runner->addTools(runnerSum());
+            $runner->removeTools('get_weather');
+        }
+    }
+
+    $second = runnerSent($fake)[1];
+
+    expect(array_column($second['messages'], 'role'))->toBe(['user', 'system'])
+        ->and($second['messages'][1]['content'][0])->toBe(['type' => 'tool_addition', 'tool' => ['type' => 'tool_definition', 'definition' => runnerSum()->toArray()]])
+        ->and($second['messages'][1]['content'][1])->toBe(['type' => 'tool_removal', 'tool' => ['type' => 'tool_reference', 'name' => 'get_weather']])
+        ->and($second['messages'][0]['content'][0]['content'])->toBe("Error: Tool 'get_weather' not found")
+        ->and(runnerSent($fake)[2]['messages'][0]['content'][0]['content'])->toBe('42');
+});
+
+test('compactBeforeNextTurn() compacts after the turn, on a fork, and the history becomes the summary', function () {
+    $fake = new ClientFake([runnerCalls(), runnerCompaction(), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner([...runnerParameters(), 'output_config' => ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => ['type' => 'object']]]], [runnerWeather(), runnerSum()]);
+    $stops = [];
+
+    foreach ($runner as $reply) {
+        $stops[] = $reply->stop_reason;
+
+        if ($reply->stop_reason === 'tool_use') {
+            $runner->compactBeforeNextTurn();
+        }
+    }
+
+    [, $compaction, $after] = runnerSent($fake);
+
+    expect($stops)->toBe(['tool_use', 'compaction', 'end_turn'])
+        ->and($compaction['compaction'])->toBe(['type' => 'summarize'])
+        ->and($compaction['output_config'])->toBe(['effort' => 'low'])
+        ->and($compaction['thread'])->toBe(['type' => 'create'])
+        ->and($after['thread'])->toBe(['type' => 'create'])
+        ->and($after['messages'][0]['content'][0]['type'])->toBe('compaction');
+});
+
+test('the parameters are given in snake case, and what the runner sets itself is refused', function () {
+    $fake = new ClientFake([runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()], maxIterations: 3, thread: false);
+
+    $runner->setMessagesParams(fn (array $parameters): array => [...$parameters, 'max_tokens' => 2048, 'max_iterations' => 5]);
+
+    expect($runner->getParams())->toMatchArray(['model' => 'claude-haiku-4-5', 'max_tokens' => 2048, 'max_iterations' => 5])
+        ->and(fn () => $fake->messages()->toolRunner([...runnerParameters(), 'tools' => []]))->toThrow(InvalidArgumentException::class, 'own argument')
+        ->and(fn () => $fake->messages()->toolRunner([...runnerParameters(), 'thread' => ['type' => 'create']]))->toThrow(InvalidArgumentException::class, '`thread`')
+        ->and(fn () => $fake->messages()->toolRunner([...runnerParameters(), 'compaction' => ['type' => 'summarize']]))->toThrow(InvalidArgumentException::class, 'compactBeforeNextTurn');
+
+    $runner->runUntilDone();
+
+    expect(fn () => $runner->runUntilDone())->toThrow(RuntimeException::class, 'runs once')
+        ->and(runnerSent($fake)[0]['max_tokens'])->toBe(2048);
+});
+
+test('every reply keeps its own key across a compaction, which drops an output_config left empty', function () {
+    $fake = new ClientFake([runnerCalls(), runnerCompaction(), runnerAnswer()]);
+    $format = ['format' => ['type' => 'json_schema', 'schema' => ['type' => 'object']]];
+    $runner = $fake->messages()->toolRunner([...runnerParameters(), 'output_config' => $format, 'fallbacks' => [['model' => 'claude-opus-4-8', 'output_config' => $format]]], [runnerWeather(), runnerSum()], thread: false);
+    $stops = [];
+
+    foreach ($runner as $key => $reply) {
+        $stops[$key] = $reply->stop_reason;
+
+        // asked for again while the compaction response is handled, it does nothing
+        if (in_array($reply->stop_reason, ['tool_use', 'compaction'], true)) {
+            $runner->compactBeforeNextTurn();
+        }
+    }
+
+    expect($stops)->toBe([0 => 'tool_use', 1 => 'compaction', 2 => 'end_turn'])
+        ->and(runnerSent($fake)[1])->not->toHaveKey('output_config')
+        ->and(runnerSent($fake)[1]['fallbacks'])->toBe([['model' => 'claude-opus-4-8']])
+        ->and(runnerSent($fake)[2]['output_config'])->toBe($format)
+        ->and(runnerSent($fake)[2]['fallbacks'][0]['output_config'])->toBe($format)
+        ->and(runnerSent($fake)[2]['messages'][0]['content'][0]['type'])->toBe('compaction');
+});
+
+test('a compaction asked for on the last reply runs after it, and the run stops there', function () {
+    $fake = new ClientFake([runnerAnswer(), runnerCompaction()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()], thread: false);
+    $stops = [];
+
+    foreach ($runner as $reply) {
+        $stops[] = $reply->stop_reason;
+        $runner->compactBeforeNextTurn();
+    }
+
+    expect($stops)->toBe(['end_turn', 'compaction'])
+        ->and(runnerSent($fake)[1]['compaction'])->toBe(['type' => 'summarize'])
+        ->and($fake->sent(Messages::class))->toHaveCount(2);
+});
+
+test('compactBeforeNextTurn() is refused beside a compaction edit, which the API takes with no compaction block', function () {
+    $fake = new ClientFake;
+    $runner = $fake->messages()->toolRunner([...runnerParameters(), 'context_management' => ['edits' => [['type' => 'compact_20260112']]]], thread: false);
+
+    expect(fn () => $runner->compactBeforeNextTurn())->toThrow(LogicException::class, 'compaction edit');
+});
+
+test('a thread of your own brings its tools when none are given, and its compaction is refused', function () {
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $thread = $fake->messages()->thread([...runnerParameters(), 'tools' => [runnerWeather(), runnerSum()]]);
+
+    $fake->messages()->toolRunner([], thread: $thread)->runUntilDone();
+
+    expect(array_column(runnerSent($fake)[0]['tools'], 'name'))->toBe(['get_weather', 'calculate_sum'])
+        ->and(runnerSent($fake)[1]['thread'])->toBe(['type' => 'continue', 'previous_message_id' => 'msg_011CgZT9wyRuVTS1vFiVBniU'])
+        ->and(runnerSent($fake)[1]['messages'][0]['content'][1]['content'])->toBe('42')
+        ->and(fn () => $fake->messages()->toolRunner([], thread: $fake->messages()->thread([...runnerParameters(), 'compaction' => ['type' => 'summarize']])))->toThrow(InvalidArgumentException::class, 'compactBeforeNextTurn');
+});
+
+test('tools given with a thread of your own replace its tools, and a compaction set on it later is refused before it is sent', function () {
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $thread = $fake->messages()->thread([...runnerParameters(), 'tools' => [runnerWeather()]]);
+    $runner = $fake->messages()->toolRunner([], [runnerSum()], thread: $thread);
+
+    expect(function () use ($runner, $thread): void {
+        foreach ($runner as $reply) {
+            $thread->update(['compaction' => ['type' => 'summarize']]);
+        }
+    })->toThrow(InvalidArgumentException::class, 'compactBeforeNextTurn')
+        ->and(array_column(runnerSent($fake)[0]['tools'], 'name'))->toBe(['calculate_sum'])
+        ->and($fake->sent(Messages::class))->toHaveCount(1);
+
+    $early = new ClientFake([runnerAnswer()]);
+    $thread = $early->messages()->thread(runnerParameters());
+    $runner = $early->messages()->toolRunner([], [runnerSum()], thread: $thread);
+    $thread->update(['compaction' => ['type' => 'summarize']]);
+
+    expect(fn () => $runner->runUntilDone())->toThrow(InvalidArgumentException::class, 'compactBeforeNextTurn')
+        ->and($early->sent(Messages::class))->toBeEmpty();
+});
+
+test('setMessagesParams() with tools set to null sends none, and pushMessages() with nothing in it takes nothing over', function () {
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()], thread: false);
+
+    foreach ($runner as $reply) {
+        $runner->pushMessages([]);
+    }
+
+    $runner = (new ClientFake([runnerAnswer()]))->messages()->toolRunner(runnerParameters(), [runnerWeather()], thread: false);
+    $runner->setMessagesParams(['tools' => null]);
+
+    expect(runnerSent($fake)[1]['messages'][2]['content'][1]['content'])->toBe('42')
+        ->and($runner->getParams())->not->toHaveKey('tools');
+});
+
+test('a handler without a name is sent as its definition and answers its toolset, a ToolError of its own as the answer', function () {
+    $seen = [];
+    // composed: a screenshot call to the computer toolset the computer and browser page shows
+    $calls = runnerReply([[...Blocks::toolUse('screenshot'), 'toolset_name' => 'computer']]);
+    $fake = new ClientFake([$calls, runnerAnswer(), $calls, runnerAnswer('msg_01XFDUDYJgAACzvnptvVoYEL')]);
+
+    $fake->messages()->toolRunner(runnerParameters(), [new ScreenshotToolset])->runUntilDone();
+    $fake->messages()->toolRunner(runnerParameters(), [new ScreenshotToolset(refuses: true)])
+        ->onToolCall(function (array $call, array $result, ?Throwable $error) use (&$seen): void {
+            $seen[] = $error;
+        })
+        ->runUntilDone();
+
+    expect(runnerSent($fake)[0]['tools'])->toBe([['type' => 'computer_toolset_20260801']])
+        ->and(runnerSent($fake)[1]['messages'][0]['content'][0])->toBe(['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'toolset_name' => 'computer', 'content' => 'A screenshot.'])
+        ->and(runnerSent($fake)[3]['messages'][0]['content'][0])->toBe(['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => 'The screen is locked.', 'is_error' => true, 'toolset_name' => 'computer'])
+        ->and($seen)->toBe([null]);
+});
+
+test('addTools() and removeTools() take a handler without a name too', function () {
+    $calls = runnerReply([[...Blocks::toolUse('screenshot'), 'toolset_name' => 'computer']]);
+    $fake = new ClientFake([runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'])]), $calls, $calls, runnerAnswer('msg_01XFDUDYJgAACzvnptvVoYEL')]);
+    $handler = new ScreenshotToolset;
+    $runner = $fake->messages()->toolRunner([...runnerParameters(), 'betas' => ['inline-tools-2026-09-15']], [runnerWeather()], thread: false);
+    $turn = 0;
+
+    foreach ($runner as $reply) {
+        match (++$turn) {
+            1 => $runner->addTools($handler),
+            3 => $runner->removeTools($handler),
+            default => null,
+        };
+    }
+
+    expect(runnerSent($fake)[1]['messages'][3]['content'])->toBe([['type' => 'tool_addition', 'tool' => ['type' => 'tool_definition', 'definition' => ['type' => 'computer_toolset_20260801']]]])
+        ->and(runnerSent($fake)[2]['messages'][5]['content'][0]['content'])->toBe('A screenshot.')
+        ->and(runnerSent($fake)[3]['messages'][7]['content'][0]['content'])->toBe("Error: Tool 'screenshot' not found");
+});
+
+test('removeTools() takes a tool, and a plain definition added takes the place of a runnable tool of its name', function () {
+    $fake = new ClientFake([runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'])]), runnerReply([Blocks::toolUse('calculate_sum', ['a' => 15, 'b' => 27])]), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner([...runnerParameters(), 'betas' => ['inline-tools-2026-09-15']], [runnerWeather(), runnerSum()], thread: false);
+    $turn = 0;
+
+    foreach ($runner as $reply) {
+        if (++$turn === 1) {
+            $runner->removeTools(runnerWeather());
+            $runner->addTools(runnerSum()->toArray());
+        }
+    }
+
+    expect(runnerSent($fake)[1]['messages'][2]['content'][0]['content'])->toBe("Error: Tool 'get_weather' not found")
+        ->and(array_column(runnerSent($fake)[1]['messages'][3]['content'], 'type'))->toBe(['tool_removal', 'tool_addition'])
+        ->and(runnerSent($fake)[2]['messages'][5]['content'][0]['content'])->toBe("Error: Tool 'calculate_sum' not found");
+});
+
+test('a tool removed in a system message of the history, in a mid_conv_system block or a compaction block, is a tool never defined', function () {
+    // composed: the tool_removal the messages page names, on its own, in a mid_conv_system block and in a compaction's tool_changes
+    $removal = ['type' => 'tool_removal', 'tool' => ['type' => 'tool_reference', 'name' => 'get_weather']];
+    $histories = [
+        [...runnerParameters()['messages'], ['role' => 'system', 'content' => [$removal]]],
+        [...runnerParameters()['messages'], ['role' => 'system', 'content' => [['type' => 'mid_conv_system', 'content' => [$removal]]]]],
+        [['role' => 'assistant', 'content' => [['type' => 'compaction', 'content' => 'The user asked about the weather in Paris.', 'tool_changes' => [$removal]]]], ...runnerParameters()['messages']],
+    ];
+
+    foreach ($histories as $messages) {
+        $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+        $fake->messages()->toolRunner([...runnerParameters(), 'messages' => $messages], [runnerWeather(), runnerSum()], thread: false)->runUntilDone();
+
+        expect(array_column(runnerSent($fake)[1]['messages'][3]['content'], 'content'))->toBe(["Error: Tool 'get_weather' not found", '42']);
+    }
+});
+
+test('on a thread, a caller who pushes the results takes the turn over, and the next request continues with them', function () {
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()]);
+    $results = ['role' => 'user', 'content' => [
+        ['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => '15 degrees'],
+        ['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => '42'],
+    ]];
+
+    foreach ($runner as $reply) {
+        if ($reply->stop_reason === 'tool_use') {
+            // a list among the arguments is its messages
+            $runner->pushMessages([$reply, $results]);
+        }
+    }
+
+    expect(runnerSent($fake)[1]['thread'])->toBe(['type' => 'continue', 'previous_message_id' => 'msg_011CgZT9wyRuVTS1vFiVBniU'])
+        ->and(runnerSent($fake)[1]['messages'])->toBe([$results]);
+});
+
+test('without a thread, the container goes on when the caller keeps the history too', function () {
+    // composed: the programmatic tool calling page's container
+    $call = CreateResponse::fake(['content' => [Blocks::toolUse('get_weather', ['location' => 'Paris'])], 'stop_reason' => 'tool_use', 'container' => ['id' => 'container_011CRrLVTn2mHGgrjvFXRUvj', 'expires_at' => '2025-08-14T20:20:42.574Z']]);
+    $fake = new ClientFake([$call, runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()], thread: false);
+
+    foreach ($runner as $reply) {
+        if ($reply->stop_reason === 'tool_use') {
+            $runner->pushMessages($reply, ['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => '15 degrees']]]);
+        }
+    }
+
+    expect(runnerSent($fake)[1]['container'])->toBe('container_011CRrLVTn2mHGgrjvFXRUvj')
+        ->and(runnerSent($fake)[1]['messages'])->toHaveCount(3);
+});
+
+test('on a thread, a tool change waits too while code execution waits on its results', function () {
+    // composed: the programmatic tool calling page's call from code execution, in its container
+    $call = [...Blocks::toolUse('get_weather', ['location' => 'Paris']), 'caller' => ['type' => 'code_execution_20260120', 'tool_id' => 'srvtoolu_014hJH82Qum7Td6UV8gDXThB']];
+    $fake = new ClientFake([CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'content' => [$call], 'stop_reason' => 'tool_use', 'container' => ['id' => 'container_011CRrLVTn2mHGgrjvFXRUvj', 'expires_at' => '2025-08-14T20:20:42.574Z']]), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()]);
+
+    foreach ($runner as $reply) {
+        $runner->addTools(runnerSum());
+    }
+
+    expect(array_column(runnerSent($fake)[1]['messages'], 'role'))->toBe(['user'])
+        ->and(runnerSent($fake)[1]['messages'][0]['content'][0]['content'])->toBe('{"temperature":"20°C","condition":"Sunny"}');
+});
+
+test('while a compaction response is handled, the history is locked, but the same history goes through', function () {
+    $fake = new ClientFake([runnerReply([Blocks::toolUse('get_time')]), runnerCompaction(), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [Tool::make('get_time', fn (): string => '09:00')]);
+
+    foreach ($runner as $reply) {
+        if ($reply->stop_reason === 'tool_use') {
+            $runner->compactBeforeNextTurn();
+        }
+
+        if ($reply->stop_reason === 'compaction') {
+            // the history holds the reply's empty tool inputs as a new object on each read, so they compare by value
+            $runner->setMessagesParams(fn (array $parameters): array => $parameters);
+
+            expect(fn () => $runner->pushMessages(['role' => 'user', 'content' => 'Hello']))->toThrow(LogicException::class, 'compacted')
+                ->and(fn () => $runner->setMessagesParams(['messages' => []]))->toThrow(LogicException::class, 'compacted');
+        }
+    }
+
+    expect($fake->sent(Messages::class))->toHaveCount(3);
+});

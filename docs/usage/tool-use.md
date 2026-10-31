@@ -108,11 +108,68 @@ foreach ($response->content as $block) {
 
 `handles()` matches the block's `name` and only a block without a `toolset_name`, so a computer or browser member with the same name never runs your tool. A string or a list of content blocks the tool returns is the content as it is, `null` sends no content, and anything else goes as its JSON.
 
-To answer with an error Claude can act on, throw `Anthropic\Exceptions\ToolError` with a string, a content block or a list of them. `result()` turns it into a `tool_result` with `is_error: true`. An input that fails the schema does the same, listing what's wrong (`$.location: is required`), so Claude can call again. Any other exception is thrown as it is, since its message can hold what Claude shouldn't see.
+To answer with an error Claude can act on, throw `Anthropic\Exceptions\ToolError` with a string, a content block or a list of them. `result()` turns it into a `tool_result` with `is_error: true`. An input that fails the schema does the same, listing what's wrong (`$.location: is required`), so Claude can call again. Any other exception is thrown as it is, since its message can hold what Claude shouldn't see; the [tool runner](#the-tool-runner) answers with it instead.
 
 ```php
 throw new ToolError('Rate limit exceeded. Retry after 60 seconds.');
 ```
+
+## The tool runner
+
+`toolRunner()` runs the loop for you: it sends the request, yields each reply, runs the tools Claude calls, and sends their results, until a reply calls none.
+
+```php
+use Anthropic\Tools\Tool;
+
+$weather = Tool::make('get_weather', fn (string $location): string => json_encode(['temperature' => '20°C', 'condition' => 'Sunny']), 'Get the current weather in a given location.');
+$sum = Tool::make('calculate_sum', fn (float $a, float $b): string => (string) ($a + $b), 'Add two numbers together.');
+
+$parameters = [
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'messages' => [['role' => 'user', 'content' => "What's the weather like in Paris? Also, what's 15 + 27?"]],
+];
+
+$runner = $client->messages()->toolRunner($parameters, [$weather, $sum], maxIterations: 10);
+
+foreach ($runner as $message) {
+    // each reply: the two tool calls, then the answer
+}
+```
+
+A runner runs once. For the last reply only, call `runUntilDone()` on a new one instead of iterating:
+
+```php
+$final = $client->messages()->toolRunner($parameters, [$weather, $sum])->runUntilDone();
+```
+
+Calls Claude makes in parallel get their results in one message, and a call from code execution (a `caller` naming a code execution tool) runs like any other, with the reply's container sent on. A `pause_turn`, or a `compaction` stop from `pause_after_compaction`, goes back as it is so the server carries on; any other stop without tool calls ends the run, a refusal and `max_tokens` included. Thinking blocks go back as they came. `maxIterations` bounds the turns.
+
+The runner works over a [message thread](./threads.md) by default, so each request after the first sends only its new messages. Pass `thread: false` to send the whole history every time, or a thread of your own to run over it (its own `tools` run when you give none; tools you give replace them). `tools` takes `Tool` objects (or anything implementing `Anthropic\Contracts\ToolContract`) and plain definitions (a server tool, say), which are sent but never run. A `ToolContract` whose definition has no name, a toolset's handler, answers the calls its `handles()` accepts.
+
+A tool that throws answers its call with `is_error: true` and `Error: ` plus the exception's message, as the official SDKs' runners do, so don't put a secret in one. A `ToolError` sends its own content. A call to a tool the runner doesn't have, or to a computer or browser toolset member with no handler, answers with an error too, its `toolset_name` echoed. `onToolCall()` sees every call, its result and the exception, so you can log or report it:
+
+```php
+$runner->onToolCall(function (array $call, array $result, ?Throwable $error) use ($logger): void {
+    if ($error !== null) {
+        $logger->error("Tool {$call['name']} failed", ['exception' => $error]);
+    }
+});
+```
+
+Between replies you can change what the runner sends:
+
+| Method | What it does |
+|--------|--------------|
+| `pushMessages(...)` | Appends to the history. Called while handling a reply, it takes that turn over: the runner adds neither the reply nor its tool results, so push both yourself (the results with `cache_control`, say) |
+| `setMessagesParams($array or fn)` | Changes the parameters: the keys you pass replace the current ones (`null` removes a field, or the tools), `messages` and `max_iterations` included. Called while handling a reply, it takes the turn over as `pushMessages()` does, and the `messages` the closure gets don't hold that reply yet: add the reply and the results yourself, or make the change before the run |
+| `getParams()` | The parameters as they stand, in the same snake case |
+| `addTools(...)`, `removeTools(...)` | Change what Claude may call without touching `tools`, which would miss the prompt cache, through `tool_addition` and `tool_removal` blocks in a `system` message (pass the `inline-tools-2026-09-15` beta) |
+| `compactBeforeNextTurn()` | Compacts the conversation once the current turn is done (pass the `compact-2026-09-04` beta): the response is yielded with a `compaction` stop reason and becomes the history. Asked for on the last turn, it runs after it, so `runUntilDone()` then returns the compaction response |
+
+On a thread, `system` and `tools` stay as the first request had them, so `setMessagesParams()` can't change them mid-run: use `addTools()`, or `thread: false`. Structured output works inside the runner: put the format in `output_config` and `parse()` the final reply.
+
+In tests, the fake's queue scripts the replies, and the requests it records show the tool results each turn sent.
 
 ## Reading tool calls
 

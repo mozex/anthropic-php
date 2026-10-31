@@ -7,15 +7,15 @@ namespace Anthropic\Exceptions;
 use Exception;
 
 /**
- * Thrown from a tool to answer its call with an error Claude reads: `Tool::result()` makes it a `tool_result` with
- * `is_error: true` and this content, a string or a list of content blocks (`text`, `image`, `document`,
+ * Thrown from a tool to answer its call with an error Claude reads: `Tool::result()` and the tool runner make it a
+ * `tool_result` with `is_error: true` and this content, a string or a list of content blocks (`text`, `image`, `document`,
  * `search_result`). Say what went wrong and what to try next ("Rate limit exceeded. Retry after 60 seconds."), as the
  * docs advise.
  */
 class ToolError extends Exception
 {
     /**
-     * The content as given, one block put in a list; `Tool::result()` sends the message instead of content the API
+     * The content as given, one block put in a list; `resultContent()` gives the message instead of content the API
      * would refuse.
      *
      * @var string|array<array-key, mixed>
@@ -31,6 +31,23 @@ class ToolError extends Exception
         $this->content = is_array($content) && is_string($content['type'] ?? null) ? [$content] : $content;
 
         parent::__construct(is_string($this->content) ? $this->content : self::text($this->content));
+    }
+
+    /**
+     * What a `tool_result` sends: the content when it's a string or a list of blocks, else the message, since the API
+     * would refuse it (a list of strings, say).
+     *
+     * @return string|array<array-key, mixed>
+     */
+    public function resultContent(): string|array
+    {
+        if (is_string($this->content)) {
+            return $this->content;
+        }
+
+        $blocks = $this->content !== [] && array_is_list($this->content) && array_filter($this->content, fn (mixed $block): bool => ! is_array($block) || ! is_string($block['type'] ?? null)) === [];
+
+        return $blocks ? $this->content : $this->getMessage();
     }
 
     /**

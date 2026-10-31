@@ -2,10 +2,13 @@
 
 declare(strict_types=1);
 
+use Anthropic\Contracts\ToolContract;
+use Anthropic\Exceptions\ToolError;
+use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Schema\Attributes\Description;
 
 // The tools the tool tests define: the define tools page's examples (get_weather, get_stock_price), and composed
-// ones beside them (get_time, get_forecast, the description order).
+// ones beside them (get_time, get_forecast, the description order, the screenshot toolset's handler).
 
 enum WeatherUnit: string
 {
@@ -104,3 +107,34 @@ abstract class AbstractWeather
 }
 
 class NotATool {}
+
+/**
+ * A handler with no name, as a computer toolset's is: it tells its calls apart by their toolset_name.
+ */
+class ScreenshotToolset implements ToolContract
+{
+    public function __construct(private readonly bool $refuses = false) {}
+
+    public function toArray(): array
+    {
+        return ['type' => 'computer_toolset_20260801'];
+    }
+
+    public function handles(CreateResponseContent|array $toolUse): bool
+    {
+        $block = $toolUse instanceof CreateResponseContent ? $toolUse->toArray() : $toolUse;
+
+        return ($block['toolset_name'] ?? null) === 'computer';
+    }
+
+    public function result(CreateResponseContent|array $toolUse): array
+    {
+        if ($this->refuses) {
+            throw new ToolError('The screen is locked.');
+        }
+
+        $block = $toolUse instanceof CreateResponseContent ? $toolUse->toArray() : $toolUse;
+
+        return ['type' => 'tool_result', 'tool_use_id' => $block['id'] ?? '', 'toolset_name' => 'computer', 'content' => 'A screenshot.'];
+    }
+}

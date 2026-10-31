@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Tools;
 
+use Anthropic\Contracts\ToolContract;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\ToolError;
 use Anthropic\Responses\Messages\CreateResponseContent;
@@ -24,7 +25,7 @@ use Stringable;
  * description from `#[Description]` or the docblock. `toArray()` is the definition for the request's `tools`, and
  * `result()` answers a `tool_use` block with its `tool_result`.
  */
-class Tool
+class Tool implements ToolContract
 {
     /**
      * The names the API takes.
@@ -163,7 +164,7 @@ class Tool
      * as they are, `null` as none, anything else as its JSON), or a `ToolError`'s content with `is_error: true`. Any
      * other exception isn't caught: its message can hold what Claude shouldn't see.
      *
-     * @param  CreateResponseContent|array<string, mixed>  $toolUse
+     * @param  CreateResponseContent|array<array-key, mixed>  $toolUse
      * @return array<string, mixed>
      */
     public function result(CreateResponseContent|array $toolUse): array
@@ -186,8 +187,7 @@ class Tool
 
             $content = self::content($this->call($input));
         } catch (ToolError $e) {
-            // content the API would refuse (a lone block, a list of strings) goes as the error's message
-            return [...$result, 'content' => is_string($e->content) || self::isBlocks($e->content) ? $e->content : $e->getMessage(), 'is_error' => true, ...$toolset];
+            return [...$result, 'content' => $e->resultContent(), 'is_error' => true, ...$toolset];
         }
 
         return [...$result, ...($content === null ? [] : ['content' => $content]), ...$toolset];
@@ -197,7 +197,7 @@ class Tool
      * Whether a `tool_use` block calls this tool: its name, and no `toolset_name` (a toolset's member of the same name
      * is another tool).
      *
-     * @param  CreateResponseContent|array<string, mixed>  $toolUse
+     * @param  CreateResponseContent|array<array-key, mixed>  $toolUse
      */
     public function handles(CreateResponseContent|array $toolUse): bool
     {
