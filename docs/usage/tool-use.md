@@ -219,6 +219,26 @@ $runner = $client->messages()->toolRunner($parameters, $tools)->withTracing(conv
 
 It uses the tracer you pass, or the registered tracer provider's. No tool input or result goes on a span. A tool that fails ends its span with `error.type: tool_error` and no message, since an exception's message can carry SQL or other data a trace shouldn't hold.
 
+## The memory tool
+
+The [memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool) lets Claude keep notes in files under a virtual `/memories` directory and read them back in later conversations. Claude only asks for the six commands (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`); your application runs them against storage you control. `FilesystemMemoryTool` runs them in a directory and goes into the runner like any tool:
+
+```php
+use Anthropic\Tools\Memory\FilesystemMemoryTool;
+
+$memory = new FilesystemMemoryTool(__DIR__.'/storage/memory');
+
+$reply = $client->messages()->toolRunner([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'messages' => [['role' => 'user', 'content' => 'Remember that customer Acme Corp prefers email follow-ups.']],
+], [$memory])->runUntilDone();
+```
+
+`/memories` is the `memories` directory inside the one you give, created if it's missing (owner-only on Linux and macOS). Give an absolute path: a relative one resolves against the working directory, which under PHP-FPM is your public directory. Every path Claude sends is checked first: it has to be `/memories` or start with `/memories/`, `\` counts as a separator too, and a `..` that climbs out or a symlink (or Windows junction) leading outside is refused with an error Claude reads. `/memories` itself can't be deleted or renamed, deleting a link removes the link and never what it leads to, and a listing never follows a link to a directory. An edit goes to a temporary file renamed into place, so a crash leaves the old text or the new, and a create that fails leaves no file. `view` shows a `.png` or `.jpg` as an image, as Claude's tool description says it will. The answers use the docs' wording, such as `File created successfully at: /memories/notes.txt` or `Error: The path /memories/x.txt does not exist`, and the refusals go back with `is_error: true` as `ToolError`s, so the runner's `onToolCall()` gets no exception for them.
+
+To keep the notes somewhere else, extend `StoredMemoryTool` and implement its seven storage operations (`kind()`, `read()`, `write()`, `createFile()`, `remove()`, `move()`, and `children()`, which gives each entry's kind, size and whether it's a link in one call, so a listing on a remote store makes one request per directory). The commands, their texts and the path checks come with it. To run the commands yourself, against a database say, extend `MemoryTool` and implement `view()`, `create()`, `strReplace()`, `insert()`, `delete()` and `rename()`, throwing a `ToolError` with the text Claude should read. Extra definition keys, such as `cache_control`, go in the constructor's `$options`.
+
 ## Reading tool calls
 
 When Claude decides to use a tool, the response contains `tool_use` content blocks alongside any text:
