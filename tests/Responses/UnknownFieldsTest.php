@@ -15,6 +15,9 @@ use Anthropic\Responses\Messages\CountTokensResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Models\ListResponse;
 use Anthropic\Responses\Models\RetrieveResponse;
+use Anthropic\Responses\Skills\SkillResponse;
+use Anthropic\Responses\Skills\SkillVersionResponse;
+use Anthropic\Responses\UserProfiles\UserProfileResponse;
 
 test('responses keep the fields they do not type', function (Closure $build, array $attributes) {
     expect($build($attributes)->toArray())->toBe($attributes);
@@ -51,6 +54,18 @@ test('responses keep the fields they do not type', function (Closure $build, arr
     'batch result line' => [
         fn (array $attributes) => BatchIndividualResponse::from($attributes),
         [...batchIndividualCanceledResponse(), 'future_field' => 'value'],
+    ],
+    'skill' => [
+        fn (array $attributes) => SkillResponse::from($attributes, meta()),
+        [...json_decode(skillsDocsExamples()['skill'], true), 'source' => ['type' => 'plugin', 'future_field' => 'value'], 'future_field' => 'value'],
+    ],
+    'skill version' => [
+        fn (array $attributes) => SkillVersionResponse::from($attributes, meta()),
+        [...json_decode(skillsDocsExamples()['version'], true), 'future_field' => 'value'],
+    ],
+    'user profile' => [
+        fn (array $attributes) => UserProfileResponse::from($attributes, meta()),
+        [...userProfileLegacyShape(), 'external_user_details' => [...json_decode(userProfilesDocsExamples()['profile'], true)['external_user_details'], 'future_field' => 'value'], 'future_field' => 'value'],
     ],
     'file' => [
         fn (array $attributes) => FileResponse::from($attributes, meta()),

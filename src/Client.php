@@ -12,6 +12,8 @@ use Anthropic\Resources\Files;
 use Anthropic\Resources\Messages;
 use Anthropic\Resources\Models;
 use Anthropic\Resources\Raw;
+use Anthropic\Resources\Skills;
+use Anthropic\Resources\UserProfiles;
 use Anthropic\Responses\Raw\RawResponse;
 use Anthropic\ValueObjects\ClientSettings;
 use SensitiveParameter;
@@ -76,6 +78,26 @@ class Client implements ClientContract
     public function files(): Files
     {
         return new Files($this->transporter);
+    }
+
+    /**
+     * Create, list, retrieve and delete custom skills and their versions.
+     *
+     * @see https://platform.claude.com/docs/en/build-with-claude/skills-guide
+     */
+    public function skills(): Skills
+    {
+        return new Skills($this->transporter);
+    }
+
+    /**
+     * Create, list, retrieve, update and delete the user profiles that attribute requests to end customers.
+     *
+     * @see https://platform.claude.com/docs/en/manage-claude/user-profiles
+     */
+    public function userProfiles(): UserProfiles
+    {
+        return new UserProfiles($this->transporter);
     }
 
     /**

@@ -186,10 +186,15 @@ class Payload
             if ($this->contentType === ContentType::MULTIPART) {
                 $streamBuilder = new MultipartStreamBuilder($psr17Factory);
 
-                /** @var array<string, Upload|StreamInterface|resource|string|int|float|bool|array<int, Upload|string>> $parameters */
+                /** @var array<string, Upload|StreamInterface|resource|string|int|float|bool|array<int, Upload|string>|null> $parameters */
                 $parameters = $this->parameters;
 
                 foreach ($parameters as $key => $value) {
+                    // a form has no null: a field left null is left out, as the API reads an optional one not sent
+                    if ($value === null) {
+                        continue;
+                    }
+
                     if (is_int($value) || is_float($value) || is_bool($value)) {
                         $value = (string) $value;
                     }
@@ -211,7 +216,8 @@ class Payload
 
                 $headers = $headers->withContentType($this->contentType, '; boundary='.$streamBuilder->getBoundary());
             } else {
-                $body = $psr17Factory->createStream(json_encode($this->parameters, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+                // no parameters is an empty object: the API refuses a body that is a list ("got list")
+                $body = $psr17Factory->createStream($this->parameters === [] ? '{}' : json_encode($this->parameters, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
             }
         }
 

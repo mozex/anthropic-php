@@ -9,6 +9,8 @@ use Anthropic\Contracts\Resources\CompletionsContract;
 use Anthropic\Contracts\Resources\FilesContract;
 use Anthropic\Contracts\Resources\MessagesContract;
 use Anthropic\Contracts\Resources\ModelsContract;
+use Anthropic\Contracts\Resources\SkillsContract;
+use Anthropic\Contracts\Resources\UserProfilesContract;
 use Anthropic\Responses\Raw\RawResponse;
 
 interface ClientContract
@@ -49,6 +51,20 @@ interface ClientContract
      * @see https://platform.claude.com/docs/en/build-with-claude/files
      */
     public function files(): FilesContract;
+
+    /**
+     * Create, list, retrieve and delete custom skills and their versions.
+     *
+     * @see https://platform.claude.com/docs/en/build-with-claude/skills-guide
+     */
+    public function skills(): SkillsContract;
+
+    /**
+     * Create, list, retrieve, update and delete the user profiles that attribute requests to end customers.
+     *
+     * @see https://platform.claude.com/docs/en/manage-claude/user-profiles
+     */
+    public function userProfiles(): UserProfilesContract;
 
     /**
      * Returns a client whose requests also carry these options: `headers`, `query`, `betas`, `api_version`,

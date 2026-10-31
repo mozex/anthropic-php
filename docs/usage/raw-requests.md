@@ -3,7 +3,7 @@ title: Raw Requests
 weight: 11
 ---
 
-`request()` sends a request to any API path, for an endpoint the client has no method for yet. It goes through the same transport as every other call: your key, the configured headers, retries, middleware and per-request options all apply, and an error status throws the same typed exception (see [Error Handling](../reference/error-handling.md)).
+`request()` sends a request to any API path, for an endpoint the client has no method for yet (the examples use Skills, which also has [its own resource](./skills.md)). It goes through the same transport as every other call: your key, the configured headers, retries, middleware and per-request options all apply, and an error status throws the same typed exception (see [Error Handling](../reference/error-handling.md)).
 
 ```php
 $response = $client->request('GET', 'skills', ['limit' => 20]);

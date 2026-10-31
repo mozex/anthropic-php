@@ -47,6 +47,63 @@ test('an upload without a content type sends none, whatever its path ends in', f
     unlink($temp);
 });
 
+test('a directory becomes its files, each named with the directory and its path inside, a linked directory left out', function () {
+    // composed: the guide's skill with its script under scripts/, beside a directory linked into it and an empty one
+    $base = sys_get_temp_dir().DIRECTORY_SEPARATOR.'anthropic-'.bin2hex(random_bytes(4));
+    $skill = $base.DIRECTORY_SEPARATOR.'financial_skill';
+    mkdir($skill.DIRECTORY_SEPARATOR.'scripts', recursive: true);
+    mkdir($base.DIRECTORY_SEPARATOR.'elsewhere');
+    mkdir($base.DIRECTORY_SEPARATOR.'empty');
+    file_put_contents($skill.DIRECTORY_SEPARATOR.'SKILL.md', skillsGuideFiles()['financial_skill/SKILL.md']);
+    file_put_contents($skill.DIRECTORY_SEPARATOR.'scripts'.DIRECTORY_SEPARATOR.'analyze.py', skillsGuideFiles()['financial_skill/analyze.py']);
+    file_put_contents($base.DIRECTORY_SEPARATOR.'elsewhere'.DIRECTORY_SEPARATOR.'secret.txt', 'not part of the skill');
+    $link = $skill.DIRECTORY_SEPARATOR.'linked';
+    memoryLink($base.DIRECTORY_SEPARATOR.'elsewhere', $link);
+
+    try {
+        // a trailing separator and a relative part still name it by the directory itself
+        $uploads = Upload::fromDirectory($skill.DIRECTORY_SEPARATOR.'scripts'.DIRECTORY_SEPARATOR.'..'.DIRECTORY_SEPARATOR);
+
+        expect(is_dir($link))->toBeTrue()
+            ->and(array_map(fn (Upload $upload): string => $upload->filename, $uploads))->toBe(['financial_skill/SKILL.md', 'financial_skill/scripts/analyze.py'])
+            ->and((string) $uploads[0]->stream)->toBe(skillsGuideFiles()['financial_skill/SKILL.md'])
+            ->and($uploads[0]->contentType)->toBeNull()
+            ->and(fn () => Upload::fromDirectory($base.DIRECTORY_SEPARATOR.'missing'))->toThrow(InvalidArgumentException::class, "An upload reads a directory that exists: [missing] isn't one.")
+            ->and(fn () => Upload::fromDirectory($base.DIRECTORY_SEPARATOR.'empty'))->toThrow(InvalidArgumentException::class, 'The directory [empty] holds no file to upload.')
+            // a blank path would be the working directory
+            ->and(fn () => Upload::fromDirectory(' '))->toThrow(InvalidArgumentException::class, 'An upload reads a directory: none was given.');
+
+        // a link to the skill's directory names it by the link, as Python's files_from_dir() does
+        $named = $base.DIRECTORY_SEPARATOR.'refunds';
+        memoryLink($skill, $named);
+        $linked = Upload::fromDirectory($named);
+
+        expect($linked[0]->filename)->toBe('refunds/SKILL.md');
+
+        foreach ($linked as $upload) {
+            $upload->stream->close();
+        }
+    } finally {
+        foreach ($uploads ?? [] as $upload) {
+            $upload->stream->close();
+        }
+
+        // PHP's stat cache can hold a junction as gone once its path was resolved
+        clearstatcache(true);
+
+        foreach ([$link, $base.DIRECTORY_SEPARATOR.'refunds'] as $made) {
+            if (is_link($made) || file_exists($made)) {
+                PHP_OS_FAMILY === 'Windows' ? rmdir($made) : unlink($made);
+            }
+        }
+
+        unlink($skill.DIRECTORY_SEPARATOR.'scripts'.DIRECTORY_SEPARATOR.'analyze.py');
+        unlink($skill.DIRECTORY_SEPARATOR.'SKILL.md');
+        unlink($base.DIRECTORY_SEPARATOR.'elsewhere'.DIRECTORY_SEPARATOR.'secret.txt');
+        array_map(rmdir(...), [$skill.DIRECTORY_SEPARATOR.'scripts', $skill, $base.DIRECTORY_SEPARATOR.'elsewhere', $base.DIRECTORY_SEPARATOR.'empty', $base]);
+    }
+});
+
 test('a name a user chose can\'t add a header or close its quotes', function () {
     // composed: a client-chosen name with a quote, a line break and a header after it
     $body = multipartBody(['file' => Upload::fromString('%PDF-1.4', "report\".pdf\r\nX-Injected: yes")]);

@@ -45,14 +45,6 @@ function optionsFactory(array &$history, int $responses = 4): Factory
 }
 
 /**
- * @param  array<int, array{request: RequestInterface}>  $history
- */
-function sentRequest(array $history, int $index = 0): RequestInterface
-{
-    return $history[$index]['request'];
-}
-
-/**
  * Reads the transporter inside a client built by the factory.
  */
 function transporterOf(Client $client): object

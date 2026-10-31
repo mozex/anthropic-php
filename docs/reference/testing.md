@@ -84,6 +84,16 @@ Every response class has a `fake()` method:
 | `Files\FileResponse::fake()` | Files upload/retrieve metadata |
 | `Files\FileListResponse::fake()` | Files list |
 | `Files\DeletedFileResponse::fake()` | Files delete |
+| `Skills\SkillResponse::fake()` | Skills create/retrieve |
+| `Skills\SkillListResponse::fake()` | Skills list |
+| `Skills\DeletedSkillResponse::fake()` | Skills delete |
+| `Skills\SkillVersionResponse::fake()` | Skill versions create/retrieve |
+| `Skills\SkillVersionListResponse::fake()` | Skill versions list |
+| `Skills\DeletedSkillVersionResponse::fake()` | Skill versions delete |
+| `UserProfiles\UserProfileResponse::fake()` | User profiles create/retrieve/update |
+| `UserProfiles\UserProfileListResponse::fake()` | User profiles list |
+| `UserProfiles\DeletedUserProfileResponse::fake()` | User profiles delete |
+| `UserProfiles\UserProfileUrlResponse::fake()` | User profiles action and enrollment URLs |
 | `Raw\RawResponse::fake()` | `request()` (see [Raw Requests](../usage/raw-requests.md)) |
 
 ## Overriding response fields

@@ -12,6 +12,8 @@ use Anthropic\Responses\Messages\CreateResponse as MessagesCreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse as MessagesCreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse as MessagesStreamResponse;
 use Anthropic\Responses\Models\RetrieveResponse;
+use Anthropic\Responses\Skills\SkillResponse;
+use Anthropic\Responses\UserProfiles\UserProfileResponse;
 
 class SubclassedMessagesCreateResponse extends MessagesCreateResponse {}
 
@@ -27,6 +29,10 @@ class SubclassedBatchResultResponse extends BatchResultResponse {}
 
 class SubclassedFileResponse extends FileResponse {}
 
+class SubclassedSkillResponse extends SkillResponse {}
+
+class SubclassedUserProfileResponse extends UserProfileResponse {}
+
 class SubclassedRetrieveResponse extends RetrieveResponse {}
 
 test('a subclass of a response fakes from its parent fixture', function (string $subclass, string $parent) {
@@ -41,6 +47,8 @@ test('a subclass of a response fakes from its parent fixture', function (string 
     'batches' => [SubclassedBatchResponse::class, BatchResponse::class],
     'files' => [SubclassedFileResponse::class, FileResponse::class],
     'models' => [SubclassedRetrieveResponse::class, RetrieveResponse::class],
+    'skills' => [SubclassedSkillResponse::class, SkillResponse::class],
+    'user profiles' => [SubclassedUserProfileResponse::class, UserProfileResponse::class],
 ]);
 
 test('a subclass of a streamed response fakes from its parent fixture', function (string $subclass, string $stream) {

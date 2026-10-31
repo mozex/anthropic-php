@@ -286,7 +286,7 @@ test('betas in raw params become a header', function () {
         ->and($request->getUri()->getQuery())->toBe('source=custom');
 });
 
-test('delete and cancel requests are built as before', function () {
+test('delete and cancel requests are built as before, a body without parameters an empty object', function () {
     $delete = payloadRequest(Payload::delete('files', 'file_011CNha8iCJcU1wXNR6q4V8w'));
     $cancel = payloadRequest(Payload::cancel('messages/batches', 'msgbatch_04Rka1yCsMLGPnR7kfPdgR8x'));
 
@@ -295,5 +295,6 @@ test('delete and cancel requests are built as before', function () {
         ->and((string) $delete->getBody())->toBe('')
         ->and($cancel->getMethod())->toBe('POST')
         ->and((string) $cancel->getUri())->toBe('https://api.anthropic.com/v1/messages/batches/msgbatch_04Rka1yCsMLGPnR7kfPdgR8x/cancel')
-        ->and((string) $cancel->getBody())->toBe('[]');
+        ->and((string) $cancel->getBody())->toBe('{}')
+        ->and((string) payloadRequest(Payload::raw('POST', 'user_profiles'))->getBody())->toBe('{}');
 });

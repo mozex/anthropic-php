@@ -1,0 +1,126 @@
+---
+title: User Profiles
+weight: 10
+---
+
+If your platform sends requests on behalf of its own customers, a user profile tells Anthropic which customer each request is for. A safety action, such as a restriction or a ban, can then apply to that one customer instead of your whole organization. You create a profile once per end customer, store its `uprof_` ID, and send it on every request you make for them. Profiles aren't billable.
+
+## Creating a profile
+
+```php
+$profile = $client->userProfiles()->create([
+    'name' => 'Acme Analytics, Inc.',
+    'access_type' => 'passthrough',
+    'external_user_details' => [
+        'reference_id' => 'cust-8f2a1c',
+        'country' => 'US',
+    ],
+]);
+
+$profile->id;         // 'uprof_011CZkZCu8hGbp5mYRQgUmz9'
+$profile->accessType; // 'passthrough'
+$profile->name;       // 'Acme Analytics, Inc.'
+$profile->externalUserDetails->referenceId; // 'cust-8f2a1c'
+$profile->externalUserDetails->country;     // 'US'
+```
+
+`access_type` is `application` (the default) for a person who uses your product, or `passthrough` for a company you resell API access to. Every field is optional. In `external_user_details` you can send `reference_id` (your own ID for the customer), `country`, `entity_type`, `onboarded_at`, `account_status`, and `name_hash` and `email_hash` in place of a name or an address you can't share. `metadata` holds up to 16 keys of your own.
+
+Creating isn't idempotent: every call makes a new profile, even with a `reference_id` that matches an existing one. Create it in your onboarding flow and store the `id` on your customer record.
+
+## Attributing requests
+
+Send the profile's ID through the `user_profile_id` option, on every request you make for that customer:
+
+```php
+$response = $client->withOptions(['user_profile_id' => $profile->id])->messages()->create([
+    'model' => 'claude-opus-5-5',
+    'max_tokens' => 1024,
+    'messages' => [
+        ['role' => 'user', 'content' => 'Hello, Claude'],
+    ],
+]);
+```
+
+It goes out as the `anthropic-user-profile-id` header, which works the same way on token counting and Message Batches (where it applies to every request in the batch). An ID that is malformed or belongs to another organization gets a `400`. When a single person in a `passthrough` company makes the request, send an identifier for them in the request's own `metadata.user_id` too.
+
+## Checking for restrictions
+
+A profile reports the enforcement actions Anthropic has open on the customer:
+
+```php
+$profile = $client->userProfiles()->retrieve('uprof_011CZkZCu8hGbp5mYRQgUmz9');
+
+$profile->enforcementStatus; // 'unrestricted', 'pending', 'restricted' or 'banned'
+
+foreach ($profile->enforcementActions ?? [] as $action) {
+    $action->type;      // 'restriction' or 'ban'
+    $action->reason;    // 'fraud_or_abuse'
+    $action->action;    // 'verify' when the customer can clear it with an identity check, else null
+    $action->openedAt;  // '2026-10-02T19:30:00Z'
+    $action->expiresAt; // null when it has no end date
+}
+```
+
+While an action is open, Anthropic refuses some or all of the requests that carry the profile's ID. `programs` holds the profile's standing in Anthropic's programs (`cyber` and `efs`), as an array; only `retrieve()` reports it in full.
+
+To find the profiles that need attention, filter a list by status. A filtered page can be short, or even empty, and still have a next page, so walk it with `iterate()`:
+
+```php
+foreach ($client->userProfiles()->iterate(['enforcement_status' => ['restricted', 'banned']]) as $profile) {
+    // ...
+}
+```
+
+`list()` gives one page (up to `limit`, 1 to 100), with `order` and `order_by` (`created_at` or `name`), and `nextPage` for the next page's `page`.
+
+## Updating and deleting
+
+```php
+$profile = $client->userProfiles()->update('uprof_011CZkZCu8hGbp5mYRQgUmz9', [
+    'external_user_details' => ['account_status' => 'suspended'],
+    'metadata' => ['plan' => 'enterprise'],
+]);
+
+$response = $client->userProfiles()->delete('uprof_011CZkZCu8hGbp5mYRQgUmz9');
+$response->type; // 'user_profile_deleted'
+```
+
+Each field you send replaces the stored one, and the rest stay as they are. `metadata` merges: a key you send overwrites, and an empty string removes it. A value set in `external_user_details` can be replaced but never cleared. An empty `metadata` or `external_user_details` array goes out as `{}`.
+
+## Action URLs
+
+An action URL sends the customer to Anthropic to act on their profile, such as enrolling in a program:
+
+```php
+$url = $client->userProfiles()->createActionUrl('uprof_011CZkZCu8hGbp5mYRQgUmz9', [
+    'action' => ['type' => 'enroll_end_user'],
+]);
+
+$url->url;       // 'https://platform.claude.com/user-profiles/enrollment/M3J0bGJxZ2ppMnptbnB1'
+$url->expiresAt; // '2026-03-15T10:15:00Z'
+```
+
+Anyone holding the URL can open it until it expires, so give it only to the customer. `createEnrollmentUrl($id)` calls the beta's older endpoint for the same, with the `user-profiles-2026-08-18` header.
+
+## Testing
+
+Under `ClientFake`, the calls are recorded under `Anthropic\Resources\UserProfiles`, and the fakes answer with the reference's examples:
+
+```php
+use Anthropic\Resources\UserProfiles;
+use Anthropic\Responses\UserProfiles\UserProfileResponse;
+use Anthropic\Testing\ClientFake;
+
+$client = new ClientFake([
+    UserProfileResponse::fake(['enforcement_status' => 'banned']),
+]);
+
+$client->userProfiles()->retrieve('uprof_011CZkZCu8hGbp5mYRQgUmz9')->enforcementStatus; // 'banned'
+
+$client->assertSent(UserProfiles::class, fn (string $method) => $method === 'retrieve');
+```
+
+---
+
+For the full API reference, see the [user profiles guide](https://platform.claude.com/docs/en/manage-claude/user-profiles) and the [user profiles endpoint reference](https://platform.claude.com/docs/en/api/user_profiles/create) on the Anthropic docs.

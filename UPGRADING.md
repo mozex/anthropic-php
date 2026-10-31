@@ -10,6 +10,31 @@ The Files calls no longer send the `files-api-2025-04-14` beta header, except a 
 
 `FileListResponse::fake()` and `FileResponse::fake()` build the GA payloads, so a fake list's `toArray()` has `next_page` and a fake file's has `expires_at`. A test comparing either with a literal array needs the new key.
 
+### A POST Without Parameters Sends An Empty Object
+
+**Likelihood Of Impact: Low**
+
+A `POST` or `PUT` with no parameters, such as a batch's `cancel()` or `request('POST', $path)`, now sends the body `{}` where it sent `[]`, which the API refuses on endpoints that read a body ("The request body must be a JSON object, got list").
+
+### Skills Read The GA Shapes
+
+**Likelihood Of Impact: Low**
+
+`$client->skills()` reads the GA responses. If you send `skills-2025-10-02` on every request (with `withHttpHeader()` or `betas`), take it out: with it, the API answers in the beta's shapes (`display_title`, `latest_version`, `source` as a string), which the Skills responses don't read.
+
+### The Client Contract Gains skills() And userProfiles()
+
+**Likelihood Of Impact: Low**
+
+For implementers of the contracts: `ClientContract` has new `skills()` and `userProfiles()` methods. A class of your own that implements it needs them:
+
+```php
+public function skills(): SkillsContract;
+public function userProfiles(): UserProfilesContract;
+```
+
+`Client` and `ClientFake` implement them. No class is final, so a subclass of either that already declares a `skills()` or `userProfiles()` method of its own needs these signatures, or a new name for its method.
+
 ## To 1.17.0
 
 ### A Stream Reports When Its Body Runs Out Or Fails

@@ -19,6 +19,8 @@ use Anthropic\Testing\Resources\FilesTestResource;
 use Anthropic\Testing\Resources\MessagesTestResource;
 use Anthropic\Testing\Resources\ModelsTestResource;
 use Anthropic\Testing\Resources\RawTestResource;
+use Anthropic\Testing\Resources\SkillsTestResource;
+use Anthropic\Testing\Resources\UserProfilesTestResource;
 use Anthropic\ValueObjects\Transporter\RequestOptions;
 use Closure;
 use Pest\Expectation;
@@ -403,6 +405,16 @@ class ClientFake implements ClientContract
     public function files(): FilesTestResource
     {
         return new FilesTestResource($this);
+    }
+
+    public function skills(): SkillsTestResource
+    {
+        return new SkillsTestResource($this);
+    }
+
+    public function userProfiles(): UserProfilesTestResource
+    {
+        return new UserProfilesTestResource($this);
     }
 
     /**

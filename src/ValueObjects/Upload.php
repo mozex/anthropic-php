@@ -71,6 +71,44 @@ class Upload
     }
 
     /**
+     * Every file below a directory, as a skill's files go: each named with the directory's own name and its path inside
+     * it (`refunds/SKILL.md`, `refunds/scripts/check.py`), joined by `/` on every system, in name order, as Python's
+     * `files_from_dir()` names them, a link to the directory itself under its own name. A link inside to a directory
+     * isn't followed, since it could lead back up. Each file is opened now and read as the request is built, so a
+     * directory of many files holds as many handles until then.
+     *
+     * @return list<self>
+     */
+    public static function fromDirectory(string $directory): array
+    {
+        // realpath('') is the working directory, which would go whole
+        if (trim($directory) === '') {
+            throw new InvalidArgumentException('An upload reads a directory: none was given.');
+        }
+
+        $root = realpath($directory);
+
+        if ($root === false || ! is_dir($root)) {
+            throw new InvalidArgumentException('An upload reads a directory that exists: ['.basename($directory).'] isn\'t one.');
+        }
+
+        $name = basename(rtrim($directory, '/\\'));
+
+        if (in_array($name, ['', '.', '..'], true)) {
+            $name = basename($root);
+        }
+
+        $uploads = [];
+        self::collect($root, $name, $uploads);
+
+        if ($uploads === []) {
+            throw new InvalidArgumentException('The directory ['.basename($root).'] holds no file to upload.');
+        }
+
+        return $uploads;
+    }
+
+    /**
      * The part's headers: its name in `Content-Disposition`, whole (a multipart builder keeps only a path's last part
      * otherwise), and its content type when it has one (a blank one is none).
      *
@@ -87,5 +125,40 @@ class Upload
         }
 
         return $headers;
+    }
+
+    /**
+     * Adds the files below a directory whose real path it is, so a subdirectory with another real path is a link.
+     *
+     * @param  list<self>  $uploads
+     */
+    private static function collect(string $directory, string $name, array &$uploads): void
+    {
+        $entries = is_readable($directory) ? scandir($directory) : false;
+
+        // a directory left out would send part of the skill as if it were all of it
+        if ($entries === false) {
+            throw new InvalidArgumentException("An upload reads every directory below the one given: [{$name}] can't be read.");
+        }
+
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+
+            $path = $directory.DIRECTORY_SEPARATOR.$entry;
+
+            if (! is_dir($path)) {
+                $uploads[] = self::fromPath($path, "{$name}/{$entry}");
+
+                continue;
+            }
+
+            $real = realpath($path);
+
+            if ($real !== false && (PHP_OS_FAMILY === 'Windows' ? strcasecmp($real, $path) === 0 : $real === $path)) {
+                self::collect($path, "{$name}/{$entry}", $uploads);
+            }
+        }
     }
 }
