@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Anthropic\Resources;
 
 use Anthropic\Contracts\Resources\OrganizationContract;
+use Anthropic\Resources\Organization\Analytics;
 use Anthropic\Resources\Organization\ApiKeys;
+use Anthropic\Resources\Organization\CostReport;
 use Anthropic\Resources\Organization\Invites;
 use Anthropic\Resources\Organization\RateLimits;
+use Anthropic\Resources\Organization\UsageReport;
 use Anthropic\Resources\Organization\Users;
 use Anthropic\Resources\Organization\Workspaces;
 use Anthropic\Responses\Organization\OrganizationResponse;
@@ -72,5 +75,33 @@ class Organization implements OrganizationContract
     public function workspaces(): Workspaces
     {
         return new Workspaces($this->transporter);
+    }
+
+    /**
+     * Retrieves the organization's Messages API usage (`retrieveMessages()`) and its Claude Code usage
+     * (`retrieveClaudeCode()`). The Messages report is part of the legacy Usage and Cost API: `analytics()` is the
+     * current one.
+     */
+    public function usageReport(): UsageReport
+    {
+        return new UsageReport($this->transporter);
+    }
+
+    /**
+     * Retrieves the organization's costs in daily buckets. Part of the legacy Usage and Cost API: `analytics()` is the
+     * current one.
+     */
+    public function costReport(): CostReport
+    {
+        return new CostReport($this->transporter);
+    }
+
+    /**
+     * Lists the organization's token usage (`usage()`) and cost (`cost()`), broken out by the dimensions you choose:
+     * the Usage and Cost Analytics API, whose beta its calls add for you.
+     */
+    public function analytics(): Analytics
+    {
+        return new Analytics($this->transporter);
     }
 }

@@ -8,9 +8,12 @@ use Anthropic\Contracts\Resources\OrganizationContract;
 use Anthropic\Resources\Organization;
 use Anthropic\Responses\Organization\OrganizationResponse;
 use Anthropic\Testing\Resources\Concerns\Testable;
+use Anthropic\Testing\Resources\Organization\AnalyticsTestResource;
 use Anthropic\Testing\Resources\Organization\ApiKeysTestResource;
+use Anthropic\Testing\Resources\Organization\CostReportTestResource;
 use Anthropic\Testing\Resources\Organization\InvitesTestResource;
 use Anthropic\Testing\Resources\Organization\RateLimitsTestResource;
+use Anthropic\Testing\Resources\Organization\UsageReportTestResource;
 use Anthropic\Testing\Resources\Organization\UsersTestResource;
 use Anthropic\Testing\Resources\Organization\WorkspacesTestResource;
 
@@ -51,5 +54,20 @@ class OrganizationTestResource implements OrganizationContract
     public function workspaces(): WorkspacesTestResource
     {
         return new WorkspacesTestResource($this->fake);
+    }
+
+    public function usageReport(): UsageReportTestResource
+    {
+        return new UsageReportTestResource($this->fake);
+    }
+
+    public function costReport(): CostReportTestResource
+    {
+        return new CostReportTestResource($this->fake);
+    }
+
+    public function analytics(): AnalyticsTestResource
+    {
+        return new AnalyticsTestResource($this->fake);
     }
 }

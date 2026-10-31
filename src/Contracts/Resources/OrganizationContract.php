@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Anthropic\Contracts\Resources;
 
+use Anthropic\Contracts\Resources\Organization\AnalyticsContract;
 use Anthropic\Contracts\Resources\Organization\ApiKeysContract;
+use Anthropic\Contracts\Resources\Organization\CostReportContract;
 use Anthropic\Contracts\Resources\Organization\InvitesContract;
 use Anthropic\Contracts\Resources\Organization\RateLimitsContract;
+use Anthropic\Contracts\Resources\Organization\UsageReportContract;
 use Anthropic\Contracts\Resources\Organization\UsersContract;
 use Anthropic\Contracts\Resources\Organization\WorkspacesContract;
 use Anthropic\Responses\Organization\OrganizationResponse;
@@ -45,4 +48,21 @@ interface OrganizationContract
      * rate limits.
      */
     public function workspaces(): WorkspacesContract;
+
+    /**
+     * Retrieves the organization's Messages API usage and its Claude Code usage. The Messages report is part of the
+     * legacy Usage and Cost API: `analytics()` is the current one.
+     */
+    public function usageReport(): UsageReportContract;
+
+    /**
+     * Retrieves the organization's costs. Part of the legacy Usage and Cost API: `analytics()` is the current one.
+     */
+    public function costReport(): CostReportContract;
+
+    /**
+     * Lists the organization's token usage and cost, broken out by the dimensions you choose: the Usage and Cost
+     * Analytics API, in beta.
+     */
+    public function analytics(): AnalyticsContract;
 }

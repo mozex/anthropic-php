@@ -2,13 +2,19 @@
 
 declare(strict_types=1);
 
+use Anthropic\Responses\Organization\AnalyticsCostListResponse;
+use Anthropic\Responses\Organization\AnalyticsCostRow;
+use Anthropic\Responses\Organization\AnalyticsUsageListResponse;
 use Anthropic\Responses\Organization\ApiKeyListResponse;
 use Anthropic\Responses\Organization\ApiKeyResponse;
+use Anthropic\Responses\Organization\ClaudeCodeUsageReportResponse;
+use Anthropic\Responses\Organization\CostReportResponse;
 use Anthropic\Responses\Organization\DeletedInviteResponse;
 use Anthropic\Responses\Organization\DeletedUserResponse;
 use Anthropic\Responses\Organization\DeletedWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\InviteListResponse;
 use Anthropic\Responses\Organization\InviteResponse;
+use Anthropic\Responses\Organization\MessagesUsageReportResponse;
 use Anthropic\Responses\Organization\OrganizationResponse;
 use Anthropic\Responses\Organization\RateLimitListResponse;
 use Anthropic\Responses\Organization\UserListResponse;
@@ -46,6 +52,35 @@ test('docs examples round-trip through toArray()', function (string $class, stri
     'workspace rate limit list (2023-06-01)' => [WorkspaceRateLimitListResponse::class, 'workspace rate limit list (2023-06-01)'],
     'workspace rate limit list, inherited (2023-06-01)' => [WorkspaceRateLimitListResponse::class, 'workspace rate limit list, inherited (2023-06-01)'],
     'workspace rate limit (2023-06-01)' => [WorkspaceRateLimitResponse::class, 'workspace rate limit (2023-06-01)'],
+]);
+
+test('usage and cost docs examples round-trip through toArray()', function (string $class, string $example) {
+    $attributes = json_decode(usageCostDocsExamples()[$example], true);
+
+    expect($class::from($attributes, meta())->toArray())->toBe($attributes);
+})->with([
+    'Messages usage report' => [MessagesUsageReportResponse::class, 'messages usage report'],
+    'Claude Code usage report' => [ClaudeCodeUsageReportResponse::class, 'Claude Code usage report'],
+    'Claude Code usage report (guide)' => [ClaudeCodeUsageReportResponse::class, 'Claude Code usage report (guide)'],
+    'cost report' => [CostReportResponse::class, 'cost report'],
+    'analytics usage' => [AnalyticsUsageListResponse::class, 'analytics usage'],
+    'analytics usage (guide)' => [AnalyticsUsageListResponse::class, 'analytics usage (guide)'],
+    'analytics cost' => [AnalyticsCostListResponse::class, 'analytics cost'],
+]);
+
+test('the analytics guide\'s cost row round-trips through toArray()', function () {
+    $attributes = json_decode(usageCostDocsExamples()['analytics cost row (guide)'], true);
+
+    expect(AnalyticsCostRow::from($attributes)->toArray())->toBe($attributes);
+});
+
+test('composed usage and cost shapes round-trip through toArray()', function (string $class, string $shape) {
+    $attributes = usageCostComposedShapes()[$shape];
+
+    expect($class::from($attributes, meta())->toArray())->toBe($attributes);
+})->with([
+    'ungrouped Messages usage' => [MessagesUsageReportResponse::class, 'ungrouped messages usage'],
+    'ungrouped cost' => [CostReportResponse::class, 'ungrouped cost'],
 ]);
 
 test('composed API keys round-trip through toArray()', function (array $attributes) {

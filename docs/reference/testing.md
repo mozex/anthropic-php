@@ -111,6 +111,11 @@ Every response class has a `fake()` method:
 | `Organization\DeletedWorkspaceMemberResponse::fake()` | Workspace members remove |
 | `Organization\WorkspaceRateLimitResponse::fake()` | Workspace rate limits update |
 | `Organization\WorkspaceRateLimitListResponse::fake()` | Workspace rate limits list |
+| `Organization\MessagesUsageReportResponse::fake()` | Messages usage report |
+| `Organization\ClaudeCodeUsageReportResponse::fake()` | Claude Code usage report |
+| `Organization\CostReportResponse::fake()` | Cost report |
+| `Organization\AnalyticsUsageListResponse::fake()` | Usage and cost analytics usage list |
+| `Organization\AnalyticsCostListResponse::fake()` | Usage and cost analytics cost list |
 | `Raw\RawResponse::fake()` | `request()` (see [Raw Requests](../usage/raw-requests.md)) |
 
 ## Overriding response fields

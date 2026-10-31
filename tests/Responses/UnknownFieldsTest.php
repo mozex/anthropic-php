@@ -15,8 +15,14 @@ use Anthropic\Responses\Messages\CountTokensResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Models\ListResponse;
 use Anthropic\Responses\Models\RetrieveResponse;
+use Anthropic\Responses\Organization\AnalyticsActor;
+use Anthropic\Responses\Organization\AnalyticsCostListResponse;
+use Anthropic\Responses\Organization\AnalyticsUsageListResponse;
 use Anthropic\Responses\Organization\ApiKeyResponse;
+use Anthropic\Responses\Organization\ClaudeCodeUsageReportResponse;
+use Anthropic\Responses\Organization\CostReportResponse;
 use Anthropic\Responses\Organization\InviteResponse;
+use Anthropic\Responses\Organization\MessagesUsageReportResponse;
 use Anthropic\Responses\Organization\RateLimitResponse;
 use Anthropic\Responses\Organization\WorkspaceMemberResponse;
 use Anthropic\Responses\Organization\WorkspaceRateLimitResponse;
@@ -116,6 +122,62 @@ test('responses keep the fields they do not type', function (Closure $build, arr
             'limits' => [['type' => 'enqueued_batch_requests', 'value' => 500000, 'org_limit' => 500000, 'source' => ['type' => 'organization', 'future_field' => 'value'], 'future_field' => 'value']],
             'future_field' => 'value',
         ],
+    ],
+    'Messages usage report' => [
+        fn (array $attributes) => MessagesUsageReportResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(usageCostDocsExamples()['messages usage report'], true), [
+            'data' => [[
+                'results' => [[
+                    'cache_creation' => ['future_field' => 'value'],
+                    'server_tool_use' => ['future_field' => 'value'],
+                    'future_field' => 'value',
+                ]],
+                'future_field' => 'value',
+            ]],
+            'future_field' => 'value',
+        ]),
+    ],
+    'Claude Code usage report' => [
+        fn (array $attributes) => ClaudeCodeUsageReportResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(usageCostDocsExamples()['Claude Code usage report'], true), [
+            'data' => [[
+                'actor' => ['future_field' => 'value'],
+                'core_metrics' => ['lines_of_code' => ['future_field' => 'value'], 'future_field' => 'value'],
+                'tool_actions' => ['edit_tool' => ['future_field' => 'value']],
+                'model_breakdown' => [['tokens' => ['future_field' => 'value'], 'estimated_cost' => ['future_field' => 'value'], 'future_field' => 'value']],
+                'future_field' => 'value',
+            ]],
+            'future_field' => 'value',
+        ]),
+    ],
+    'cost report' => [
+        fn (array $attributes) => CostReportResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(usageCostDocsExamples()['cost report'], true), [
+            'data' => [['results' => [['future_field' => 'value']], 'future_field' => 'value']],
+            'future_field' => 'value',
+        ]),
+    ],
+    'analytics usage' => [
+        fn (array $attributes) => AnalyticsUsageListResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(usageCostDocsExamples()['analytics usage'], true), [
+            'data' => [[
+                'group' => ['actor' => ['future_field' => 'value'], 'future_field' => 'value'],
+                'usage' => ['cache_creation' => ['future_field' => 'value'], 'server_tool_use' => ['future_field' => 'value'], 'future_field' => 'value'],
+                'future_field' => 'value',
+            ]],
+            'future_field' => 'value',
+        ]),
+    ],
+    'analytics cost' => [
+        fn (array $attributes) => AnalyticsCostListResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(usageCostDocsExamples()['analytics cost'], true), [
+            'data' => [['cost' => ['future_field' => 'value'], 'group' => ['future_field' => 'value'], 'future_field' => 'value']],
+            'future_field' => 'value',
+        ]),
+    ],
+    'analytics federated actor' => [
+        fn (array $attributes) => AnalyticsActor::from($attributes),
+        array_replace_recursive(usageCostComposedShapes()['AWS identity'], ['provider' => ['future_field' => 'value'], 'future_field' => 'value']),
     ],
     'file' => [
         fn (array $attributes) => FileResponse::from($attributes, meta()),
