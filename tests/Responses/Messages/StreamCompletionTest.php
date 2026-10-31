@@ -9,7 +9,9 @@ use Anthropic\Responses\Messages\StreamResponse;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\Utils;
 
 /**
  * A client streaming this body once, every completion it reports collected.
@@ -157,4 +159,87 @@ test('a client with options keeps the handler', function () {
     iterator_to_array($stream);
 
     expect($completed)->toHaveCount(1);
+});
+
+test('onEnd() runs once when the stream ends, fails or goes, without a handler, and on the copy as() makes', function () {
+    $ends = [];
+    $track = function (string $name) use (&$ends): Closure {
+        return function (StreamResponse $stream) use (&$ends, $name): void {
+            $ends[] = [$name, $stream->completed()];
+        };
+    };
+    $open = fn ($body): StreamResponse => new StreamResponse(CreateStreamedResponse::class, new Response(200, [], $body));
+
+    $read = $open(messagesCompletionStream())->onEnd($track('read'));
+    iterator_to_array($read);
+    iterator_to_array($read);
+
+    $failed = $open(messagesCompletionStreamError())->onEnd($track('failed'));
+
+    try {
+        iterator_to_array($failed);
+    } catch (OverloadedException) {
+        //
+    }
+
+    $dropped = $open(messagesCompletionStream())->onEnd($track('dropped'));
+    $clone = clone $dropped;
+    unset($dropped, $clone);
+
+    $original = $open(messagesCompletionStream())->onEnd($track('copied'));
+    $copy = $original->as(StreamResponse::class);
+    unset($original);
+    iterator_to_array($copy);
+
+    expect($ends)->toBe([['read', true], ['failed', false], ['dropped', false], ['copied', true]]);
+});
+
+test('a stream whose body runs out or fails to read reports as its loop ends, while still held', function () {
+    $ends = [];
+    $track = function (StreamResponse $stream) use (&$ends): void {
+        $ends[] = $stream->completed();
+    };
+
+    // composed: the docs' stream cut after its first delta
+    $cut = new StreamResponse(CreateStreamedResponse::class, new Response(200, [], "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_011CgZT9wyRuVTS1vFiVBniU\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}\n\n"));
+    $cut->onEnd($track);
+    iterator_to_array($cut);
+
+    $sent = false;
+    $failing = new StreamResponse(CreateStreamedResponse::class, new Response(200, [], FnStream::decorate(Utils::streamFor(''), [
+        'eof' => fn (): bool => false,
+        'read' => function () use (&$sent): string {
+            if ($sent) {
+                throw new RuntimeException('Connection reset by peer');
+            }
+
+            $sent = true;
+
+            return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_011CgZT9wyRuVTS1vFiVBniU\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}\n\n";
+        },
+    ])));
+    $failing->onEnd($track);
+
+    expect(fn () => iterator_to_array($failing))->toThrow(RuntimeException::class, 'Connection reset by peer')
+        ->and($ends)->toBe([false, false]);
+});
+
+test('a handler that throws still lets onEnd() run, and its exception comes out once', function () {
+    $ends = [];
+    $open = function ($body) use (&$ends): StreamResponse {
+        return (new StreamResponse(CreateStreamedResponse::class, new Response(200, [], $body), fn () => throw new LogicException('the ledger is down')))
+            ->onEnd(function (StreamResponse $stream) use (&$ends): void {
+                $ends[] = $stream->completed();
+            });
+    };
+
+    expect(fn () => iterator_to_array($open(messagesCompletionStream())))->toThrow(LogicException::class, 'the ledger is down')
+        ->and($ends)->toBe([true]);
+});
+
+test('an onEnd() callback cannot read its stream', function () {
+    $stream = (new StreamResponse(CreateStreamedResponse::class, new Response(200, [], messagesCompletionStream())))
+        ->onEnd(fn (StreamResponse $stream) => $stream->finalText());
+
+    expect(fn () => iterator_to_array($stream))->toThrow(LogicException::class, "can't read the stream");
 });

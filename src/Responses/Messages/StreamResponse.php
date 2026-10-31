@@ -31,9 +31,9 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
     private MessageAccumulator $accumulator;
 
     /**
-     * @var array{event: list<Closure(TResponse): void>, text: list<Closure(string): void>, thinking: list<Closure(string): void>, contentBlock: list<Closure(CreateResponseContent): void>, message: list<Closure(CreateResponse): void>}
+     * @var array{event: list<Closure(TResponse): void>, text: list<Closure(string): void>, thinking: list<Closure(string): void>, contentBlock: list<Closure(CreateResponseContent): void>, message: list<Closure(CreateResponse): void>, end: list<Closure>}
      */
-    private array $callbacks = ['event' => [], 'text' => [], 'thinking' => [], 'contentBlock' => [], 'message' => []];
+    private array $callbacks = ['event' => [], 'text' => [], 'thinking' => [], 'contentBlock' => [], 'message' => [], 'end' => []];
 
     private bool $reported = false;
 
@@ -95,47 +95,54 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
             throw new LogicException("A stream's callback can't read the stream: call currentMessage() for the message so far.");
         }
 
-        foreach ($this->readEvents($this->response->getBody()) as $data) {
-            /** @var array{type: string, error?: string|array{type: ?string, message: string|array<int, string>, details?: mixed}, request_id?: ?string, message?: array{model?: string, usage?: array<string, mixed>}, usage?: array<string, mixed>} $response */
-            $response = json_decode(trim($data), true, flags: JSON_THROW_ON_ERROR);
+        try {
+            foreach ($this->readEvents($this->response->getBody()) as $data) {
+                /** @var array{type: string, error?: string|array{type: ?string, message: string|array<int, string>, details?: mixed}, request_id?: ?string, message?: array{model?: string, usage?: array<string, mixed>}, usage?: array<string, mixed>} $response */
+                $response = json_decode(trim($data), true, flags: JSON_THROW_ON_ERROR);
 
-            if (isset($response['error'])) {
-                $error = is_string($response['error']) ? ['message' => $response['error']] : $response['error'];
+                if (isset($response['error'])) {
+                    $error = is_string($response['error']) ? ['message' => $response['error']] : $response['error'];
 
-                if (is_string($response['request_id'] ?? null)) {
-                    $error['request_id'] = $response['request_id'];
+                    if (is_string($response['request_id'] ?? null)) {
+                        $error['request_id'] = $response['request_id'];
+                    }
+
+                    throw ErrorException::forType($error, $this->response);
                 }
 
-                $exception = ErrorException::forType($error, $this->response);
+                $this->accumulator->add($response);
 
-                try {
+                if ($response['type'] === 'message_stop') {
                     $this->report();
-                } catch (Throwable) {
-                    // Dropped, so a catch for the API's error still runs.
+                    $this->fire('message', fn (): ?CreateResponse => $this->accumulator->message($this->meta()));
+
+                    break;
                 }
 
-                throw $exception;
+                if ($response['type'] === 'ping') {
+                    continue;
+                }
+
+                $event = $this->responseClass::from($response);
+                $this->fire('event', fn () => $event);
+                $this->fireFor($response);
+
+                yield $event;
             }
-
-            $this->accumulator->add($response);
-
-            if ($response['type'] === 'message_stop') {
+        } catch (Throwable $e) {
+            // an `error` event, a body that fails to read (a dropped connection, a broken event) or a callback's
+            // exception ends the stream too, before the caller sees why
+            try {
                 $this->report();
-                $this->fire('message', fn (): ?CreateResponse => $this->accumulator->message($this->meta()));
-
-                break;
+            } catch (Throwable) {
+                // dropped, so a catch for the API's error, or the reading error, still runs
             }
 
-            if ($response['type'] === 'ping') {
-                continue;
-            }
-
-            $event = $this->responseClass::from($response);
-            $this->fire('event', fn () => $event);
-            $this->fireFor($response);
-
-            yield $event;
+            throw $e;
         }
+
+        // a body that ran out before `message_stop` ended the stream as surely as one dropped
+        $this->report();
     }
 
     /**
@@ -275,6 +282,23 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
     }
 
     /**
+     * Calls the callback with this stream once, when it ends: read to its `message_stop` (`completed()` true, before
+     * the `onMessage()` callbacks), failed (an `error` event, a failed read, a bad event or a callback's exception,
+     * before it's thrown), run out before `message_stop`, or dropped unread or half read. `currentMessage()` gives what
+     * arrived, and reading the stream from it throws a `LogicException`; a copy made by `as()` calls it, and a clone
+     * never does.
+     *
+     * @param  Closure(self<TResponse>): void  $callback
+     * @return $this
+     */
+    public function onEnd(Closure $callback): static
+    {
+        $this->callbacks['end'][] = $callback;
+
+        return $this;
+    }
+
+    /**
      * The usage the stream reported so far: the input counts from `message_start`, the output (and anything else the
      * API sends there) from the last `message_delta`.
      *
@@ -336,7 +360,7 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
      * Calls the callbacks of a kind, building what they get only when there are some, and none for a block or message
      * that isn't there.
      *
-     * @param  'event'|'text'|'thinking'|'contentBlock'|'message'  $kind
+     * @param  'event'|'text'|'thinking'|'contentBlock'|'message'|'end'  $kind
      * @param  Closure(): mixed  $value
      */
     private function fire(string $kind, Closure $value): void
@@ -373,12 +397,21 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
 
     private function report(): void
     {
-        if ($this->reported || $this->onComplete === null) {
+        if ($this->reported) {
             return;
         }
 
         $this->reported = true;
-        ($this->onComplete)($this);
+
+        try {
+            if ($this->onComplete !== null) {
+                ($this->onComplete)($this);
+            }
+        } finally {
+            // guarded as the other callbacks are: reading the stream from one would block on the rest of a reply left
+            // behind
+            $this->fire('end', fn (): self => $this);
+        }
     }
 
     public function meta(): MetaInformation

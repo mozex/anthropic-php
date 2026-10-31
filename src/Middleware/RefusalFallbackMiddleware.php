@@ -34,7 +34,8 @@ use stdClass;
  *
  * A request with `speed: fast` that falls back to an entry without `speed`, and gets a 429 or 529 there, is sent once
  * more without `speed`. Message Batches and token counting pass through untouched, as does a request with the
- * server-side `fallback`; one with `fallbacks` throws, since the API would run its own chain.
+ * server-side `fallback`; one with `fallbacks` throws, since the API would run its own chain. A request continuing a
+ * message thread holds only the new messages, so it goes to the pinned model with no refusal handling.
  */
 class RefusalFallbackMiddleware
 {
@@ -101,6 +102,14 @@ class RefusalFallbackMiddleware
 
         if (isset($body['fallbacks'])) {
             throw new InvalidArgumentException('The `fallbacks` parameter runs the API\'s own fallback chain: send it without RefusalFallbackMiddleware, or leave it out.');
+        }
+
+        // a thread's `continue` carries only the new messages, which another model can't answer without the history:
+        // it goes to the model the conversation is pinned to, and its refusal comes back as it is
+        if (self::continuesAThread($body['thread'] ?? null)) {
+            $entry = $this->chain[$this->startIndex()] ?? null;
+
+            return $entry === null ? $next($request) : $this->sendHop($request, $next, self::merge($body, $entry), $entry)[0];
         }
 
         $request = self::withCreditBeta($request->withHeader('Accept-Encoding', 'identity'));
@@ -172,6 +181,16 @@ class RefusalFallbackMiddleware
         }
 
         return $blocks === [] ? $response : self::stitch($response, $blocks, $iterations, $model);
+    }
+
+    /**
+     * Whether a request's `thread` continues one (`{type: continue}`); the thread sends the whole history again on its
+     * next turn after a refusal.
+     */
+    private static function continuesAThread(mixed $thread): bool
+    {
+        // the body decodes with its objects kept, so `thread` is a stdClass
+        return $thread instanceof stdClass && ($thread->type ?? null) === 'continue';
     }
 
     /**

@@ -1,0 +1,99 @@
+---
+title: Message Threads
+weight: 2
+---
+
+A message thread keeps the conversation on the API's side, so each turn sends only its new messages instead of the whole history. It's the `message-threads-2026-08-12` beta, and the thread adds the beta header to every request for you.
+
+```php
+$thread = $client->messages()->thread([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'system' => 'Answer in one short sentence.',
+]);
+
+$thread->send(['role' => 'user', 'content' => 'My favourite colour is teal.']);
+$reply = $thread->send(['role' => 'user', 'content' => 'What is my favourite colour?']);
+
+$reply->content[0]->text; // 'Your favourite colour is teal.'
+```
+
+The first `send()` asks the API to keep the conversation (`thread: {type: create}`) under the reply's ID. Every later one continues from the last reply (`thread: {type: continue, previous_message_id: ...}`) and carries only the messages of that turn. `thread()` sends nothing until the first `send()`, and it takes every field `create()` does, with `messages` as the start of the history.
+
+## Turns
+
+`send()` takes a message, a reply, or a list of them, plus fields for that turn alone. `append()` stages messages for the next turn without sending them:
+
+```php
+$thread->append(['role' => 'user', 'content' => 'Here is the report.']);
+$reply = $thread->send(['role' => 'user', 'content' => 'Summarise it.'], ['max_tokens' => 2048]);
+```
+
+`update()` changes the fields of every later turn, and a field set to `null` is removed. `messages()` gives the whole history as a request's `messages` holds it, `lastMessage()` the last reply, `previousMessageId()` the reply the next turn continues from, and `parameters()` the parameters `thread()` takes to rebuild it (the answered messages without their cache breakpoints; pass `continueUnthreaded` again yourself).
+
+A thread runs one turn at a time. Calling `send()` while a turn is in progress throws a `LogicException`.
+
+## What the API keeps
+
+The API keeps the `system` prompt and the `tools` a thread was created with, so a turn that would continue the thread with different ones throws a `LogicException` before anything is sent. To change them, start a new thread from `$thread->parameters()`, or add and remove tools on this one with `tool_addition` and `tool_removal` blocks in a `system` message. A `Tool` object in `tools` goes as its definition.
+
+Some replies are never continued:
+
+| What happened | What the next turn does |
+|---------------|-------------------------|
+| The API lost the thread (`thread_not_found`), or it was already continued elsewhere (`thread_already_continued`, `thread_continue_in_flight`) | The turn goes again at once as a new thread, with the whole history |
+| Claude refused | The refusal isn't recorded, its messages are taken back, and the next turn starts a new thread |
+| A fallback model wrote the reply (a `fallback_message` in `usage.iterations`) | Starts a new thread, since a thread keeps one model |
+| A request the API can't thread (`thread_unsupported_request`) | Throws, unless the thread was built with `continueUnthreaded: true` |
+
+With `continueUnthreaded: true`, a thread the API loses twice in a row also goes on without one. `stopThreading()` does the same on purpose: every later turn sends the whole history, with no `thread` and no beta. A history sent again leaves out the cache breakpoints of its earlier messages, which add up over a long conversation past what the API allows, and keeps those of the new ones.
+
+The reply's `container` goes on later turns unless you set one, since container-bound server tools reject a request that leaves it out.
+
+The refusal fallback middleware sends a `continue` to the model the conversation is pinned to and returns its refusal as it is, since another model can't answer it without the history: after a refusal, send the message again, and that turn goes as a new thread with the whole history, which the fallbacks can take.
+
+## Streaming a turn
+
+`sendStream()` sends the next turn and returns its stream:
+
+```php
+$stream = $thread->sendStream(['role' => 'user', 'content' => 'Tell me a story.']);
+
+foreach ($stream->text() as $text) {
+    echo $text;
+}
+```
+
+The turn is in progress until the stream is read to its end, fails, or is dropped, so a stream you hold unread keeps the thread busy. Messages appended in the meantime go with the next turn, and a stream dropped before its reply starts takes its turn's messages back. A stream that ends early records the blocks that finished (and any unfinished text), and the next turn sends them again in a new thread, since the API keeps a whole reply or none of it.
+
+## Forks
+
+`fork()` gives an independent thread with the same history and fields. It sends nothing, and its first turn starts a new thread of its own (or none, for a thread that stopped threading), so both can go on separately:
+
+```php
+$alternative = $thread->fork();
+$alternative->send(['role' => 'user', 'content' => 'Answer that again, at length.']);
+```
+
+## Testing
+
+A thread built on the fake sends each turn as a recorded `create()` or `createStreamed()`, so the queue scripts its replies and the assertions see the `thread` and `betas` each turn sent:
+
+```php
+use Anthropic\Resources\Messages;
+use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Testing\ClientFake;
+
+$client = new ClientFake([CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU']), CreateResponse::fake()]);
+
+$thread = $client->messages()->thread(['model' => 'claude-sonnet-5-5', 'max_tokens' => 1024]);
+$thread->send(['role' => 'user', 'content' => 'Hello']);
+$thread->send(['role' => 'user', 'content' => 'And again']);
+
+$client->assertSent(Messages::class, fn (string $method, array $parameters): bool => ($parameters['thread']['type'] ?? null) === 'continue');
+```
+
+
+---
+
+For the request field itself, see the [Messages reference](https://platform.claude.com/docs/en/api/beta/messages/create) (`thread`).

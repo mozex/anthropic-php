@@ -1,5 +1,19 @@
 # Upgrading
 
+## To 1.17.0
+
+### A Stream Reports When Its Body Runs Out Or Fails
+
+**Likelihood Of Impact: Low**
+
+A Messages stream whose body ends before `message_stop`, or fails to read (a dropped connection), now calls the factory's `withStreamCompletionHandler()` as its loop ends, where it used to wait for the stream to be dropped. The handler still runs once, with `completed()` false, but an exception it throws for a body that ran out now comes out of your loop (and `finalMessage()`), where the destructor used to swallow it.
+
+### RefusalFallbackMiddleware Doesn't Hop A Thread's Continue
+
+**Likelihood Of Impact: Low**
+
+A request continuing a message thread (`thread: {type: continue}`) holds only the new messages, so `RefusalFallbackMiddleware` sends it to the model the conversation is pinned to and returns its refusal as it is, instead of asking the next model. A thread sends the whole history again on the turn after a refusal, and the fallbacks apply there.
+
 ## To 1.16.0
 
 ### Messages Responses Gain parse()

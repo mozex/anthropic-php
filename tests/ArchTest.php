@@ -39,6 +39,8 @@ arch('resources')->expect('Anthropic\Resources')->toOnlyUse([
     'Anthropic\ValueObjects',
     'Anthropic\Exceptions',
     'Anthropic\Responses',
+    // thread()
+    'Anthropic\Threads\MessageThread',
 ]);
 
 arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
@@ -55,6 +57,14 @@ arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
 
 arch('schemas')->expect('Anthropic\Schema')->toOnlyUse([
     'Anthropic\Exceptions\InvalidArgumentException',
+]);
+
+arch('threads')->expect('Anthropic\Threads')->toOnlyUse([
+    'Anthropic\Contracts\Resources\MessagesContract',
+    'Anthropic\Exceptions\ErrorException',
+    'Anthropic\Exceptions\InvalidArgumentException',
+    'Anthropic\Responses\Messages',
+    'Anthropic\Tools\Tool',
 ]);
 
 arch('tools')->expect('Anthropic\Tools')->toOnlyUse([

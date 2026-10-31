@@ -76,7 +76,7 @@ $message = $stream
     ->finalMessage();
 ```
 
-There's `onEvent()` (each event object), `onText()` and `onThinking()` (each delta), `onContentBlock()` (each block once it stops, a tool call with its `input` decoded) and `onMessage()` (the whole message at `message_stop`). A callback only sees what's read after you add it. To get the message so far inside a text callback, call `currentMessage()`: a callback isn't handed a fresh copy on every delta, and it can't read the stream it's called from (that throws a `LogicException`).
+There's `onEvent()` (each event object), `onText()` and `onThinking()` (each delta), `onContentBlock()` (each block once it stops, a tool call with its `input` decoded), `onMessage()` (the whole message at `message_stop`) and `onEnd()` (the stream itself, once, however it ends: read to `message_stop`, where it runs before `onMessage()`, failed, run out early or dropped; `completed()` tells which, and `currentMessage()` gives what arrived). A callback only sees what's read after you add it. To get the message so far inside a text callback, call `currentMessage()`: a callback isn't handed a fresh copy on every delta, and it can't read the stream it's called from (that throws a `LogicException`).
 
 ## Folding events yourself
 
@@ -391,7 +391,7 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-It runs at most once per stream: at `message_stop`, just before a mid-stream error is thrown, or when a stream you stopped reading is dropped (a `break`, an exception in your loop). The usage is `message_start`'s with the last `message_delta`'s counts over it. The real output count only comes with that final `message_delta`, so a stream dropped before it has its input tokens and `message_start`'s placeholder output count, usually 1. A stream you never read reports when it's dropped, with no usage, and a fatal error skips the handler. After a server-side fallback, `model()` is the model that answered. A handler that throws at `message_stop` throws out of your loop; on a mid-stream error the API's exception wins, and on a dropped stream the handler's exception is dropped, since a destructor can't fail your code. The same methods work on any stream without a handler.
+It runs at most once per stream: at `message_stop`, just before a mid-stream error or a failed read is thrown, when the body runs out before `message_stop`, or when a stream you stopped reading is dropped (a `break`, an exception in your loop). The usage is `message_start`'s with the last `message_delta`'s counts over it. The real output count only comes with that final `message_delta`, so a stream dropped before it has its input tokens and `message_start`'s placeholder output count, usually 1. A stream you never read reports when it's dropped, with no usage, and a fatal error skips the handler. After a server-side fallback, `model()` is the model that answered. A handler that throws at `message_stop`, or when the body runs out, throws out of your loop; on a mid-stream error, a failed read or a callback's exception that exception wins, and on a dropped stream the handler's exception is dropped, since a destructor can't fail your code. The same methods work on any stream without a handler.
 
 ## Meta information on streams
 

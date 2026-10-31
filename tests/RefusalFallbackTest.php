@@ -177,6 +177,23 @@ test('a shared state pins later requests to the model that accepted', function (
         ->and($next->toArray())->toMatchArray(fallbackServed());
 });
 
+test('a thread continue goes to the pinned model, and its refusal comes back as it is', function () {
+    $state = new FallbackState;
+    $http = new FallbackRecordingClient(fallbackJson(fallbackRefusal()), fallbackJson(fallbackServed()), fallbackJson(fallbackRefusal()));
+    $client = fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8'], state: $state));
+
+    $client->messages()->create(fallbackRequest());
+    // composed: a thread's continue from the served answer
+    $refused = $client->messages()->create(fallbackRequest(['thread' => ['type' => 'continue', 'previous_message_id' => 'msg_011CgZT9wyRuVTS1vFiVBniU']]));
+
+    expect($http->requests)->toHaveCount(3)
+        ->and($http->body(2)['model'])->toBe('claude-opus-4-8')
+        ->and($http->body(2))->not->toHaveKey('fallback_credit_token')
+        ->and($http->requests[2]->hasHeader('anthropic-beta'))->toBeFalse()
+        ->and($http->requests[2]->hasHeader('Accept-Encoding'))->toBeFalse()
+        ->and($refused->stop_reason)->toBe('refusal');
+});
+
 test('a refusal without a credit token is sent again without one', function () {
     $refusal = json_decode(messagesDocsExamples()['refusal'], true);
     $http = new FallbackRecordingClient(fallbackJson($refusal), fallbackJson(fallbackServed()));
@@ -380,6 +397,8 @@ test('server-side fallbacks and other paths pass through untouched', function (C
 })->with([
     'a server-side fallback' => [fn (Client $client) => $client->request('POST', 'messages', fallbackRequest(['fallback' => ['model' => 'claude-opus-4-8']])), fallbackRequest(['fallback' => ['model' => 'claude-opus-4-8']])],
     'a models list' => [fn (Client $client) => $client->request('GET', 'models'), []],
+    // composed: a message thread's continue, which carries only the new messages
+    'a thread continued' => [fn (Client $client) => $client->request('POST', 'messages', fallbackRequest(['thread' => ['type' => 'continue', 'previous_message_id' => 'msg_011CgZT9wyRuVTS1vFiVBniU']])), fallbackRequest(['thread' => ['type' => 'continue', 'previous_message_id' => 'msg_011CgZT9wyRuVTS1vFiVBniU']])],
 ]);
 
 test('token counting and batches are not touched', function () {
