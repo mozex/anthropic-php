@@ -1,5 +1,13 @@
 # Upgrading
 
+## To 1.20.0
+
+### requestId Falls Back To A Platform's Request ID
+
+**Likelihood Of Impact: Low**
+
+`$response->meta()->requestId` reads `request-id`, as before, and when a response has none, AWS's `x-amzn-requestid` or Foundry's `apim-request-id`. A response that used to give `null` there can now give the platform's ID; `custom` keeps both headers as well.
+
 ## To 1.19.0
 
 ### Files Calls Go Out On The GA API

@@ -60,6 +60,14 @@ arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
     'Psr\Http\Message\StreamInterface',
 ]);
 
+arch('platforms')->expect('Anthropic\Platforms')->toOnlyUse([
+    'Anthropic\Environment',
+    'Anthropic\Exceptions\InvalidArgumentException',
+    'Psr\Http\Message',
+    // GoogleAuth only: the suggested google/auth
+    'Google\Auth',
+]);
+
 arch('webhooks')->expect('Anthropic\Webhooks')->toOnlyUse([
     'Anthropic\Exceptions\WebhookException',
 ]);
@@ -149,7 +157,10 @@ arch('anthropic')->expect('Anthropic')->toOnlyUse([
     'Psr\Log\LoggerInterface',
     // withTracing()'s parameter type, which loads nothing
     'OpenTelemetry\API\Trace\TracerInterface',
-])->ignoring(['Anthropic\Testing', 'Anthropic\Middleware\OpenTelemetryMiddleware', 'Anthropic\Tools\ToolRunnerSpans']);
+])->ignoring(['Anthropic\Testing', 'Anthropic\Middleware\OpenTelemetryMiddleware', 'Anthropic\Tools\ToolRunnerSpans', 'Anthropic\Platforms\GoogleAuth']);
+
+// google/auth is only suggested: GoogleAuth is the one class that names it, loaded only when no token provider is given.
+arch('google auth')->expect('Google\Auth')->toOnlyBeUsedIn(['Anthropic\Platforms\GoogleAuth']);
 
 // open-telemetry/api is only suggested: a class anywhere else that used it would break every app without it. The tool
 // runner names its tracer interface in withTracing()'s signature only, which loads nothing.

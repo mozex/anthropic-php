@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Anthropic\Client;
+use Anthropic\Environment;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\WebhookException;
 use Anthropic\Factory;
@@ -26,8 +27,8 @@ class Anthropic
      */
     public static function fromEnvironment(): Client
     {
-        $apiKey = self::environment('ANTHROPIC_API_KEY');
-        $authToken = self::environment('ANTHROPIC_AUTH_TOKEN');
+        $apiKey = Environment::get('ANTHROPIC_API_KEY');
+        $authToken = Environment::get('ANTHROPIC_AUTH_TOKEN');
 
         if ($apiKey === null && $authToken === null) {
             throw new InvalidArgumentException('Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN to create a client from the environment.');
@@ -42,10 +43,10 @@ class Anthropic
             $factory->withAuthToken($authToken);
         }
 
-        $factory->withBaseUrl(self::environment('ANTHROPIC_BASE_URL') ?? '');
+        $factory->withBaseUrl(Environment::get('ANTHROPIC_BASE_URL') ?? '');
 
         // One "Name: value" header per line; a line that isn't one is skipped.
-        foreach (preg_split('/\r\n|\r|\n/', self::environment('ANTHROPIC_CUSTOM_HEADERS') ?? '') ?: [] as $line) {
+        foreach (preg_split('/\r\n|\r|\n/', Environment::get('ANTHROPIC_CUSTOM_HEADERS') ?? '') ?: [] as $line) {
             if (preg_match("/^\s*([!#$%&'*+.^_`|~0-9A-Za-z-]+)\s*:(.*)$/", $line, $matches) === 1) {
                 $factory->withHttpHeader($matches[1], trim($matches[2]));
             }
@@ -60,27 +61,13 @@ class Anthropic
      */
     public static function webhook(#[SensitiveParameter] ?string $secret = null): Webhook
     {
-        $secret ??= self::environment('ANTHROPIC_WEBHOOK_SIGNING_KEY');
+        $secret ??= Environment::get('ANTHROPIC_WEBHOOK_SIGNING_KEY');
 
         if ($secret === null || trim($secret) === '') {
             throw new WebhookException('Pass the webhook signing secret, or set ANTHROPIC_WEBHOOK_SIGNING_KEY, to verify a webhook.');
         }
 
         return new Webhook($secret);
-    }
-
-    /**
-     * Reads an environment variable from $_ENV, then $_SERVER, then the process: the first non-blank value, trimmed.
-     */
-    private static function environment(string $name): ?string
-    {
-        foreach ([$_ENV[$name] ?? null, $_SERVER[$name] ?? null, getenv($name)] as $value) {
-            if (is_string($value) && trim($value) !== '') {
-                return trim($value);
-            }
-        }
-
-        return null;
     }
 
     /**

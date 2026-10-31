@@ -40,6 +40,7 @@ A community-maintained PHP SDK for the [Anthropic API](https://platform.claude.c
   - [Error Handling](https://mozex.dev/docs/anthropic-php/v1/reference/error-handling)
   - [Meta Information](https://mozex.dev/docs/anthropic-php/v1/reference/meta-information)
   - [Testing](https://mozex.dev/docs/anthropic-php/v1/reference/testing)
+  - [Cloud Platforms](https://mozex.dev/docs/anthropic-php/v1/reference/platforms)
 
 ## Support This Project
 

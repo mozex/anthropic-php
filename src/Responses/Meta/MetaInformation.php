@@ -62,7 +62,8 @@ class MetaInformation implements MetaInformationContract
             'anthropic-priority-output-tokens-reset',
         ];
 
-        $requestId = $headers['request-id'][0] ?? null;
+        // a cloud platform's own ID when the response has no `request-id` (an error from the platform's own layer)
+        $requestId = $headers['request-id'][0] ?? $headers['x-amzn-requestid'][0] ?? $headers['apim-request-id'][0] ?? null;
 
         $custom = MetaInformationCustom::from($headers, $knownHeaders);
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic;
 
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Platforms\Platform;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
 use Anthropic\Transporters\HttpTransporter;
@@ -93,6 +94,11 @@ class Factory
     private ?Closure $streamHandler = null;
 
     private ?Closure $streamCompletionHandler = null;
+
+    /**
+     * The platform the requests go to, in place of Anthropic's own API.
+     */
+    private ?Platform $platform = null;
 
     /**
      * Sets the API key for the requests.
@@ -223,6 +229,19 @@ class Factory
         }
 
         $this->maxRetries = $retries;
+
+        return $this;
+    }
+
+    /**
+     * Sends the requests to a platform other than Anthropic's own API: Microsoft Foundry, Claude Platform on AWS or
+     * Claude Models on Google Cloud. Its API root, credential and workspace replace the factory's base URI, API key,
+     * auth token and workspace, whenever they were set, so no first-party credential reaches its host; its request
+     * step runs after every middleware of yours.
+     */
+    public function withPlatform(Platform $platform): self
+    {
+        $this->platform = $platform;
 
         return $this;
     }
@@ -562,21 +581,37 @@ class Factory
 
         $headers = Headers::create();
 
-        if ($this->apiKey !== null) {
+        // A platform authenticates its own way, so the first-party credential never goes to its host.
+        if ($this->apiKey !== null && $this->platform === null) {
             $headers = Headers::withAuthorization(ApiKey::from($this->apiKey));
         }
 
-        if ($this->authToken !== null && $this->authToken !== '') {
+        if ($this->authToken !== null && $this->authToken !== '' && $this->platform === null) {
             $headers = $headers->withCustomHeader('Authorization', 'Bearer '.$this->authToken);
         }
 
         $headers = $headers->withCustomHeader('anthropic-version', $this->apiVersion ?: '2023-06-01');
 
         foreach ($this->headers as $name => $value) {
+            // a platform sends its own credential and names its own workspace
+            if ($this->platform === null || ! in_array(strtolower($name), ['x-api-key', 'authorization', 'anthropic-workspace-id'], true)) {
+                $headers = $headers->withCustomHeader($name, $value);
+            }
+        }
+
+        foreach ($this->platform?->headers() ?? [] as $name => $value) {
             $headers = $headers->withCustomHeader($name, $value);
         }
 
-        $baseUri = BaseUri::from($this->baseUri ?: 'api.anthropic.com/v1');
+        $baseUri = BaseUri::from($this->platform?->baseUri() ?? ($this->baseUri ?: 'api.anthropic.com/v1'));
+
+        // the platform's step runs innermost, after every middleware of the caller's
+        $middleware = $this->middleware;
+        $platformMiddleware = $this->platform?->middleware();
+
+        if ($platformMiddleware !== null) {
+            $middleware[] = $platformMiddleware;
+        }
 
         $queryParams = QueryParams::create();
         foreach ($this->queryParams as $name => $value) {
@@ -589,7 +624,7 @@ class Factory
         $sendAsync = $this->makeStreamHandler($client);
 
         // Timeouts exist only for the Guzzle client built here (make() refuses them beside yours), so only theirs are known.
-        $transporter = new HttpTransporter($client, $baseUri, $headers, $queryParams, $sendAsync, $this->maxRetries, $this->middleware, $this->logger, $this->retrySleep, $this->timeout, $this->connectTimeout, $this->streamCompletionHandler);
+        $transporter = new HttpTransporter($client, $baseUri, $headers, $queryParams, $sendAsync, $this->maxRetries, $middleware, $this->logger, $this->retrySleep, $this->timeout, $this->connectTimeout, $this->streamCompletionHandler);
 
         return new Client($transporter);
     }

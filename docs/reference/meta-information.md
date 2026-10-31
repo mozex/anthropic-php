@@ -29,7 +29,7 @@ Every request gets a unique identifier:
 $meta->requestId; // 'req_012nTzj6kLoP8vZ1SGANvcgR'
 ```
 
-Include this when contacting support about a specific request.
+Include this when contacting support about a specific request. On a [cloud platform](./platforms.md), a response without Anthropic's `request-id` gives the platform's own ID here (`x-amzn-requestid` on AWS, `apim-request-id` on Foundry); every platform header stays in `custom` too.
 
 ## Organization and workspace
 

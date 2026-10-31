@@ -1,0 +1,86 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Anthropic\Platforms;
+
+use Anthropic\Environment;
+use Anthropic\Exceptions\InvalidArgumentException;
+use Closure;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
+use SensitiveParameter;
+
+/**
+ * Claude Platform on AWS: `https://aws-external-anthropic.{region}.api.aws/v1`, or a base URL of your own, with an API
+ * key from the AWS console (`Authorization: Bearer`) and the workspace every request names (`anthropic-workspace-id`;
+ * a request's own, from `withOptions()`, wins). Responses carry AWS's `x-amzn-requestid` beside Anthropic's
+ * `request-id`. The gateway serves no user profile action URLs, so a request for one is refused before it's sent.
+ */
+class Aws extends Platform
+{
+    private readonly string $baseUri;
+
+    public function __construct(
+        #[SensitiveParameter] private readonly ?string $apiKey = null,
+        private readonly ?string $workspaceId = null,
+        ?string $region = null,
+        ?string $baseUrl = null,
+    ) {
+        if (! self::filled($workspaceId)) {
+            throw new InvalidArgumentException('Pass Claude Platform on AWS the workspace ID, or set ANTHROPIC_AWS_WORKSPACE_ID.');
+        }
+
+        if (! self::filled($apiKey)) {
+            throw new InvalidArgumentException('Pass Claude Platform on AWS an API key, or set ANTHROPIC_AWS_API_KEY.');
+        }
+
+        if (self::filled($baseUrl)) {
+            $this->baseUri = rtrim(trim($baseUrl), '/').'/v1';
+        } elseif (self::filled($region)) {
+            $this->baseUri = 'https://aws-external-anthropic.'.trim($region).'.api.aws/v1';
+        } else {
+            throw new InvalidArgumentException('Pass Claude Platform on AWS its region or a base URL, or set AWS_REGION.');
+        }
+    }
+
+    /**
+     * Reads ANTHROPIC_AWS_API_KEY, ANTHROPIC_AWS_WORKSPACE_ID, ANTHROPIC_AWS_BASE_URL and AWS_REGION (then
+     * AWS_DEFAULT_REGION), each unless given.
+     */
+    public static function fromEnvironment(?string $workspaceId = null, ?string $region = null, ?string $baseUrl = null): self
+    {
+        return new self(
+            apiKey: Environment::get('ANTHROPIC_AWS_API_KEY'),
+            workspaceId: $workspaceId ?? Environment::get('ANTHROPIC_AWS_WORKSPACE_ID'),
+            region: $region ?? Environment::get('AWS_REGION') ?? Environment::get('AWS_DEFAULT_REGION'),
+            baseUrl: $baseUrl ?? Environment::get('ANTHROPIC_AWS_BASE_URL'),
+        );
+    }
+
+    public function baseUri(): string
+    {
+        return $this->baseUri;
+    }
+
+    /**
+     * The key and the workspace; `withOptions(['workspace_id' => ...])` replaces the workspace for one request.
+     */
+    public function headers(): array
+    {
+        return ['Authorization' => 'Bearer '.trim((string) $this->apiKey), 'anthropic-workspace-id' => trim((string) $this->workspaceId)];
+    }
+
+    public function middleware(): Closure
+    {
+        return function (RequestInterface $request, Closure $next): ResponseInterface {
+            if (preg_match('#/v1/user_profiles/[^/]+/action_urls$#', $request->getUri()->getPath()) === 1) {
+                throw new InvalidArgumentException('Claude Platform on AWS serves no user profile action URLs: create them with a client of the Claude API.');
+            }
+
+            // the key goes as a bearer token, so a request's own `x-api-key` can't carry an Anthropic key here
+            /** @var Closure(RequestInterface): ResponseInterface $next */
+            return $next($request->withoutHeader('x-api-key'));
+        };
+    }
+}

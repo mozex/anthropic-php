@@ -127,3 +127,4 @@ This documentation covers every feature the client supports:
 - [Error Handling](./reference/error-handling.md): Exception types and how to catch them
 - [Meta Information](./reference/meta-information.md): Rate limits, request IDs, token limits
 - [Testing](./reference/testing.md): Fake client, mock responses, and assertions
+- [Cloud Platforms](./reference/platforms.md): Microsoft Foundry, Claude Platform on AWS and Google Cloud
