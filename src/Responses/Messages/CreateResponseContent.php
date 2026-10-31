@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Responses\Messages;
 
+use Anthropic\Schema\EmptyObjects;
 use ArrayObject;
 
 class CreateResponseContent
@@ -92,7 +93,7 @@ class CreateResponseContent
      */
     public function toArray(): array
     {
-        return array_replace($this->attributes, match ($this->type) {
+        $array = array_replace($this->attributes, match ($this->type) {
             'text' => array_filter([
                 'type' => $this->type,
                 'text' => $this->text,
@@ -143,5 +144,17 @@ class CreateResponseContent
                 'type' => $this->type,
             ],
         });
+
+        // the tool definitions an MCP listing or a tool change carries, their schemas with `{}` back where they take an
+        // object, since a replayed `properties: []` is a 400
+        if ($this->type === 'mcp_tool_listing' && is_array($array['tools'] ?? null)) {
+            $array['tools'] = array_map(fn (array $tool): array => is_array($tool['input_schema'] ?? null) ? array_replace($tool, ['input_schema' => EmptyObjects::schema($tool['input_schema'])]) : $tool, $array['tools']);
+        }
+
+        if (is_array($array['tool_changes'] ?? null)) {
+            $array['tool_changes'] = array_map(fn (array $change): array => is_array($change['tool'] ?? null) ? array_replace($change, ['tool' => EmptyObjects::definition($change['tool'])]) : $change, $array['tool_changes']);
+        }
+
+        return $array;
     }
 }

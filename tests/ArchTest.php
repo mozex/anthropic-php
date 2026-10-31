@@ -51,6 +51,7 @@ arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
     'Anthropic\Exceptions\ErrorException',
     'Anthropic\Exceptions\StructuredOutputException',
     'Anthropic\Schema\Schema',
+    'Anthropic\Schema\EmptyObjects',
     'Anthropic\Contracts',
     'Anthropic\Testing\Responses\Concerns',
     'Psr\Http\Message\ResponseInterface',
@@ -67,6 +68,8 @@ arch('threads')->expect('Anthropic\Threads')->toOnlyUse([
     'Anthropic\Exceptions\InvalidArgumentException',
     'Anthropic\Responses\Messages',
     'Anthropic\Contracts\ToolContract',
+    'Anthropic\Schema\EmptyObjects',
+    'Anthropic\Responses\Meta\MetaInformation',
 ]);
 
 arch('tools')->expect('Anthropic\Tools')->toOnlyUse([

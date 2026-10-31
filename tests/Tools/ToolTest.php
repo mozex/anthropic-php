@@ -266,3 +266,11 @@ test('an instance runs the calls while the definition stays the class asked for'
     expect($tool->toArray())->toBe(Tool::fromClass(GetWeather::class)->toArray())
         ->and($tool->result(weatherCall()->content[1])['content'])->toBe('15 degrees in San Francisco, CA');
 });
+
+test('an input_schema of your own goes out with {} wherever it takes an object, nested too', function () {
+    // composed: a schema decoded from JSON, its empty objects arrays now
+    $schema = json_decode('{"type":"object","properties":{"filters":{"type":"object","properties":{}}}}', true);
+
+    expect(json_encode(Tool::make('search', fn (array $input): string => 'none', options: ['input_schema' => $schema])->toArray()['input_schema']))
+        ->toBe('{"type":"object","properties":{"filters":{"type":"object","properties":{}}}}');
+});

@@ -7,6 +7,7 @@ namespace Anthropic\Tools\Mcp;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\ToolError;
 use Anthropic\Exceptions\UnsupportedMcpValueException;
+use Anthropic\Schema\EmptyObjects;
 use Anthropic\Tools\Tool;
 use ArrayObject;
 use Closure;
@@ -18,21 +19,6 @@ use Closure;
  */
 class McpTool extends Tool
 {
-    /**
-     * The keywords whose value is a map of schemas.
-     */
-    private const SCHEMA_MAPS = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies'];
-
-    /**
-     * The keywords whose value is a schema.
-     */
-    private const SCHEMAS = ['additionalProperties', 'items', 'additionalItems', 'contains', 'propertyNames', 'not', 'if', 'then', 'else', 'unevaluatedProperties', 'unevaluatedItems', 'contentSchema'];
-
-    /**
-     * The keywords whose value is a list of schemas.
-     */
-    private const SCHEMA_LISTS = ['allOf', 'anyOf', 'oneOf', 'prefixItems'];
-
     /**
      * @param  array<array-key, mixed>  $inputSchema
      * @param  array<string, mixed>  $options
@@ -69,20 +55,6 @@ class McpTool extends Tool
         }
 
         return new self($name, is_string($description) ? $description : null, $schema, $options, $send);
-    }
-
-    /**
-     * The definition for the request's `tools`, with `{}` back wherever JSON Schema takes only an object: the server's
-     * schema reaches PHP decoded as arrays, where an empty object is `[]`.
-     *
-     * @return array<string, mixed>
-     */
-    public function toArray(): array
-    {
-        $definition = parent::toArray();
-        $definition['input_schema'] = self::objects($definition['input_schema']);
-
-        return $definition;
     }
 
     /**
@@ -132,38 +104,6 @@ class McpTool extends Tool
     }
 
     /**
-     * A schema with `{}` for each empty map of schemas, each empty schema, and an empty `default` or `const` of an
-     * object, at any depth, read by the schema's structure: a property named like a keyword is still a property.
-     */
-    private static function objects(mixed $schema): mixed
-    {
-        if (! is_array($schema)) {
-            return $schema;
-        }
-
-        if ($schema === []) {
-            return new ArrayObject;
-        }
-
-        foreach ($schema as $keyword => $value) {
-            if (! is_array($value)) {
-                continue;
-            }
-
-            $schema[$keyword] = match (true) {
-                // an empty map, or one whose names are 0, 1, ..., decodes as a list, which would encode as an array
-                in_array($keyword, self::SCHEMA_MAPS, true) => array_is_list($value) ? new ArrayObject(array_map(self::objects(...), $value)) : array_map(self::objects(...), $value),
-                in_array($keyword, self::SCHEMA_LISTS, true), $keyword === 'items' && $value !== [] && array_is_list($value) => array_map(self::objects(...), $value),
-                in_array($keyword, self::SCHEMAS, true) => self::objects($value),
-                in_array($keyword, ['default', 'const'], true) && $value === [] && self::isObject($schema) => new ArrayObject,
-                default => $value,
-            };
-        }
-
-        return $schema;
-    }
-
-    /**
      * Claude's input with `{}` back for each value the schema declares an object, at any depth: through `properties`
      * (else `additionalProperties`), `items` and `prefixItems`, a local `$ref`, and the branches of `anyOf`, `oneOf`
      * and `allOf`.
@@ -199,7 +139,7 @@ class McpTool extends Tool
         $array = self::branch($schema, $root, false);
 
         // an object, never an array: an empty one decodes as [], and one named 0, 1, ... as a list
-        if (self::isObject($object) && ! self::isArray($array)) {
+        if (EmptyObjects::isObject($object) && ! EmptyObjects::isArray($array)) {
             $walked = self::arguments($value, $object, $root);
 
             return array_is_list($walked) ? new ArrayObject($walked) : $walked;
@@ -246,39 +186,12 @@ class McpTool extends Tool
             foreach (is_array($schema[$keyword] ?? null) ? $schema[$keyword] : [] as $candidate) {
                 $candidate = is_array($candidate) ? self::branch($candidate, $root, $object, $depth + 1) : [];
 
-                if ($object ? self::isObject($candidate) : self::isArray($candidate)) {
+                if ($object ? EmptyObjects::isObject($candidate) : EmptyObjects::isArray($candidate)) {
                     return $candidate;
                 }
             }
         }
 
         return $schema;
-    }
-
-    /**
-     * Whether a schema declares an object, and never an array.
-     *
-     * @param  array<array-key, mixed>  $schema
-     */
-    private static function isObject(array $schema): bool
-    {
-        return in_array('object', self::types($schema), true) && ! self::isArray($schema);
-    }
-
-    /**
-     * @param  array<array-key, mixed>  $schema
-     */
-    private static function isArray(array $schema): bool
-    {
-        return in_array('array', self::types($schema), true);
-    }
-
-    /**
-     * @param  array<array-key, mixed>  $schema
-     * @return array<array-key, mixed>
-     */
-    private static function types(array $schema): array
-    {
-        return is_array($schema['type'] ?? null) ? $schema['type'] : [$schema['type'] ?? null];
     }
 }

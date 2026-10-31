@@ -10,6 +10,7 @@ use Anthropic\Exceptions\ToolError;
 use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Schema\Attributes\Description;
 use Anthropic\Schema\ClassSchema;
+use Anthropic\Schema\EmptyObjects;
 use Anthropic\Schema\Schema;
 use ArrayObject;
 use Closure;
@@ -121,15 +122,12 @@ class Tool implements ToolContract
     {
         $schema = ($this->options['strict'] ?? false) === true ? Schema::sanitize($this->inputSchema) : $this->inputSchema;
 
-        // a tool without parameters: `properties: {}`, not the `[]` an empty array encodes as
-        if (($schema['properties'] ?? null) === []) {
-            $schema['properties'] = new ArrayObject;
-        }
-
         return [
             'name' => $this->name,
             ...($this->description === null ? [] : ['description' => $this->description]),
-            'input_schema' => $schema,
+            // `{}` where the schema takes an object (a tool without parameters: `properties: {}`), not the `[]` an empty
+            // array encodes as
+            'input_schema' => EmptyObjects::schema($schema),
             ...$this->options,
         ];
     }

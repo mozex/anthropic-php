@@ -12,10 +12,14 @@ use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
+use Anthropic\Responses\Meta\MetaInformation;
+use Anthropic\Schema\EmptyObjects;
 use ArrayObject;
 use Closure;
+use JsonException;
 use LogicException;
 use Throwable;
+use TypeError;
 
 /**
  * A conversation the API keeps between requests (the `message-threads-2026-08-12` beta), so each turn sends only the
@@ -142,7 +146,7 @@ class MessageThread
      */
     public function parameters(): array
     {
-        return [...$this->fields, 'messages' => array_map(self::withPlainInputs(...), $this->wholeHistory([...$this->staged, ...($this->deferred ?? [])]))];
+        return [...$this->fields, 'messages' => array_map(EmptyObjects::plain(...), $this->wholeHistory([...$this->staged, ...($this->deferred ?? [])]))];
     }
 
     /**
@@ -251,16 +255,131 @@ class MessageThread
     }
 
     /**
-     * An independent thread with this one's history and fields, which starts a new thread on its first turn.
+     * An independent thread with this one's history and fields, which starts a new thread on its first turn; with
+     * `$at`, the history's first `$at` messages only, as `messages()` lists them.
      */
-    public function fork(): static
+    public function fork(?int $at = null): static
     {
         $fork = clone $this;
         $fork->deferred = null;
         $fork->stage($this->deferred ?? []);
         $fork->startNewThread();
 
+        if ($at === null) {
+            return $fork;
+        }
+
+        $count = count($fork->stored) + count($fork->staged);
+
+        if ($at < 0 || $at > $count) {
+            throw new InvalidArgumentException("A fork keeps 0 to {$count} of the thread's messages, {$at} asked for.");
+        }
+
+        // the messages after `$at` go, and with them any reply the next turn could have continued from
+        $fork->stored = array_slice($fork->stored, 0, $at);
+        $fork->staged = array_slice($fork->staged, 0, $at - count($fork->stored));
+
         return $fork;
+    }
+
+    /**
+     * The thread's state, for a database as JSON, which `restore()` takes back: its fields (`tools` as their
+     * definitions), every message in order with its `role` and `content` (a reply with the rest of the response in
+     * `response`, and `partial` when its stream ended early), how many at the end wait for the next turn (`staged`),
+     * and how that turn is sent (`next`, `anchor`). An empty object the API needs as `{}` is an `ArrayObject`, so the
+     * JSON keeps it. An MCP server's `authorization_token` is left out: give `mcp_servers` again with `update()`, and
+     * `continueUnthreaded` when the thread is built.
+     *
+     * @return array{parameters: array<array-key, mixed>, messages: list<array<array-key, mixed>>, staged: int, next: string, anchor: array{id: string, created_with: array{system: string, tools: string}, after_not_found: bool}|null}
+     *
+     * @throws LogicException while a turn is in progress
+     */
+    public function toArray(): array
+    {
+        $this->assertIdle();
+
+        $fields = $this->fields;
+
+        if (isset($fields['tools'])) {
+            $fields['tools'] = self::definitions($fields['tools']);
+        }
+
+        // an MCP server's token is a credential, never kept with the history
+        if (is_array($fields['mcp_servers'] ?? null)) {
+            $fields['mcp_servers'] = array_map(fn (mixed $server): mixed => is_array($server) ? array_diff_key($server, ['authorization_token' => true]) : $server, $fields['mcp_servers']);
+        }
+
+        return [
+            'parameters' => $fields,
+            'messages' => array_map(self::entry(...), [...$this->stored, ...$this->staged]),
+            'staged' => count($this->staged),
+            'next' => $this->next,
+            'anchor' => $this->anchor,
+        ];
+    }
+
+    /**
+     * Takes back the state `toArray()` gave, in place of this thread's fields and history, and returns the thread: its
+     * JSON text, decoded with every empty object kept as `{}`, or the array, from JSON decoded into arrays too (then
+     * `{}` comes back where the API needs it: a tool call's empty input, a tool definition's schema). The thread keeps
+     * its own `continueUnthreaded`.
+     *
+     * @param  array<array-key, mixed>|string  $state
+     *
+     * @throws InvalidArgumentException when the state isn't one `toArray()` gives
+     */
+    public function restore(array|string $state): static
+    {
+        $this->assertIdle();
+
+        if (is_string($state)) {
+            try {
+                $state = EmptyObjects::decode($state);
+            } catch (JsonException) {
+                $state = null;
+            }
+
+            $state = $state instanceof ArrayObject ? $state->getArrayCopy() : $state;
+
+            if (! is_array($state)) {
+                throw new InvalidArgumentException("The state isn't a message thread's, as toArray() gives it: its JSON isn't an object.");
+            }
+        }
+
+        $parameters = $state['parameters'] ?? null;
+        // `{}` from JSON text that wasn't PHP's: no fields
+        $parameters = $parameters instanceof ArrayObject ? $parameters->getArrayCopy() : $parameters;
+        $messages = $state['messages'] ?? null;
+        $staged = $state['staged'] ?? null;
+        $next = $state['next'] ?? null;
+        $anchor = self::anchorOf($state['anchor'] ?? null);
+
+        if (! is_array($parameters) || ! is_array($messages) || ! array_is_list($messages) || ! is_int($staged) || $staged < 0 || $staged > count($messages)
+            || ! in_array($next, ['create', 'create_after_not_found', 'unthreaded', 'continue'], true) || ($next === 'continue' && $anchor === null)) {
+            throw new InvalidArgumentException("The state isn't a message thread's, as toArray() gives it.");
+        }
+
+        $fields = [];
+
+        foreach ($parameters as $key => $value) {
+            $fields[(string) $key] = $value;
+        }
+
+        self::rejectThreadParameter($fields);
+        unset($fields['messages']);
+
+        if (is_array($fields['tools'] ?? null)) {
+            $fields['tools'] = array_map(EmptyObjects::anyDefinition(...), $fields['tools']);
+        }
+
+        $history = array_map(self::recorded(...), $messages);
+        $this->fields = $fields;
+        $this->stored = array_slice($history, 0, count($history) - $staged);
+        $this->staged = array_slice($history, count($history) - $staged);
+        $this->next = $next;
+        $this->anchor = $anchor;
+
+        return $this;
     }
 
     /**
@@ -677,6 +796,86 @@ class MessageThread
         };
     }
 
+    /**
+     * A recorded message as `toArray()` holds it.
+     *
+     * @param  array<array-key, mixed>|CreateResponse|PartialReply  $recorded
+     * @return array<array-key, mixed>
+     */
+    private static function entry(array|CreateResponse|PartialReply $recorded): array
+    {
+        $reply = self::replyOf($recorded);
+
+        if ($reply === null) {
+            return self::messageParam($recorded);
+        }
+
+        $response = $reply->toArray();
+        $content = $response['content'] ?? [];
+        unset($response['content']);
+
+        return ['role' => 'assistant', 'content' => $content, 'response' => $response, ...($recorded instanceof PartialReply ? ['partial' => true] : [])];
+    }
+
+    /**
+     * A message of `toArray()`'s back as the thread records it: a reply as its response again.
+     *
+     * @return array<array-key, mixed>|CreateResponse|PartialReply
+     */
+    private static function recorded(mixed $entry): array|CreateResponse|PartialReply
+    {
+        if (! is_array($entry) || ! is_string($entry['role'] ?? null)) {
+            throw new InvalidArgumentException("The state isn't a message thread's, as toArray() gives it: a message needs its role.");
+        }
+
+        $response = $entry['response'] ?? null;
+        $partial = ($entry['partial'] ?? false) === true;
+        unset($entry['response'], $entry['partial']);
+
+        if (! is_array($response)) {
+            return self::messageParam($entry);
+        }
+
+        $attributes = [...$response, 'content' => $entry['content'] ?? []];
+        $usage = $attributes['usage'] ?? null;
+        $blocks = is_array($attributes['content']) && array_is_list($attributes['content'])
+            && array_filter($attributes['content'], fn (mixed $block): bool => ! is_array($block) || ! is_string($block['type'] ?? null)) === [];
+
+        if (! is_string($attributes['id'] ?? null) || ! is_string($attributes['type'] ?? null) || ! is_string($attributes['role'] ?? null) || ! is_string($attributes['model'] ?? null)
+            || ! array_key_exists('stop_reason', $attributes) || ($attributes['stop_reason'] !== null && ! is_string($attributes['stop_reason']))
+            || ! $blocks || ! is_array($usage) || ! is_int($usage['input_tokens'] ?? null) || ! is_int($usage['output_tokens'] ?? null)) {
+            throw new InvalidArgumentException("The state isn't a message thread's, as toArray() gives it: a reply needs its id, type, role, model, stop reason, content blocks and usage.");
+        }
+
+        try {
+            /** @var array{id: string, type: string, role: string, model: string, stop_sequence?: string|null, usage: array{input_tokens: int, output_tokens: int}, content: array<int, array{type: string}>, stop_reason: string|null} $attributes */
+            $reply = CreateResponse::from($attributes, MetaInformation::from([]));
+            // a block of a known type but another shape fails as it's sent again, so it fails here
+            $reply->toArray();
+        } catch (TypeError|\ErrorException $e) {
+            throw new InvalidArgumentException("The state isn't a message thread's, as toArray() gives it: a reply doesn't build.", previous: $e);
+        }
+
+        return $partial ? new PartialReply($reply) : $reply;
+    }
+
+    /**
+     * @return array{id: string, created_with: array{system: string, tools: string}, after_not_found: bool}|null
+     */
+    private static function anchorOf(mixed $anchor): ?array
+    {
+        if (! is_array($anchor) || ! is_string($anchor['id'] ?? null) || ! is_array($anchor['created_with'] ?? null) || ! is_bool($anchor['after_not_found'] ?? null)) {
+            return null;
+        }
+
+        $system = $anchor['created_with']['system'] ?? null;
+        $tools = $anchor['created_with']['tools'] ?? null;
+
+        return is_string($system) && is_string($tools)
+            ? ['id' => $anchor['id'], 'created_with' => ['system' => $system, 'tools' => $tools], 'after_not_found' => $anchor['after_not_found']]
+            : null;
+    }
+
     private static function replyOf(mixed $recorded): ?CreateResponse
     {
         return match (true) {
@@ -701,24 +900,48 @@ class MessageThread
     }
 
     /**
-     * A message with each tool call's empty `input` as `{}` (an `ArrayObject`): a history from JSON or a cache holds it
-     * as `[]`, which the API rejects.
+     * A message with each tool call's empty `input` as `{}` (an `ArrayObject`), and `{}` back in the schemas of the tool
+     * definitions its blocks carry (`tool_addition`, an MCP listing's `tools`, `tool_changes`): a history from JSON or
+     * a cache holds them as `[]`, which the API rejects.
      *
      * @param  array<array-key, mixed>  $message
      * @return array<array-key, mixed>
      */
     private static function withObjectInputs(array $message): array
     {
-        return self::mapToolCalls($message, fn (mixed $input): mixed => $input === [] ? new ArrayObject : $input);
+        $message = self::mapToolCalls($message, fn (mixed $input): mixed => $input === [] ? new ArrayObject : $input);
+
+        if (is_array($message['content'] ?? null)) {
+            $message['content'] = array_map(self::withSchemaObjects(...), $message['content']);
+        }
+
+        return $message;
     }
 
-    /**
-     * @param  array<array-key, mixed>  $message
-     * @return array<array-key, mixed>
-     */
-    private static function withPlainInputs(array $message): array
+    private static function withSchemaObjects(mixed $block): mixed
     {
-        return self::mapToolCalls($message, fn (mixed $input): mixed => $input instanceof ArrayObject ? $input->getArrayCopy() : $input);
+        if (! is_array($block)) {
+            return $block;
+        }
+
+        // the runner's tool changes can come inside a mid-conversation system block
+        if (($block['type'] ?? null) === 'mid_conv_system' && is_array($block['content'] ?? null)) {
+            $block['content'] = array_map(self::withSchemaObjects(...), $block['content']);
+        }
+
+        if (is_array($block['tool'] ?? null)) {
+            $block['tool'] = EmptyObjects::definition($block['tool']);
+        }
+
+        if (($block['type'] ?? null) === 'mcp_tool_listing' && is_array($block['tools'] ?? null)) {
+            $block['tools'] = array_map(EmptyObjects::anyDefinition(...), $block['tools']);
+        }
+
+        if (is_array($block['tool_changes'] ?? null)) {
+            $block['tool_changes'] = array_map(fn (mixed $change): mixed => is_array($change) && is_array($change['tool'] ?? null) ? [...$change, 'tool' => EmptyObjects::definition($change['tool'])] : $change, $block['tool_changes']);
+        }
+
+        return $block;
     }
 
     /**
@@ -798,7 +1021,9 @@ class MessageThread
      */
     private static function definitions(mixed $tools): array
     {
-        return array_map(fn (mixed $tool): mixed => $tool instanceof ToolContract ? $tool->toArray() : $tool, is_array($tools) ? array_values($tools) : []);
+        // a definition given as an array gets its `{}` back as a `Tool`'s has it, so the request, the thread's record of
+        // its tools and a state restored from JSON agree
+        return array_map(fn (mixed $tool): mixed => $tool instanceof ToolContract ? $tool->toArray() : EmptyObjects::anyDefinition($tool), is_array($tools) ? array_values($tools) : []);
     }
 
     /**

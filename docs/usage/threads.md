@@ -66,6 +66,21 @@ foreach ($stream->text() as $text) {
 
 The turn is in progress until the stream is read to its end, fails, or is dropped, so a stream you hold unread keeps the thread busy. Messages appended in the meantime go with the next turn, and a stream dropped before its reply starts takes its turn's messages back. A stream that ends early records the blocks that finished (and any unfinished text), and the next turn sends them again in a new thread, since the API keeps a whole reply or none of it.
 
+## Storing a thread
+
+`toArray()` gives the thread's whole state: its fields, every message in order (a reply with the rest of its response), and how its next turn goes out. JSON-encode it to keep the conversation in a database or a file, and `restore()` takes the JSON back on a new thread, so the conversation goes on in a later request or job:
+
+```php
+file_put_contents($path, json_encode($thread->toArray()));
+
+$thread = $client->messages()->thread()->restore(file_get_contents($path));
+$thread->send(['role' => 'user', 'content' => 'And again']);
+```
+
+The JSON keeps every empty object as `{}` and each reply's blocks as they came: thinking with its signature, server tool blocks, compaction. So the restored thread sends what the first one would have, and reads the prompt cache the same way. A threaded conversation continues the API's thread from its last reply. One that stopped threading (`stopThreading()`) sends the whole history each turn, which keeps a conversation on platforms without the beta; add a top-level `cache_control` to its fields and each turn caches the history for the next.
+
+`restore()` also takes the state as arrays, such as JSON decoded into them. `{}` then comes back where the API needs it: a tool call's empty input and a tool definition's schema. A few things stay out of the state. A tool (a `Tool`, a toolset, the memory tool) goes in as its definition, without its handler, so give the tool runner its tools again. An MCP server's `authorization_token` is left out of `mcp_servers`, so set them again with `update()` after `restore()`. A reply's response headers aren't kept, so a restored reply's `meta()` is empty. And `continueUnthreaded` belongs to the thread you restore onto: `thread(continueUnthreaded: true)->restore($json)`.
+
 ## Forks
 
 `fork()` gives an independent thread with the same history and fields. It sends nothing, and its first turn starts a new thread of its own (or none, for a thread that stopped threading), so both can go on separately:
@@ -74,6 +89,8 @@ The turn is in progress until the stream is read to its end, fails, or is droppe
 $alternative = $thread->fork();
 $alternative->send(['role' => 'user', 'content' => 'Answer that again, at length.']);
 ```
+
+`fork(at: 2)` keeps only the history's first two messages, as `messages()` lists them, to branch from an earlier point.
 
 ## Testing
 
