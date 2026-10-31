@@ -41,6 +41,7 @@ arch('resources')->expect('Anthropic\Resources')->toOnlyUse([
     'Anthropic\Responses',
     // thread() and toolRunner()
     'Anthropic\Threads\MessageThread',
+    'Anthropic\Tools\StreamingToolRunner',
     'Anthropic\Tools\ToolRunner',
 ]);
 
@@ -72,11 +73,20 @@ arch('tools')->expect('Anthropic\Tools')->toOnlyUse([
     'Anthropic\Contracts\Resources\MessagesContract',
     'Anthropic\Contracts\ToolContract',
     'Anthropic\Responses\Messages\CreateResponse',
+    'Anthropic\Responses\Messages\CreateStreamedResponse',
+    'Anthropic\Responses\Messages\StreamResponse',
     'Anthropic\Threads\MessageThread',
     'Anthropic\Exceptions\InvalidArgumentException',
     'Anthropic\Exceptions\ToolError',
     'Anthropic\Responses\Messages\CreateResponseContent',
     'Anthropic\Schema',
+    // the runner's spans
+    'Anthropic\Exceptions\ConnectionException',
+    'Anthropic\Exceptions\ErrorException',
+    'Anthropic\Exceptions\TimeoutException',
+    'Anthropic\Middleware\OpenTelemetryMiddleware',
+    'OpenTelemetry\API',
+    'OpenTelemetry\Context',
 ]);
 
 arch('value objects')->expect('Anthropic\ValueObjects')->toOnlyUse([
@@ -125,10 +135,22 @@ arch('anthropic')->expect('Anthropic')->toOnlyUse([
     'Psr\Http\Message\ResponseInterface',
     'Psr\Http\Message\StreamInterface',
     'Psr\Log\LoggerInterface',
-])->ignoring(['Anthropic\Testing', 'Anthropic\Middleware\OpenTelemetryMiddleware']);
+    // withTracing()'s parameter type, which loads nothing
+    'OpenTelemetry\API\Trace\TracerInterface',
+])->ignoring(['Anthropic\Testing', 'Anthropic\Middleware\OpenTelemetryMiddleware', 'Anthropic\Tools\ToolRunnerSpans']);
 
-// open-telemetry/api is only suggested: a class anywhere else that used it would break every app without it.
-arch('open telemetry')->expect('OpenTelemetry')->toOnlyBeUsedIn('Anthropic\Middleware\OpenTelemetryMiddleware');
+// open-telemetry/api is only suggested: a class anywhere else that used it would break every app without it. The tool
+// runner names its tracer interface in withTracing()'s signature only, which loads nothing.
+arch('open telemetry')->expect(['OpenTelemetry\API', 'OpenTelemetry\Context'])->toOnlyBeUsedIn([
+    'Anthropic\Middleware\OpenTelemetryMiddleware',
+    'Anthropic\Tools\ToolRunnerSpans',
+])->ignoring('OpenTelemetry\API\Trace\TracerInterface');
+
+arch('the tracer interface')->expect('OpenTelemetry\API\Trace\TracerInterface')->toOnlyBeUsedIn([
+    'Anthropic\Middleware\OpenTelemetryMiddleware',
+    'Anthropic\Tools\ToolRunnerSpans',
+    'Anthropic\Tools\BaseToolRunner',
+]);
 
 test('every test file ends in Test.php', function () {
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(__DIR__, FilesystemIterator::SKIP_DOTS));

@@ -169,7 +169,55 @@ Between replies you can change what the runner sends:
 
 On a thread, `system` and `tools` stay as the first request had them, so `setMessagesParams()` can't change them mid-run: use `addTools()`, or `thread: false`. Structured output works inside the runner: put the format in `output_config` and `parse()` the final reply.
 
-In tests, the fake's queue scripts the replies, and the requests it records show the tool results each turn sent.
+In tests, the fake's queue scripts the replies, and the requests it records show the tool results each turn sent. Queue `CreateStreamedResponse::fake($reply)` for a streamed run.
+
+### Streaming each turn
+
+With `stream: true` the runner yields each turn's stream instead of its reply. Read it like any [stream](./streaming.md): its events, `text()`, `finalMessage()`. Once the loop body is done with a turn, the runner reads whatever is left, runs the tools and sends the next turn:
+
+```php
+$runner = $client->messages()->toolRunner($parameters, [$weather, $sum], stream: true);
+
+foreach ($runner as $stream) {
+    foreach ($stream->text() as $text) {
+        echo $text;
+    }
+}
+```
+
+Add `runToolsEagerly: true` to start each tool call while the reply is still streaming, as soon as Claude has moved on from it: when the next block starts, or when the reply stops with `tool_use`. A call never starts before your loop and the stream's callbacks are done with that event. The last call of a reply that `max_tokens` cuts off never starts early, since its input can be incomplete, and once a reply is handed to a [fallback model](./messages.md#falling-back-to-another-model) no call does.
+
+No call starts early once you take the turn over (`pushMessages()`, `setMessagesParams()`) or stop the run. A turn whose stream fails ends the run, even when your loop catches the error. Starting early is optimistic: if the reply changes course, a tool may already have run. Hold the calls that aren't safe to run twice with `deferToolCall()`. They run once the reply is done, and `deferredToolCalls()` lists them so you can ask before the loop goes on:
+
+```php
+$runner = $client->messages()->toolRunner($parameters, $tools, stream: true, runToolsEagerly: true);
+
+foreach ($runner as $stream) {
+    $stream->onContentBlock(function ($block) use ($runner) {
+        if ($block->type === 'tool_use' && $block->name === 'delete_file') {
+            $runner->deferToolCall($block);
+        }
+    });
+
+    $stream->finalMessage();
+
+    if ($runner->deferredToolCalls() !== [] && ! $confirmed) {
+        break;
+    }
+}
+```
+
+`generateToolResponse()` gives the user message of `tool_result` blocks that will answer the current reply, in either mode. Each call runs once, whether it started early, ran here or ran in the loop, so you can send the results yourself with `pushMessages($reply, $runner->generateToolResponse())`.
+
+### Tracing a run
+
+`withTracing()` records the run as an `anthropic.messages.tool_runner` span and each tool call as an `anthropic.custom_tool_use {name}` span under it, with the official SDKs' attribute names (`gen_ai.tool.name`, `gen_ai.tool.call.id` and the rest). It needs `open-telemetry/api`, like [`OpenTelemetryMiddleware`](../reference/configuration.md#opentelemetry), whose request spans then nest under the run's:
+
+```php
+$runner = $client->messages()->toolRunner($parameters, $tools)->withTracing(conversationId: (string) $ticket->id);
+```
+
+It uses the tracer you pass, or the registered tracer provider's. No tool input or result goes on a span. A tool that fails ends its span with `error.type: tool_error` and no message, since an exception's message can carry SQL or other data a trace shouldn't hold.
 
 ## Reading tool calls
 
