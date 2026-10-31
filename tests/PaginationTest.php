@@ -140,6 +140,16 @@ test('a cursor equal to the one just sent ends the walk', function (array $param
     'page' => [['page' => 'next_page'], fileListGaDocsExample()],
 ]);
 
+test('a walk that starts with after_id keeps to it on a page that also sends next_page', function () {
+    $history = [];
+    // composed: the Managed Agents compatibility page, with the beta's cursors beside next_page
+    $client = pagingClient($history, [...fileListGaDocsExample(), 'has_more' => true, 'first_id' => 'file_011CNha8iCJcU1wXNR6q4V8w', 'last_id' => 'file_011CNha8iCJcU1wXNR6q4V8w'], ['data' => [], 'has_more' => false, 'first_id' => null, 'last_id' => null, 'next_page' => null]);
+
+    iterator_to_array($client->files()->iterate(['after_id' => 'file_011CPMxVD3fHLUhvTqtsQA5w', 'betas' => ['managed-agents-2026-04-01']]));
+
+    expect(pagingQueries($history))->toBe(['after_id=file_011CPMxVD3fHLUhvTqtsQA5w', 'after_id=file_011CNha8iCJcU1wXNR6q4V8w']);
+});
+
 test('an empty before_id walks forwards', function () {
     $history = [];
     $client = pagingClient($history, json_decode(modelsListDocsExample(), true), pagingLastModels());
@@ -172,10 +182,11 @@ test('the fakes walk their queued pages, recording each as a list request', func
     expect($items)->toHaveCount(2);
 
     $fake->assertSent($resource, 2);
-    $fake->assertSent($resource, fn (string $method, array $parameters = []): bool => $method === 'list' && ($parameters['after_id'] ?? null) === 'next_cursor');
+    $fake->assertSent($resource, fn (string $method, array $parameters = []): bool => $method === 'list' && ($parameters['after_id'] ?? $parameters['page'] ?? null) === 'next_cursor');
 })->with([
-    // composed: the fixtures with has_more and a cursor set
+    // composed: the fixtures with has_more and a cursor set, the Files one on the GA API's next_page
     'models' => [Models::class, fn (ClientFake $fake) => $fake->models()->iterate(), [ListResponse::fake(['has_more' => true, 'last_id' => 'next_cursor']), ListResponse::fake()]],
     'batches' => [Batches::class, fn (ClientFake $fake) => $fake->batches()->iterate(), [BatchListResponse::fake(['has_more' => true, 'last_id' => 'next_cursor']), BatchListResponse::fake()]],
-    'files' => [Files::class, fn (ClientFake $fake) => $fake->files()->iterate(), [FileListResponse::fake(['has_more' => true, 'last_id' => 'next_cursor']), FileListResponse::fake()]],
+    'files' => [Files::class, fn (ClientFake $fake) => $fake->files()->iterate(), [FileListResponse::fake(['next_page' => 'next_cursor']), FileListResponse::fake()]],
+    'files faked on the beta\'s cursors' => [Files::class, fn (ClientFake $fake) => $fake->files()->iterate(), [FileListResponse::fake(['has_more' => true, 'last_id' => 'next_cursor']), FileListResponse::fake()]],
 ]);

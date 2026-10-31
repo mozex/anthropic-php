@@ -464,4 +464,4 @@ $client->assertSent(Models::class, 2);
 $client->assertSent(Models::class, fn (string $method, array $parameters = []): bool => ($parameters['after_id'] ?? null) === 'claude-sonnet-4-6');
 ```
 
-The list fakes end with `has_more` false, so a single `ListResponse::fake()` is one page. The walk takes the next page from the queue only when the loop reaches it, so a loop body that makes fake calls of its own needs their responses queued between the pages.
+The list fakes end on their last page, `has_more` false (`FileListResponse::fake()` with `next_page` null, the GA Files API's shape, so `FileListResponse::fake(['next_page' => 'page_2'])` pages on), so a single `ListResponse::fake()` is one page. The walk takes the next page from the queue only when the loop reaches it, so a loop body that makes fake calls of its own needs their responses queued between the pages.

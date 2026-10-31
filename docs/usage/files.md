@@ -3,24 +3,40 @@ title: Files
 weight: 10
 ---
 
-The Files API lets you upload documents once and reference them by `file_id` in any later Messages call. Anthropic currently flags this endpoint as beta on their side; the SDK sends the required header for you, so there's nothing to configure.
+The Files API lets you upload documents once and reference them by `file_id` in any later Messages call. It's generally available, so no beta header is needed on either side. If an earlier version had you send `files-api-2025-04-14` on every request, take it out: with it, the Files calls keep the beta's shapes, and `expiresAt` stays `null`.
 
 ## Uploading a file
 
-Pass any readable resource under the `file` key. The client streams it to `/v1/files` as `multipart/form-data` and gives you back the metadata:
+Give `file` an `Upload`: from a path, a stream or bytes in memory, each with the name the file goes under and, if you like, its content type (the API detects the type when you leave it out). A path or a stream is copied into the request body in chunks, which PHP keeps in memory up to 2 MB and in a temporary file beyond that, so a large file never sits in memory whole:
 
 ```php
+use Anthropic\ValueObjects\Upload;
+
 $response = $client->files()->upload([
-    'file' => fopen('/path/to/document.pdf', 'r'),
+    'file' => Upload::fromPath('/path/to/document.pdf'),
 ]);
 
 $response->id;           // 'file_011CNha8iCJcU1wXNR6q4V8w'
 $response->type;         // 'file'
 $response->filename;     // 'document.pdf'
 $response->mimeType;     // 'application/pdf'
-$response->sizeBytes;    // 1024000
-$response->createdAt;    // '2025-01-01T00:00:00Z'
+$response->sizeBytes;    // 102400
+$response->createdAt;    // '2025-04-15T18:37:24.100435Z'
 $response->downloadable; // false
+$response->expiresAt;    // null: it doesn't expire
+```
+
+`Upload::fromString($pdf, 'report.pdf', 'application/pdf')` sends bytes you already hold, and `Upload::fromStream($stream, 'report.pdf')` a PHP resource or a PSR-7 stream under the name you give. A bare `fopen()` resource still works, but goes under the name its path has, which for an uploaded temporary file is something like `phpA1B2.tmp`.
+
+To have a file expire on its own, add `expires_in_seconds`, from 3,600 (an hour) to 7,776,000 (90 days). `expiresAt` then holds the time it goes:
+
+```php
+$response = $client->files()->upload([
+    'file' => Upload::fromPath('/path/to/document.pdf'),
+    'expires_in_seconds' => 86400,
+]);
+
+$response->expiresAt; // '2025-04-16T18:37:24.100435Z'
 ```
 
 Supported types map to content blocks like this:
@@ -32,19 +48,18 @@ Supported types map to content blocks like this:
 | Images | `image/jpeg`, `image/png`, `image/gif`, `image/webp` | `image` block |
 | Code execution inputs | varies (CSV, XLSX, JSON, etc.) | `container_upload` block |
 
-Max file size is 500 MB. The storage ceiling is 500 GB per organization.
+Max file size is 500 MB. The storage ceiling is 1 TB per organization.
 
 Keep the `id` wherever you'd normally keep a file path. You'll hand it back to the Messages API as a `file_id`.
 
 ## Referencing a file in a message
 
-Once you have an `id`, drop it into a content block. For a PDF or text file, that's a `document` block with `source.type` set to `file`. Note the `betas` key on the Messages call: the Messages endpoint only accepts `source.type: file` when the `files-api-2025-04-14` beta header is on that specific request. The SDK auto-injects it on `$client->files()` calls but doesn't know whether any given Messages call references a file_id, so you pass it explicitly here:
+Once you have an `id`, drop it into a content block. For a PDF or text file, that's a `document` block with `source.type` set to `file`:
 
 ```php
 $response = $client->messages()->create([
     'model' => 'claude-opus-5-5',
     'max_tokens' => 1024,
-    'betas' => ['files-api-2025-04-14'],
     'messages' => [
         [
             'role' => 'user',
@@ -63,15 +78,6 @@ $response = $client->messages()->create([
 ]);
 ```
 
-If every Messages call in your app references uploaded files, skip the per-call `betas` and set the header globally on the factory instead:
-
-```php
-$client = Anthropic::factory()
-    ->withApiKey('your-api-key')
-    ->withHttpHeader('anthropic-beta', 'files-api-2025-04-14')
-    ->make();
-```
-
 For images, swap `document` for `image`:
 
 ```php
@@ -88,7 +94,7 @@ Same file can be referenced from any number of requests, which is the point of t
 
 ## Listing files
 
-`list()` returns a cursor-paginated page of files in the workspace tied to your API key:
+`list()` returns a page of files in the workspace tied to your API key. `limit` goes up to 1000 and defaults to 20, and the next page comes from `nextPage`, passed back as `page`:
 
 ```php
 $response = $client->files()->list(['limit' => 20]);
@@ -99,12 +105,11 @@ foreach ($response->data as $file) {
     $file->sizeBytes;
 }
 
-$response->firstId; // 'file_011CNha8iCJcU1wXNR6q4V8w'
-$response->lastId;  // 'file_011CPMxVD3fHLUhvTqtsQA5w'
-$response->hasMore; // false
+$response->nextPage; // 'page_...', or null on the last page
+$next = $client->files()->list(['limit' => 20, 'page' => $response->nextPage]);
 ```
 
-Pagination works like the Models and Batches endpoints. `limit` goes up to 1000 and defaults to 20. Use `after_id` with the previous page's `lastId` to walk forward, or `before_id` with `firstId` to walk backward. `iterate()` does the walking for you and yields one file at a time, requesting each page when the loop reaches it:
+`hasMore`, `firstId` and `lastId` still work: on a page without them they come from `nextPage` and the page's files. `iterate()` does the walking for you and yields one file at a time, requesting each page when the loop reaches it:
 
 ```php
 foreach ($client->files()->iterate(['limit' => 100]) as $file) {
@@ -112,9 +117,7 @@ foreach ($client->files()->iterate(['limit' => 100]) as $file) {
 }
 ```
 
-`iterate()` also follows a page's `next_page`, the cursor the generally available Files API answers with in place of `after_id`.
-
-There's also an optional `scope_id` parameter to filter by session scope, which matters if you're using files inside a session.
+`ids` (up to 100) fetches those files on one page. The old `after_id` and `before_id` cursors keep working: a list that pages with them goes out with the Files API's former beta header, which answers with `firstId`, `lastId` and `hasMore` as it always did. With a Managed Agents beta in `betas`, `scope_id` filters by a session's files, and the first one, `managed-agents-2026-04-01`, takes `after_id` and `before_id` itself.
 
 ## Retrieving metadata
 
@@ -148,7 +151,18 @@ $bytes = $client->files()->download('file_011CPMxVD3fHLUhvTqtsQA5w');
 file_put_contents('output.png', $bytes);
 ```
 
-For a large download, wrap the write in something that writes to disk as it goes rather than holding the whole thing in memory. If you're building on top of Guzzle or Symfony, you can swap the transporter out via the factory and stream directly.
+For a large file, `downloadStream()` hands back a PSR-7 stream to read as you go, so the file never sits in memory whole:
+
+```php
+$stream = $client->files()->downloadStream('file_011CPMxVD3fHLUhvTqtsQA5w');
+$out = fopen('output.png', 'wb');
+
+while (! $stream->eof()) {
+    fwrite($out, $stream->read(65536));
+}
+```
+
+Under `ClientFake`, `downloadStream()` answers from `download()`'s queued responses and records a `download` call.
 
 ## Deleting a file
 
@@ -169,16 +183,16 @@ The common ones, from the [Anthropic docs](https://platform.claude.com/docs/en/b
 - `400` if you use the wrong block type for the file (e.g., image file inside a `document` block).
 - `400` if the filename breaks the rules (1 to 255 characters, no `< > : " | ? * \ /` or control characters).
 - `413` if the file is over 500 MB.
-- `403` if your organization is over the 500 GB total.
+- `400` if your organization is over the 1 TB total.
 
 All of these surface as `Anthropic\Exceptions\ErrorException` with the usual `message` and `type` on the payload.
 
 ## Rate limits
 
-Anthropic caps file-related calls at roughly 100 per minute. Normal messages and token usage rate limits still apply on top.
+Anthropic caps file-related calls at roughly 500 per minute. Normal messages and token usage rate limits still apply on top.
 
 File operations themselves (upload, list, retrieve, download, delete) are free. Tokens are only charged when the file is actually used inside a Messages call.
 
 ---
 
-For the full API reference, see the [Files API guide](https://platform.claude.com/docs/en/build-with-claude/files) and the [Files endpoint reference](https://platform.claude.com/docs/en/api/files-list) on the Anthropic docs.
+For the full API reference, see the [Files API guide](https://platform.claude.com/docs/en/build-with-claude/files) and the [Files endpoint reference](https://platform.claude.com/docs/en/api/files/list) on the Anthropic docs.

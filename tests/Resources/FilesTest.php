@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 use Anthropic\Client;
 use Anthropic\Contracts\TransporterContract;
+use Anthropic\Resources\Files;
 use Anthropic\Responses\Files\DeletedFileResponse;
 use Anthropic\Responses\Files\FileListResponse;
 use Anthropic\Responses\Files\FileResponse;
 use Anthropic\Responses\Meta\MetaInformation;
+use Anthropic\Testing\ClientFake;
 use Anthropic\ValueObjects\ApiKey;
 use Anthropic\ValueObjects\Transporter\BaseUri;
 use Anthropic\ValueObjects\Transporter\Headers;
@@ -154,7 +156,7 @@ test('delete', function () {
         ->toBeInstanceOf(MetaInformation::class);
 });
 
-test('every files method auto-injects the files-api-2025-04-14 beta header', function (
+test('every files method goes out on the GA API, with no beta header', function (
     string $transporterMethod,
     Closure $invoke,
     Closure $responseFactory,
@@ -182,7 +184,7 @@ test('every files method auto-injects the files-api-2025-04-14 beta header', fun
         QueryParams::create(),
     );
 
-    expect($request->getHeaderLine('anthropic-beta'))->toBe('files-api-2025-04-14');
+    expect($request->hasHeader('anthropic-beta'))->toBeFalse();
 })->with([
     'upload' => [
         'requestObject',
@@ -211,7 +213,7 @@ test('every files method auto-injects the files-api-2025-04-14 beta header', fun
     ],
 ]);
 
-test('user-provided betas merge with the auto-injected files-api beta', function () {
+test('a list paging with before_id or after_id goes out with the old beta, unless a Managed Agents beta takes them', function (array $parameters, string $betas) {
     $transporter = Mockery::mock(TransporterContract::class);
 
     $capturedPayload = null;
@@ -223,12 +225,7 @@ test('user-provided betas merge with the auto-injected files-api beta', function
             return Response::from(fileListResponse(), metaHeaders());
         });
 
-    $client = new Client($transporter);
-
-    $client->files()->list([
-        'limit' => 10,
-        'betas' => ['extended-cache-ttl-2025-04-11'],
-    ]);
+    (new Client($transporter))->files()->list($parameters);
 
     $request = $capturedPayload->toRequest(
         BaseUri::from('api.anthropic.com/v1'),
@@ -236,6 +233,29 @@ test('user-provided betas merge with the auto-injected files-api beta', function
         QueryParams::create(),
     );
 
-    expect($request->getHeaderLine('anthropic-beta'))
-        ->toBe('extended-cache-ttl-2025-04-11,files-api-2025-04-14');
+    expect($request->getHeaderLine('anthropic-beta'))->toBe($betas);
+})->with([
+    // composed: the session and page cursors, in the shapes the reference names (`sesn_`, `page_`)
+    'after_id' => [['after_id' => 'file_011CNha8iCJcU1wXNR6q4V8w', 'betas' => ['extended-cache-ttl-2025-04-11']], 'extended-cache-ttl-2025-04-11,files-api-2025-04-14'],
+    'before_id' => [['before_id' => 'file_011CNha8iCJcU1wXNR6q4V8w'], 'files-api-2025-04-14'],
+    'a Managed Agents beta' => [['after_id' => 'file_011CNha8iCJcU1wXNR6q4V8w', 'scope_id' => 'sesn_011CZkZAtmR3yMPDzynEDxu7', 'betas' => ['managed-agents-2026-04-01']], 'managed-agents-2026-04-01'],
+    'the old beta already' => [['after_id' => 'file_011CNha8iCJcU1wXNR6q4V8w', 'betas' => ['files-api-2025-04-14']], 'files-api-2025-04-14'],
+    'a page cursor' => [['page' => 'page_MjAyNS0wNS0xNFQwMDowMDowMFo=', 'betas' => ['extended-cache-ttl-2025-04-11']], 'extended-cache-ttl-2025-04-11'],
+]);
+
+test('downloadStream() hands back the body as a stream, and the fake answers it from download()', function () {
+    // composed: a file's bytes
+    $transporter = Mockery::mock(TransporterContract::class);
+    $transporter->shouldReceive('requestStream')
+        ->once()
+        ->withArgs(fn (Payload $payload): bool => str_ends_with((string) $payload->toRequest(BaseUri::from('api.anthropic.com/v1'), Headers::withAuthorization(ApiKey::from('foo')), QueryParams::create())->getUri(), 'files/file_011CNha8iCJcU1wXNR6q4V8w/content'))
+        ->andReturn(new GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/octet-stream'], 'chart bytes'));
+
+    $stream = (new Client($transporter))->files()->downloadStream('file_011CNha8iCJcU1wXNR6q4V8w');
+    $fake = new ClientFake(['chart bytes']);
+
+    expect((string) $stream)->toBe('chart bytes')
+        ->and((string) $fake->files()->downloadStream('file_011CNha8iCJcU1wXNR6q4V8w'))->toBe('chart bytes');
+
+    $fake->assertSent(Files::class, fn (string $method, string $fileId): bool => $method === 'download' && $fileId === 'file_011CNha8iCJcU1wXNR6q4V8w');
 });

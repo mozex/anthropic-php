@@ -14,5 +14,7 @@ class FileResponseFixture
         'size_bytes' => 1024000,
         'created_at' => '2025-01-01T00:00:00Z',
         'downloadable' => false,
+        // the GA API sends it on every file, null when the file doesn't expire
+        'expires_at' => null,
     ];
 }

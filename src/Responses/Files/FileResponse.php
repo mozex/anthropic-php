@@ -12,12 +12,12 @@ use Anthropic\Responses\Meta\MetaInformation;
 use Anthropic\Testing\Responses\Concerns\Files\Fakeable;
 
 /**
- * @implements ResponseContract<array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, scope?: array{id: string, type: string}}>
+ * @implements ResponseContract<array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, expires_at?: string|null, scope?: array{id: string, type: string}}>
  */
 class FileResponse implements ResponseContract, ResponseHasMetaInformationContract
 {
     /**
-     * @use ArrayAccessible<array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, scope?: array{id: string, type: string}}>
+     * @use ArrayAccessible<array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, expires_at?: string|null, scope?: array{id: string, type: string}}>
      */
     use ArrayAccessible;
 
@@ -25,7 +25,7 @@ class FileResponse implements ResponseContract, ResponseHasMetaInformationContra
     use HasMetaInformation;
 
     /**
-     * @param  array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, scope?: array{id: string, type: string}}  $attributes
+     * @param  array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, expires_at?: string|null, scope?: array{id: string, type: string}}  $attributes
      */
     private function __construct(
         public readonly string $id,
@@ -36,6 +36,7 @@ class FileResponse implements ResponseContract, ResponseHasMetaInformationContra
         public readonly string $createdAt,
         public readonly ?bool $downloadable,
         public readonly ?FileResponseScope $scope,
+        public readonly ?string $expiresAt,
         private readonly MetaInformation $meta,
         protected readonly array $attributes,
     ) {}
@@ -43,7 +44,7 @@ class FileResponse implements ResponseContract, ResponseHasMetaInformationContra
     /**
      * Acts as static factory, and returns a new Response instance.
      *
-     * @param  array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, scope?: array{id: string, type: string}}  $attributes
+     * @param  array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, expires_at?: string|null, scope?: array{id: string, type: string}}  $attributes
      */
     public static function from(array $attributes, MetaInformation $meta): self
     {
@@ -56,6 +57,7 @@ class FileResponse implements ResponseContract, ResponseHasMetaInformationContra
             $attributes['created_at'],
             $attributes['downloadable'] ?? null,
             isset($attributes['scope']) ? FileResponseScope::from($attributes['scope']) : null,
+            $attributes['expires_at'] ?? null,
             $meta,
             $attributes,
         );
@@ -81,6 +83,11 @@ class FileResponse implements ResponseContract, ResponseHasMetaInformationContra
 
         if ($this->scope !== null) {
             $result['scope'] = $this->scope->toArray();
+        }
+
+        // only when the API sent it: every file has it without the old beta, null when it doesn't expire
+        if (array_key_exists('expires_at', $this->attributes)) {
+            $result['expires_at'] = $this->expiresAt;
         }
 
         return array_replace($this->attributes, $result);

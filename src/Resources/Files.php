@@ -11,6 +11,7 @@ use Anthropic\Responses\Files\FileResponse;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
+use Psr\Http\Message\StreamInterface;
 
 class Files implements FilesContract
 {
@@ -18,39 +19,51 @@ class Files implements FilesContract
     use Concerns\Transportable;
 
     /**
-     * The beta header required for every Files API request. Auto-injected on every method.
+     * The Files API's old beta, which a list still needs for the `before_id` and `after_id` cursors the GA API refuses.
      */
     private const BETA = 'files-api-2025-04-14';
 
     /**
-     * Uploads a file to be referenced in future API calls.
+     * The Managed Agents beta that takes those cursors itself.
+     */
+    private const MANAGED_AGENTS_BETA = 'managed-agents-2026-04-01';
+
+    /**
+     * Uploads a file to be referenced in future API calls: `file` an `Upload` (with its name and content type) or a
+     * stream, and `expires_in_seconds` to have it expire.
      *
-     * @see https://platform.claude.com/docs/en/api/files-create
+     * @see https://platform.claude.com/docs/en/api/files/upload
      *
      * @param  array<string, mixed>  $parameters
      */
     public function upload(array $parameters): FileResponse
     {
-        $payload = Payload::upload('files', $parameters)->withBetas([self::BETA]);
+        $payload = Payload::upload('files', $parameters);
 
-        /** @var Response<array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, scope?: array{id: string, type: string}}> $response */
+        /** @var Response<array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, expires_at?: string|null, scope?: array{id: string, type: string}}> $response */
         $response = $this->transporter->requestObject($payload);
 
         return FileResponse::from($response->data(), $response->meta());
     }
 
     /**
-     * Lists files belonging to the workspace of the API key.
+     * Lists files belonging to the workspace of the API key, a page at a time (`page` takes the last page's
+     * `nextPage`). The `before_id` and `after_id` cursors of the beta still work: such a list goes out with the old beta,
+     * unless a Managed Agents beta that takes them is already sent.
      *
-     * @see https://platform.claude.com/docs/en/api/files-list
+     * @see https://platform.claude.com/docs/en/api/files/list
      *
      * @param  array<string, mixed>  $parameters
      */
     public function list(array $parameters = []): FileListResponse
     {
-        $payload = Payload::list('files', $parameters)->withBetas([self::BETA]);
+        $payload = Payload::list('files', $parameters);
 
-        /** @var Response<array{data: array<int, array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, scope?: array{id: string, type: string}}>, first_id?: ?string, last_id?: ?string, has_more?: bool}> $response */
+        if (self::needsBeta($parameters)) {
+            $payload = $payload->withBetas([self::BETA]);
+        }
+
+        /** @var Response<array{data: array<int, array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, expires_at?: string|null, scope?: array{id: string, type: string}}>, first_id?: ?string, last_id?: ?string, has_more?: bool, next_page?: ?string}> $response */
         $response = $this->transporter->requestObject($payload);
 
         return FileListResponse::from($response->data(), $response->meta());
@@ -71,13 +84,13 @@ class Files implements FilesContract
     /**
      * Retrieves metadata for a specific file.
      *
-     * @see https://platform.claude.com/docs/en/api/files-metadata
+     * @see https://platform.claude.com/docs/en/api/files/retrieve_metadata
      */
     public function retrieveMetadata(string $fileId): FileResponse
     {
-        $payload = Payload::retrieve('files', $fileId)->withBetas([self::BETA]);
+        $payload = Payload::retrieve('files', $fileId);
 
-        /** @var Response<array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, scope?: array{id: string, type: string}}> $response */
+        /** @var Response<array{id: string, type: string, filename: string, mime_type: string, size_bytes: int, created_at: string, downloadable?: bool, expires_at?: string|null, scope?: array{id: string, type: string}}> $response */
         $response = $this->transporter->requestObject($payload);
 
         return FileResponse::from($response->data(), $response->meta());
@@ -86,27 +99,59 @@ class Files implements FilesContract
     /**
      * Downloads the contents of a file created by skills or the code execution tool.
      *
-     * @see https://platform.claude.com/docs/en/api/files-content
+     * @see https://platform.claude.com/docs/en/api/files/download
      */
     public function download(string $fileId): string
     {
-        $payload = Payload::retrieveContent('files', $fileId)->withBetas([self::BETA]);
+        return $this->transporter->requestContent(Payload::retrieveContent('files', $fileId));
+    }
 
-        return $this->transporter->requestContent($payload);
+    /**
+     * Downloads the contents of a file as a stream, read as you go, so a large file never sits in memory whole.
+     *
+     * @see https://platform.claude.com/docs/en/api/files/download
+     */
+    public function downloadStream(string $fileId): StreamInterface
+    {
+        return $this->transporter->requestStream(Payload::retrieveContent('files', $fileId))->getBody();
     }
 
     /**
      * Deletes a file.
      *
-     * @see https://platform.claude.com/docs/en/api/files-delete
+     * @see https://platform.claude.com/docs/en/api/files/delete
      */
     public function delete(string $fileId): DeletedFileResponse
     {
-        $payload = Payload::delete('files', $fileId)->withBetas([self::BETA]);
+        $payload = Payload::delete('files', $fileId);
 
         /** @var Response<array{id: string, type: string}> $response */
         $response = $this->transporter->requestObject($payload);
 
         return DeletedFileResponse::from($response->data(), $response->meta());
+    }
+
+    /**
+     * Whether a list needs the old beta: it pages with `before_id` or `after_id`, which only the beta and the first
+     * Managed Agents beta take (the later ones don't), and the caller sends neither (the old beta switches a Managed
+     * Agents list back to its shapes).
+     *
+     * @param  array<string, mixed>  $parameters
+     */
+    private static function needsBeta(array $parameters): bool
+    {
+        if (! array_key_exists('before_id', $parameters) && ! array_key_exists('after_id', $parameters)) {
+            return false;
+        }
+
+        $betas = $parameters['betas'] ?? [];
+
+        foreach (is_array($betas) ? $betas : [] as $beta) {
+            if (is_string($beta) && in_array(trim($beta), [self::BETA, self::MANAGED_AGENTS_BETA], true)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

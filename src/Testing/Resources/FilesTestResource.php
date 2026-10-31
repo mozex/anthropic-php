@@ -12,6 +12,8 @@ use Anthropic\Responses\Files\FileListResponse;
 use Anthropic\Responses\Files\FileResponse;
 use Anthropic\Testing\Resources\Concerns\Testable;
 use Generator;
+use Http\Discovery\Psr17Factory;
+use Psr\Http\Message\StreamInterface;
 
 class FilesTestResource implements FilesContract
 {
@@ -53,6 +55,15 @@ class FilesTestResource implements FilesContract
     public function download(string $fileId): string
     {
         return $this->record(__FUNCTION__, func_get_args());
+    }
+
+    /**
+     * Answers from `download()`'s queue and records a `download` call, so `assertSent(Files::class, ...)` sees the
+     * method as `download`.
+     */
+    public function downloadStream(string $fileId): StreamInterface
+    {
+        return (new Psr17Factory)->createStream($this->download($fileId));
     }
 
     public function delete(string $fileId): DeletedFileResponse

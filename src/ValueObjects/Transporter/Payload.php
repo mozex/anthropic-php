@@ -9,6 +9,7 @@ use Anthropic\Enums\Transporter\ContentType;
 use Anthropic\Enums\Transporter\Method;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\ValueObjects\ResourceUri;
+use Anthropic\ValueObjects\Upload;
 use Http\Discovery\Psr17Factory;
 use Http\Message\MultipartStream\MultipartStreamBuilder;
 use Psr\Http\Message\RequestInterface;
@@ -185,7 +186,7 @@ class Payload
             if ($this->contentType === ContentType::MULTIPART) {
                 $streamBuilder = new MultipartStreamBuilder($psr17Factory);
 
-                /** @var array<string, StreamInterface|resource|string|int|float|bool|array<int, string>> $parameters */
+                /** @var array<string, Upload|StreamInterface|resource|string|int|float|bool|array<int, Upload|string>> $parameters */
                 $parameters = $this->parameters;
 
                 foreach ($parameters as $key => $value) {
@@ -193,15 +194,17 @@ class Payload
                         $value = (string) $value;
                     }
 
-                    if (is_array($value)) {
-                        foreach ($value as $nestedValue) {
-                            $streamBuilder->addResource($key.'[]', $nestedValue);
+                    // a list goes as `key[]` parts, one an upload each when it holds files (a skill's, with their paths)
+                    $name = is_array($value) ? $key.'[]' : $key;
+
+                    foreach (is_array($value) ? $value : [$value] as $part) {
+                        // an upload goes with its own headers only: addResource() would guess a type from the stream's path
+                        if ($part instanceof Upload) {
+                            $streamBuilder->addData($part->stream, $part->headers($name));
+                        } else {
+                            $streamBuilder->addResource($name, $part);
                         }
-
-                        continue;
                     }
-
-                    $streamBuilder->addResource($key, $value);
                 }
 
                 $body = $streamBuilder->build();

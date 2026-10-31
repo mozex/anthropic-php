@@ -317,7 +317,7 @@ $messages = Mcp::messages($prompt['messages']);
 $block = Mcp::resourceToContent($resource, ['cache_control' => ['type' => 'ephemeral']]);
 ```
 
-`Mcp::content()` converts one content item, and `Mcp::message()` one message. To let the API call a public MCP server itself, with no client in your code, use the [MCP connector](./server-tools.md#mcp-connector).
+`Mcp::content()` converts one content item, `Mcp::message()` one message, and `Mcp::resourceToFile()` a resource into an `Upload` for `files()->upload()`, named by its URI. To let the API call a public MCP server itself, with no client in your code, use the [MCP connector](./server-tools.md#mcp-connector).
 
 ## Reading tool calls
 

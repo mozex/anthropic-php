@@ -157,7 +157,7 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-Global and per-request combine. If you set `anthropic-beta: interleaved-thinking-2025-05-14` globally and pass `betas: ['files-api-2025-04-14']` on one call, that call sends both, de-duplicated.
+Global and per-request combine. If you set `anthropic-beta: interleaved-thinking-2025-05-14` globally and pass `betas: ['extended-cache-ttl-2025-04-11']` on one call, that call sends both, de-duplicated.
 
 Some resources require a specific beta header to work at all. The SDK auto-injects those for you, so you never have to type the version string for the resource you're already using. You only pass `betas` when you want to add additional ones on top.
 

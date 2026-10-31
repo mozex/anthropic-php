@@ -63,8 +63,8 @@ function deletedFileResponse(): array
 }
 
 /**
- * The GA list shape, a page cursor in place of the id cursor; the client still sends the Files beta, whose lists
- * answer with the id cursor.
+ * The GA list shape, a page cursor in place of the id cursor, as the client gets it on every list that doesn't page
+ * with `after_id` or `before_id`.
  *
  * https://platform.claude.com/docs/en/api/files/list
  *

@@ -10,8 +10,7 @@ class FileListResponseFixture
         'data' => [
             FileResponseFixture::ATTRIBUTES,
         ],
-        'first_id' => 'file_011CNha8iCJcU1wXNR6q4V8w',
-        'last_id' => 'file_011CNha8iCJcU1wXNR6q4V8w',
-        'has_more' => false,
+        // the GA API's page; firstId, lastId and hasMore come from it
+        'next_page' => null,
     ];
 }

@@ -38,6 +38,8 @@ arch('resources')->expect('Anthropic\Resources')->toOnlyUse([
     'Anthropic\Contracts',
     'Anthropic\ValueObjects',
     'Anthropic\Exceptions',
+    // the stream downloadStream() hands back
+    'Psr\Http\Message\StreamInterface',
     'Anthropic\Responses',
     // thread() and toolRunner()
     'Anthropic\Threads\MessageThread',
@@ -83,6 +85,7 @@ arch('tools')->expect('Anthropic\Tools')->toOnlyUse([
     'Anthropic\Exceptions\ToolError',
     'Anthropic\Exceptions\ToolsetException',
     'Anthropic\Exceptions\UnsupportedMcpValueException',
+    'Anthropic\ValueObjects\Upload',
     'Anthropic\Responses\Messages\CreateResponseContent',
     'Anthropic\Schema',
     // the runner's spans

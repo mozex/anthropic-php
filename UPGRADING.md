@@ -1,5 +1,15 @@
 # Upgrading
 
+## To 1.19.0
+
+### Files Calls Go Out On The GA API
+
+**Likelihood Of Impact: Low**
+
+The Files calls no longer send the `files-api-2025-04-14` beta header, except a list that pages with `after_id` or `before_id`, which only the beta takes. A list answers on the GA shape: `nextPage` holds the next page's `page`, `firstId`, `lastId` and `hasMore` are filled from the page's files and `nextPage`, so code reading them keeps working, and `iterate()` follows `nextPage`. If you send the beta on every request (with `withHttpHeader()` or `betas`), take it out: with it, the Files calls keep the beta's shapes, and `expiresAt` stays `null`.
+
+`FileListResponse::fake()` and `FileResponse::fake()` build the GA payloads, so a fake list's `toArray()` has `next_page` and a fake file's has `expires_at`. A test comparing either with a literal array needs the new key.
+
 ## To 1.17.0
 
 ### A Stream Reports When Its Body Runs Out Or Fails

@@ -299,3 +299,19 @@ test('the token never shows in a dump or a stack trace, and survives a queue', f
         ->and((new McpServer('https://example-server.modelcontextprotocol.io/sse', 'example-mcp', ' '))->toArray())->not->toHaveKey('authorization_token')
         ->and(unserialize(serialize(new McpServer('https://example-server.modelcontextprotocol.io/sse', 'example-mcp')))->toArray())->not->toHaveKey('authorization_token');
 });
+
+test('a resource becomes a file to upload, named by its URI and typed by its MIME type', function () {
+    $file = Mcp::resourceToFile(mcpMainRs());
+    // composed: a blob without a type, at a URI without a path
+    $blob = Mcp::resourceToFile(['contents' => [['uri' => 'resource://example', 'blob' => base64_encode('%PDF-1.4')]]]);
+
+    expect($file->filename)->toBe('main.rs')
+        ->and($file->contentType)->toBe('text/x-rust')
+        ->and((string) $file->stream)->toBe("fn main() {\n    println!(\"Hello world!\");\n}")
+        ->and($blob->filename)->toBe('file')
+        ->and($blob->contentType)->toBeNull()
+        ->and((string) $blob->stream)->toBe('%PDF-1.4')
+        ->and(fn () => Mcp::resourceToFile(['contents' => []]))->toThrow(UnsupportedMcpValueException::class, 'Resource contents array must contain at least one item')
+        ->and(Mcp::resourceToFile(['contents' => ['not an item', ['uri' => 'file:///project/src/main.rs', 'text' => 'fn main() {}']]])->filename)->toBe('main.rs')
+        ->and(fn () => Mcp::resourceToFile(['contents' => [['uri' => 'file:///project/src/main.rs', 'blob' => '#not base64#']]]))->toThrow(UnsupportedMcpValueException::class, 'Resource blob is not valid base64. URI: file:///project/src/main.rs');
+});

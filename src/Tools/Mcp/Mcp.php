@@ -6,6 +6,7 @@ namespace Anthropic\Tools\Mcp;
 
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\UnsupportedMcpValueException;
+use Anthropic\ValueObjects\Upload;
 use Closure;
 
 /**
@@ -146,6 +147,39 @@ class Mcp
         $available = implode(', ', array_filter(array_map(self::mimeType(...), $contents), is_string(...)));
 
         throw new UnsupportedMcpValueException("No supported MIME type found in resource contents. Available: {$available}");
+    }
+
+    /**
+     * A file for `files()->upload()` from a `resources/read` result: its first item, whatever its type, named by its
+     * URI's last part (else `file`), its bytes from its base64 `blob` or its `text`, and its `mimeType` when it has one
+     * (else the API detects it).
+     *
+     * @param  array<array-key, mixed>  $result
+     */
+    public static function resourceToFile(array $result): Upload
+    {
+        $contents = array_values(array_filter(is_array($result['contents'] ?? null) ? $result['contents'] : [], is_array(...)));
+        $resource = $contents[0] ?? null;
+
+        if (! is_array($resource)) {
+            throw new UnsupportedMcpValueException('Resource contents array must contain at least one item');
+        }
+
+        $uri = self::string($resource, 'uri');
+        $path = parse_url($uri, PHP_URL_PATH);
+        $name = is_string($path) && basename($path) !== '' ? basename($path) : 'file';
+
+        $bytes = match (true) {
+            is_string($resource['blob'] ?? null) => base64_decode($resource['blob'], true),
+            is_string($resource['text'] ?? null) => $resource['text'],
+            default => throw new UnsupportedMcpValueException("Unsupported resource contents type. URI: {$uri}"),
+        };
+
+        if ($bytes === false) {
+            throw new UnsupportedMcpValueException("Resource blob is not valid base64. URI: {$uri}");
+        }
+
+        return Upload::fromString($bytes, $name, self::mimeType($resource));
     }
 
     /**
