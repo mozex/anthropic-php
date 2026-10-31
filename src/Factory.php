@@ -234,10 +234,10 @@ class Factory
     }
 
     /**
-     * Sends the requests to a platform other than Anthropic's own API: Microsoft Foundry, Claude Platform on AWS or
-     * Claude Models on Google Cloud. Its API root, credential and workspace replace the factory's base URI, API key,
-     * auth token and workspace, whenever they were set, so no first-party credential reaches its host; its request
-     * step runs after every middleware of yours.
+     * Sends the requests to a platform other than Anthropic's own API: Microsoft Foundry, Claude Platform on AWS, Amazon
+     * Bedrock (its Messages endpoint or InvokeModel) or Claude Models on Google Cloud (Anthropic or Google managed). Its
+     * API root, credential and workspace replace the factory's base URI, API key, auth token and workspace, whenever they
+     * were set, so no first-party credential reaches its host; its request step runs after every middleware of yours.
      */
     public function withPlatform(Platform $platform): self
     {

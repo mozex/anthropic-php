@@ -22,6 +22,7 @@
         "psr/http-message": "^1.1.0|^2.0.0"
     },
     "require-dev": {
+        "aws/aws-sdk-php": "^3.402.5",
         "google/auth": "^1.55.3",
         "guzzlehttp/guzzle": "^7.10.0",
         "guzzlehttp/psr7": "^2.8.0",
@@ -40,6 +41,7 @@
         "symfony/var-dumper": "^7.3.5"
     },
     "suggest": {
+        "aws/aws-sdk-php": "To sign requests to Claude Platform on AWS and Amazon Bedrock with AWS credentials",
         "google/auth": "To authenticate Claude Models on Google Cloud with application default credentials",
         "open-telemetry/api": "To trace each request with the OpenTelemetryMiddleware",
         "psr/log": "To log each request and response with Factory::withLogger()"

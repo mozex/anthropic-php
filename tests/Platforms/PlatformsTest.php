@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Anthropic\Client;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Platforms\Aws;
 use Anthropic\Platforms\Foundry;
@@ -10,79 +9,12 @@ use Anthropic\Platforms\GoogleCloud;
 use Anthropic\Platforms\Platform;
 use Google\Auth\FetchAuthTokenInterface;
 use Google\Auth\ProjectIdProviderInterface;
-use GuzzleHttp\Client as GuzzleClient;
-use GuzzleHttp\Handler\MockHandler;
-use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 
 // The resource, region, project and workspace are the platform pages' examples; the keys and tokens are composed.
-
-/**
- * A Guzzle mock that answers in order, keeping every request in `$history`.
- *
- * @param  array<int, array<string, mixed>>  $history
- */
-function platformHttp(array &$history, ResponseInterface ...$responses): GuzzleClient
-{
-    $stack = HandlerStack::create(new MockHandler($responses));
-    $stack->push(Middleware::history($history));
-
-    return new GuzzleClient(['handler' => $stack]);
-}
-
-/**
- * A client on the platform over `platformHttp()`; a first-party key, token, workspace and base URI are set too, to show
- * the platform replaces them.
- *
- * @param  array<int, array<string, mixed>>  $history
- */
-function platformClient(Platform $platform, array &$history, ResponseInterface ...$responses): Client
-{
-    $http = platformHttp($history, ...$responses);
-
-    return Anthropic::factory()
-        ->withApiKey('sk-ant-first-party')
-        ->withAuthToken('first-party-token')
-        ->withWorkspaceId('wrkspc_first_party')
-        ->withBaseUri('api.anthropic.com/v1')
-        ->withPlatform($platform)
-        ->withHttpClient($http)
-        ->withStreamHandler(fn (RequestInterface $request): ResponseInterface => $http->sendRequest($request))
-        ->withMaxRetries(2)
-        ->withRetrySleep(fn (int $milliseconds) => null)
-        ->make();
-}
-
-/**
- * A Messages answer with the platform's headers.
- *
- * @param  array<string, string>  $headers
- */
-function platformAnswer(array $headers = []): Response
-{
-    return new Response(200, ['Content-Type' => 'application/json', ...$headers], json_encode(messagesCompletion()));
-}
-
-/**
- * A user profile list, an organization route's answer.
- */
-function platformProfileList(): Response
-{
-    return new Response(200, ['Content-Type' => 'application/json'], userProfilesDocsExamples()['profile list']);
-}
-
-/**
- * The Messages call every platform test sends.
- *
- * @return array<string, mixed>
- */
-function platformMessage(string $model = 'claude-opus-5-5'): array
-{
-    return ['model' => $model, 'max_tokens' => 1024, 'messages' => [['role' => 'user', 'content' => 'Hello, Claude']]];
-}
 
 test('Foundry sends to its resource with the Azure key, never a first-party credential, and reads apim-request-id', function () {
     $history = [];
@@ -204,7 +136,7 @@ test('Claude Platform on AWS sends to its region with the API key and the worksp
         ->and($second->meta()->requestId)->toBe('aws-2');
 });
 
-test('Claude Platform on AWS refuses an action URL before sending it, without retrying, and needs its workspace, key and region', function () {
+test('Claude Platform on AWS refuses an action URL before sending it, without retrying, and needs its workspace, its region, and a key or a whole AWS key pair', function () {
     $history = [];
     $client = platformClient(new Aws(apiKey: 'aws-key', workspaceId: 'wrkspc_01AbCdEf23GhIj', region: 'us-west-2'), $history, platformAnswer());
 
@@ -212,7 +144,8 @@ test('Claude Platform on AWS refuses an action URL before sending it, without re
         ->toThrow(InvalidArgumentException::class, 'Claude Platform on AWS serves no user profile action URLs')
         ->and($history)->toBe([])
         ->and(fn () => new Aws(apiKey: 'aws-key', region: 'us-west-2'))->toThrow(InvalidArgumentException::class, 'ANTHROPIC_AWS_WORKSPACE_ID')
-        ->and(fn () => new Aws(workspaceId: 'wrkspc_01AbCdEf23GhIj', region: 'us-west-2'))->toThrow(InvalidArgumentException::class, 'ANTHROPIC_AWS_API_KEY')
+        ->and(fn () => new Aws(workspaceId: 'wrkspc_01AbCdEf23GhIj', region: 'us-west-2', awsAccessKey: 'AKIDEXAMPLE'))->toThrow(InvalidArgumentException::class, 'both an AWS access key ID and its secret access key')
+        ->and(fn () => new Aws(workspaceId: 'wrkspc_01AbCdEf23GhIj', baseUrl: 'https://aws-proxy.example.com'))->toThrow(InvalidArgumentException::class, 'its region to sign with AWS credentials')
         ->and(fn () => new Aws(apiKey: 'aws-key', workspaceId: 'wrkspc_01AbCdEf23GhIj'))->toThrow(InvalidArgumentException::class, 'AWS_REGION');
 });
 
@@ -419,48 +352,6 @@ test('a stream comes back through every platform', function (Platform $platform)
     'Claude Platform on AWS' => [fn () => new Aws(apiKey: 'aws-key', workspaceId: 'wrkspc_01AbCdEf23GhIj', region: 'us-west-2')],
     'Claude Models on Google Cloud' => [fn () => new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', tokenProvider: fn (): string => 'google-token')],
 ]);
-
-/**
- * Runs the callback with only the given platform variables set, then puts the environment back.
- *
- * @param  array<string, string>  $values
- */
-function withPlatformEnvironment(array $values, Closure $callback): mixed
-{
-    $names = ['ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_RESOURCE', 'ANTHROPIC_FOUNDRY_BASE_URL', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_AWS_WORKSPACE_ID', 'ANTHROPIC_AWS_BASE_URL', 'AWS_REGION', 'AWS_DEFAULT_REGION', 'ANTHROPIC_GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT', 'ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID', 'ANTHROPIC_GOOGLE_CLOUD_LOCATION', 'ANTHROPIC_GOOGLE_CLOUD_BASE_URL'];
-    $saved = [];
-
-    foreach ($names as $name) {
-        $saved[$name] = [$_ENV[$name] ?? null, $_SERVER[$name] ?? null, getenv($name)];
-        unset($_ENV[$name], $_SERVER[$name]);
-        putenv($name);
-    }
-
-    try {
-        foreach ($values as $name => $value) {
-            $_ENV[$name] = $value;
-        }
-
-        return $callback();
-    } finally {
-        foreach ($saved as $name => [$env, $server, $process]) {
-            unset($_ENV[$name], $_SERVER[$name]);
-            putenv($name);
-
-            if ($env !== null) {
-                $_ENV[$name] = $env;
-            }
-
-            if ($server !== null) {
-                $_SERVER[$name] = $server;
-            }
-
-            if ($process !== false) {
-                putenv("{$name}={$process}");
-            }
-        }
-    }
-}
 
 test('each platform reads its own environment variables', function () {
     [$foundry, $aws, $google] = withPlatformEnvironment([

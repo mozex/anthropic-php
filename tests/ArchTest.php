@@ -63,9 +63,14 @@ arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
 arch('platforms')->expect('Anthropic\Platforms')->toOnlyUse([
     'Anthropic\Environment',
     'Anthropic\Exceptions\InvalidArgumentException',
+    'Http\Discovery\Psr17Factory',
     'Psr\Http\Message',
     // GoogleAuth only: the suggested google/auth
     'Google\Auth',
+    // AwsSigner only: the suggested aws/aws-sdk-php, its promise, and the trace headers it leaves unsigned
+    'Aws',
+    'GuzzleHttp\Promise\PromiseInterface',
+    'OpenTelemetry\API\Globals',
 ]);
 
 arch('webhooks')->expect('Anthropic\Webhooks')->toOnlyUse([
@@ -154,19 +159,25 @@ arch('anthropic')->expect('Anthropic')->toOnlyUse([
     'Psr\Http\Message\RequestInterface',
     'Psr\Http\Message\ResponseInterface',
     'Psr\Http\Message\StreamInterface',
+    'Psr\Http\Message\UriInterface',
     'Psr\Log\LoggerInterface',
     // withTracing()'s parameter type, which loads nothing
     'OpenTelemetry\API\Trace\TracerInterface',
-])->ignoring(['Anthropic\Testing', 'Anthropic\Middleware\OpenTelemetryMiddleware', 'Anthropic\Tools\ToolRunnerSpans', 'Anthropic\Platforms\GoogleAuth']);
+])->ignoring(['Anthropic\Testing', 'Anthropic\Middleware\OpenTelemetryMiddleware', 'Anthropic\Tools\ToolRunnerSpans', 'Anthropic\Platforms\GoogleAuth', 'Anthropic\Platforms\AwsSigner']);
 
 // google/auth is only suggested: GoogleAuth is the one class that names it, loaded only when no token provider is given.
 arch('google auth')->expect('Google\Auth')->toOnlyBeUsedIn(['Anthropic\Platforms\GoogleAuth']);
+
+// aws/aws-sdk-php is only suggested: AwsSigner is the one class that names it, built only when a request is signed.
+arch('aws sdk')->expect('Aws')->toOnlyBeUsedIn(['Anthropic\Platforms\AwsSigner']);
 
 // open-telemetry/api is only suggested: a class anywhere else that used it would break every app without it. The tool
 // runner names its tracer interface in withTracing()'s signature only, which loads nothing.
 arch('open telemetry')->expect(['OpenTelemetry\API', 'OpenTelemetry\Context'])->toOnlyBeUsedIn([
     'Anthropic\Middleware\OpenTelemetryMiddleware',
     'Anthropic\Tools\ToolRunnerSpans',
+    // the propagator's fields, behind class_exists(), so a signature leaves the trace headers out
+    'Anthropic\Platforms\AwsSigner',
 ])->ignoring('OpenTelemetry\API\Trace\TracerInterface');
 
 arch('the tracer interface')->expect('OpenTelemetry\API\Trace\TracerInterface')->toOnlyBeUsedIn([

@@ -3,7 +3,7 @@ title: Cloud Platforms
 weight: 5
 ---
 
-Claude also runs on Microsoft Foundry, Claude Platform on AWS and Google Cloud. A platform is a setting on the factory: `withPlatform()` points the client at the platform's API root and authenticates every request its way. The client and every resource work as they do against Anthropic's API, as far as the platform serves them.
+Claude also runs on Microsoft Foundry, Claude Platform on AWS, Amazon Bedrock and Google Cloud. A platform is a setting on the factory: `withPlatform()` points the client at the platform's API root and authenticates every request its way. The client and every resource work as they do against Anthropic's API, as far as the platform serves them.
 
 ```php
 use Anthropic\Platforms\Foundry;
@@ -21,6 +21,15 @@ $response = $client->messages()->create([
 
 The platform's URL, credential and workspace replace the factory's base URI, API key, auth token and workspace, wherever you set them, along with any `x-api-key`, `Authorization` or `anthropic-workspace-id` header you added, and each platform takes the credential header it doesn't use off every request (one in `withOptions()`'s `headers` too), so an Anthropic key never reaches the platform's host. Everything else on the factory still applies: headers, timeouts, retries, middleware (a platform's own request step runs after yours, on the request as it's sent).
 
+| Platform | Class | Credential |
+|----------|-------|------------|
+| Microsoft Foundry | `Foundry` | Azure API key, Entra ID token or token provider |
+| Claude Platform on AWS | `Aws` | API key or AWS credentials |
+| Claude in Amazon Bedrock | `BedrockMantle` | Bedrock bearer token or AWS credentials |
+| Claude on Amazon Bedrock (`InvokeModel`) | `Bedrock` | Bedrock bearer token or AWS credentials |
+| Google Cloud (Anthropic managed) | `GoogleCloud` | Google access token |
+| Google Cloud (Google managed) | `Vertex` | Google access token |
+
 ## Microsoft Foundry
 
 ```php
@@ -35,6 +44,20 @@ Pass one credential: the resource's Azure API key (sent as `x-api-key`), a Micro
 
 A request's `model` is the deployment's name. Foundry serves no Models API and no Message Batches, so `models()` and `batches()` calls fail there. Responses carry Azure's `apim-request-id` beside Anthropic's `request-id`: Microsoft's support asks for both, so log `$response->meta()->custom->headers['apim-request-id']` with `requestId`.
 
+## Signing with AWS credentials
+
+The three AWS platforms take a key or token, or sign each request with AWS credentials (Signature Version 4) when you pass none. Signing goes through the [AWS SDK for PHP](https://github.com/aws/aws-sdk-php), which you install yourself: `composer require aws/aws-sdk-php`. Without it, a key still works, and a platform built to sign throws, asking for the package.
+
+```php
+use Anthropic\Platforms\BedrockMantle;
+
+new BedrockMantle(region: 'us-east-1', awsAccessKey: $accessKeyId, awsSecretAccessKey: $secretAccessKey, awsSessionToken: $sessionToken);
+new BedrockMantle(region: 'us-east-1', awsProfile: 'my-profile'); // an SSO profile, or one in ~/.aws/credentials
+new BedrockMantle(region: 'us-east-1'); // the SDK's default chain: AWS_ACCESS_KEY_ID, the config files, an instance or container role
+```
+
+Signing needs the region, even beside a base URL of your own (InvokeModel's `Bedrock` falls back to `us-east-1`, as the official SDK does). Every attempt is signed again as it's sent, after any change the platform makes to the request, and the trace context headers (`traceparent`, `tracestate`, `baggage`) are left out of the signature, so a proxy that rewrites them doesn't break it.
+
 ## Claude Platform on AWS
 
 ```php
@@ -44,9 +67,35 @@ new Aws(apiKey: $awsKey, workspaceId: 'wrkspc_01AbCdEf23GhIj', region: 'us-west-
 Aws::fromEnvironment(); // ANTHROPIC_AWS_API_KEY, ANTHROPIC_AWS_WORKSPACE_ID, AWS_REGION (or AWS_DEFAULT_REGION), ANTHROPIC_AWS_BASE_URL
 ```
 
-Requests go to `https://aws-external-anthropic.{region}.api.aws` with the API key from the AWS console as `Authorization: Bearer`. Every request names its workspace in `anthropic-workspace-id`; `withOptions(['workspace_id' => ...])` sends another for one request. The API key and the workspace are required, and so is the region, unless a `baseUrl` replaces it. Responses carry AWS's `x-amzn-requestid` (the ID AWS support asks for) beside Anthropic's `request-id`, which `requestId` reads first; the AWS one stays in `$response->meta()->custom`.
+Requests go to `https://aws-external-anthropic.{region}.api.aws` with the API key from the AWS console as `Authorization: Bearer`, or signed for the `aws-external-anthropic` service without one. Every request names its workspace in `anthropic-workspace-id`; `withOptions(['workspace_id' => ...])` sends another for one request. The workspace is required, and so is the region, unless a `baseUrl` replaces it and an API key is given. Responses carry AWS's `x-amzn-requestid` (the ID AWS support asks for) beside Anthropic's `request-id`, which `requestId` reads first; the AWS one stays in `$response->meta()->custom`.
 
 The gateway serves no user profile action URLs, so `createActionUrl()` throws before anything is sent. Create those with a client of the Claude API.
+
+## Claude in Amazon Bedrock
+
+```php
+use Anthropic\Platforms\BedrockMantle;
+
+new BedrockMantle(apiKey: $bearerToken, region: 'us-east-1');
+BedrockMantle::fromEnvironment(); // AWS_BEARER_TOKEN_BEDROCK (or ANTHROPIC_AWS_API_KEY), AWS_REGION, ANTHROPIC_BEDROCK_MANTLE_BASE_URL
+
+$client->messages()->create(['model' => 'anthropic.claude-opus-5-5', ...]);
+```
+
+Bedrock's Messages API endpoint, `https://bedrock-mantle.{region}.api.aws/anthropic`, takes the same requests and streams the same events as Anthropic's API. Model IDs carry the `anthropic.` prefix. A short-term bearer token goes in `x-api-key`, as the Bedrock page says to send it; without one, requests are signed for the `bedrock-mantle` service.
+
+## Claude on Amazon Bedrock (InvokeModel)
+
+```php
+use Anthropic\Platforms\Bedrock;
+
+new Bedrock(apiKey: $bearerToken, region: 'us-west-2');
+Bedrock::fromEnvironment(); // AWS_BEARER_TOKEN_BEDROCK, AWS_REGION (else us-east-1), ANTHROPIC_BEDROCK_BASE_URL
+
+$client->messages()->create(['model' => 'global.anthropic.claude-opus-4-6-v1', ...]);
+```
+
+The earlier Bedrock integration, for the ARN-versioned model IDs, at `https://bedrock-runtime.{region}.amazonaws.com`. It serves Messages and token counting only; any other call throws before it's sent. The client reshapes each request as `InvokeModel` takes it: the model moves into the path, the `anthropic-beta` header into the body's `anthropic_beta`, and the body gets `anthropic_version: bedrock-2023-05-31` (or the API version you set with `withApiVersion()`). A stream's AWS event stream frames come back as the Messages API's events, so `createStreamed()`, `finalMessage()` and the rest work as usual, and a Bedrock exception mid-stream throws the matching exception (`throttlingException` a `RateLimitException`). A bearer token goes as `Authorization: Bearer`; without one, requests are signed for the `bedrock` service.
 
 ## Google Cloud (Anthropic managed)
 
@@ -61,6 +110,24 @@ Each request carries a Google access token as `Authorization: Bearer`, never an 
 
 A workspace's requests go to `https://claude.googleapis.com/v1/projects/{project}/locations/{location}/workspaces/{workspace}/invoke`, and the organization's (`organizations/...`, `user_profiles`) to the project's `claudeOrganization/invoke` route, so one client reaches both. `withOptions(['workspace_id' => ...])` sends one request to another workspace's route, and without a workspace, the platform's or the request's, only the organization's routes work. The workspace is in the URL, so the `anthropic-workspace-id` header never goes out. The location defaults to `global`. A `baseUrl` of your own takes every route as it is, so a request's `workspace_id` throws there rather than going to the wrong workspace.
 
+## Google Cloud (Google managed)
+
+```php
+use Anthropic\Platforms\Vertex;
+
+new Vertex(region: 'global', project: 'MY_PROJECT_ID'); // google/auth's application default credentials
+new Vertex(region: 'us-east5', project: 'MY_PROJECT_ID', tokenProvider: fn () => $accessToken);
+Vertex::fromEnvironment(); // CLOUD_ML_REGION, GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT), ANTHROPIC_VERTEX_BASE_URL
+
+$client->messages()->create(['model' => 'claude-opus-5-5', ...]);
+```
+
+Google's Agent Platform endpoint for the region: `global` goes to `aiplatform.googleapis.com`, `us` and `eu` to their multi-region hosts, any other region to `{region}-aiplatform.googleapis.com`. The token comes as on the Anthropic managed platform above. It serves Messages and token counting only. The model moves into the path (`:rawPredict`, or `:streamRawPredict` for a stream) and the body gets `anthropic_version: vertex-2023-10-16`, or the API version you set.
+
+## Message threads
+
+Bedrock's `InvokeModel` and Google managed Vertex don't thread messages. A threaded request there gets the same `thread_unsupported_request` error the API gives, without being sent, so a thread built with `continueUnthreaded: true` goes on without one, and the tool runner, which builds its thread that way, runs as usual.
+
 ---
 
-For what each platform serves, see Anthropic's pages on [Microsoft Foundry](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry), [Claude Platform on AWS](https://platform.claude.com/docs/en/build-with-claude/claude-platform-on-aws) and [Google Cloud (Anthropic managed)](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/anthropic-managed).
+For what each platform serves, see Anthropic's pages on [Microsoft Foundry](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry), [Claude Platform on AWS](https://platform.claude.com/docs/en/build-with-claude/claude-platform-on-aws), [Claude in Amazon Bedrock](https://platform.claude.com/docs/en/build-with-claude/claude-in-amazon-bedrock), [Claude on Amazon Bedrock (InvokeModel)](https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy), [Google Cloud (Anthropic managed)](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/anthropic-managed) and [Google Cloud (Google managed)](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed).

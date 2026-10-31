@@ -1,0 +1,229 @@
+<?php
+
+declare(strict_types=1);
+
+use Anthropic\Exceptions\BadRequestException;
+use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Platforms\Bedrock;
+use Anthropic\Platforms\BedrockMantle;
+use Anthropic\Platforms\Vertex;
+use GuzzleHttp\Psr7\Response;
+
+// The regions, projects and model IDs are the Bedrock and Google managed pages' examples; the tokens are composed.
+
+/**
+ * The JSON a sent request carried, objects kept as objects.
+ *
+ * @param  array<int, array<string, mixed>>  $history
+ */
+function sentBody(array $history, int $index = 0): stdClass
+{
+    return json_decode((string) sentRequest($history, $index)->getBody(), flags: JSON_THROW_ON_ERROR);
+}
+
+test('Bedrock\'s InvokeModel takes the model in its path and the version and betas in its body', function () {
+    $history = [];
+    $client = platformClient(new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'), $history, platformAnswer(['x-amzn-requestid' => 'aws-1']));
+
+    $response = $client->messages()->create([
+        ...platformMessage('us.anthropic.claude-sonnet-4-5-20250929-v1:0'),
+        'betas' => ['context-1m-2025-08-07'],
+        // an empty object stays one
+        'tools' => [['name' => 'get_time', 'description' => 'The current time', 'input_schema' => ['type' => 'object', 'properties' => new ArrayObject]]],
+    ]);
+    $request = sentRequest($history);
+    $body = sentBody($history);
+
+    expect((string) $request->getUri())->toBe('https://bedrock-runtime.us-west-2.amazonaws.com/model/us.anthropic.claude-sonnet-4-5-20250929-v1:0/invoke')
+        ->and($request->getHeaderLine('Authorization'))->toBe('Bearer bedrock-token')
+        ->and($request->getHeaderLine('X-Amzn-Bedrock-Accept'))->toBe('application/json')
+        ->and($request->hasHeader('anthropic-version'))->toBeFalse()
+        ->and($request->hasHeader('anthropic-beta'))->toBeFalse()
+        ->and($request->hasHeader('anthropic-workspace-id'))->toBeFalse()
+        ->and($request->hasHeader('x-api-key'))->toBeFalse()
+        ->and(property_exists($body, 'model'))->toBeFalse()
+        ->and($body->anthropic_version)->toBe('bedrock-2023-05-31')
+        ->and($body->anthropic_beta)->toBe(['context-1m-2025-08-07'])
+        ->and(json_encode($body->tools[0]->input_schema->properties))->toBe('{}')
+        ->and($response->meta()->requestId)->toBe('aws-1');
+});
+
+test('Bedrock and Vertex drop the first-party headers and the beta query, keep any other query, and take a base URL without a scheme', function (Closure $platform, string $path) {
+    $history = [];
+    $client = Anthropic::factory()
+        ->withPlatform($platform())
+        ->withQueryParam('beta', 'true')
+        ->withQueryParam('trace', 'on')
+        ->withHttpClient(platformHttp($history, platformAnswer()))
+        ->make();
+
+    $client->withOptions(['workspace_id' => 'wrkspc_01AbCdEf23GhIj', 'user_profile_id' => 'uprof_011CZkZCu8hGbp5mYRQgUmz9'])->messages()->create(platformMessage('global.anthropic.claude-opus-4-6-v1'));
+    $request = sentRequest($history);
+
+    expect($request->getUri()->getPath())->toBe($path)
+        ->and($request->getUri()->getQuery())->toBe('trace=on')
+        ->and($request->hasHeader('anthropic-workspace-id'))->toBeFalse()
+        ->and($request->hasHeader('anthropic-user-profile-id'))->toBe(str_contains($path, 'publishers'));
+})->with([
+    // composed: proxies of your own, written as the factory's withBaseUri() takes a host
+    'Bedrock' => [fn () => new Bedrock(apiKey: 'bedrock-token', baseUrl: 'bedrock-proxy.example.com'), '/model/global.anthropic.claude-opus-4-6-v1/invoke'],
+    'Vertex' => [fn () => new Vertex(region: 'global', project: 'MY_PROJECT_ID', baseUrl: 'vertex-proxy.example.com/v1', tokenProvider: fn (): string => 'google-token'), '/v1/projects/MY_PROJECT_ID/locations/global/publishers/anthropic/models/global.anthropic.claude-opus-4-6-v1:rawPredict'],
+]);
+
+test('Bedrock streams through invoke-with-response-stream, its event stream read as the Messages events', function () {
+    $history = [];
+    $events = (string) file_get_contents(__DIR__.'/../Helpers/Streams/MessagesCompletionCreate.txt');
+    $client = platformClient(new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'), $history, new Response(200, ['Content-Type' => 'application/vnd.amazon.eventstream'], bedrockEventStream($events)));
+
+    $stream = $client->messages()->createStreamed(platformMessage('global.anthropic.claude-opus-4-6-v1'));
+
+    expect($stream->finalText())->not->toBe('')
+        ->and((string) sentRequest($history)->getUri())->toBe('https://bedrock-runtime.us-west-2.amazonaws.com/model/global.anthropic.claude-opus-4-6-v1/invoke-with-response-stream')
+        ->and(property_exists(sentBody($history), 'stream'))->toBeFalse();
+});
+
+test('Bedrock counts tokens through count-tokens, the body wrapped, the count read back', function () {
+    $history = [];
+    // composed: Bedrock's count, camel-cased
+    $client = platformClient(new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'), $history, new Response(200, ['Content-Type' => 'application/json'], '{"inputTokens":14}'));
+
+    $count = $client->messages()->countTokens(['model' => 'global.anthropic.claude-opus-4-6-v1', 'messages' => [['role' => 'user', 'content' => 'Hello, world']]]);
+    $inner = json_decode(base64_decode(sentBody($history)->input->invokeModel->body), true);
+
+    expect($count->inputTokens)->toBe(14)
+        ->and((string) sentRequest($history)->getUri())->toBe('https://bedrock-runtime.us-west-2.amazonaws.com/model/global.anthropic.claude-opus-4-6-v1/count-tokens')
+        ->and($inner)->toBe(['messages' => [['role' => 'user', 'content' => 'Hello, world']], 'anthropic_version' => 'bedrock-2023-05-31', 'max_tokens' => 1024]);
+});
+
+test('Bedrock sends another API version when one is set, and keeps a version or betas the body names', function () {
+    $history = [];
+    $client = Anthropic::factory()
+        ->withPlatform(new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'))
+        ->withApiVersion('2026-10-21')
+        ->withHttpHeader('anthropic-beta', 'context-1m-2025-08-07')
+        ->withHttpClient(platformHttp($history, platformAnswer(), platformAnswer()))
+        ->make();
+
+    $client->messages()->create(platformMessage('global.anthropic.claude-opus-4-6-v1'));
+    $client->messages()->create([...platformMessage('global.anthropic.claude-opus-4-6-v1'), 'anthropic_version' => 'bedrock-2023-05-31', 'anthropic_beta' => [], 'thread' => null]);
+
+    expect(sentBody($history)->anthropic_version)->toBe('2026-10-21')
+        ->and(sentBody($history, 1)->anthropic_version)->toBe('bedrock-2023-05-31')
+        ->and(sentBody($history, 1)->anthropic_beta)->toBe([])
+        // a null thread isn't sent
+        ->and(property_exists(sentBody($history, 1), 'thread'))->toBeFalse();
+});
+
+test('Bedrock and Vertex refuse what they don\'t serve, and answer a threaded request as the API does, sending nothing', function (Closure $platform, string $name) {
+    $history = [];
+    $client = platformClient($platform(), $history, platformAnswer());
+
+    expect(fn () => $client->models()->list())->toThrow(InvalidArgumentException::class, "{$name} serves Messages and token counting only, so models can't go")
+        ->and(fn () => $client->messages()->thread(platformMessage('claude-opus-4-1@20250805'))->send())->toThrow(BadRequestException::class, "Message threads are not available on {$name}.")
+        ->and($history)->toBe([]);
+
+    // a thread built to go on unthreaded, as the tool runner builds its own, does
+    $reply = $client->messages()->thread(platformMessage('claude-opus-4-1@20250805'), continueUnthreaded: true)->send();
+
+    expect($reply->id)->toBe(messagesCompletion()['id'])
+        ->and($history)->toHaveCount(1)
+        ->and(property_exists(sentBody($history), 'thread'))->toBeFalse();
+})->with([
+    'Bedrock' => [fn () => new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'), 'Claude on Amazon Bedrock'],
+    'Vertex' => [fn () => new Vertex(region: 'global', project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token'), 'Claude Models on Google Cloud (Google managed)'],
+]);
+
+test('Claude in Amazon Bedrock sends the bearer token in x-api-key to its Messages endpoint', function () {
+    $history = [];
+    $client = platformClient(new BedrockMantle(apiKey: 'bedrock-token', region: 'us-east-1'), $history, platformAnswer());
+
+    $client->withOptions(['headers' => ['Authorization' => 'Bearer sk-ant-first-party']])->messages()->create(platformMessage('anthropic.claude-opus-5-5'));
+    $request = sentRequest($history);
+
+    expect((string) $request->getUri())->toBe('https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages')
+        ->and($request->getHeaderLine('x-api-key'))->toBe('bedrock-token')
+        ->and($request->hasHeader('Authorization'))->toBeFalse()
+        ->and($request->getHeaderLine('anthropic-version'))->toBe('2023-06-01')
+        ->and(sentBody($history)->model)->toBe('anthropic.claude-opus-5-5');
+});
+
+test('Vertex takes the model in its rawPredict path and the version in its body, by region', function (string $region, string $url) {
+    $history = [];
+    $client = platformClient(new Vertex(region: $region, project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token'), $history, platformAnswer());
+
+    $client->messages()->create(platformMessage());
+    $request = sentRequest($history);
+
+    expect((string) $request->getUri())->toBe($url)
+        ->and($request->getHeaderLine('Authorization'))->toBe('Bearer google-token')
+        ->and($request->hasHeader('anthropic-version'))->toBeFalse()
+        ->and($request->hasHeader('x-api-key'))->toBeFalse()
+        ->and(property_exists(sentBody($history), 'model'))->toBeFalse()
+        ->and(sentBody($history)->anthropic_version)->toBe('vertex-2023-10-16');
+})->with([
+    'global' => ['global', 'https://aiplatform.googleapis.com/v1/projects/MY_PROJECT_ID/locations/global/publishers/anthropic/models/claude-opus-5-5:rawPredict'],
+    'multi-region' => ['us', 'https://aiplatform.us.rep.googleapis.com/v1/projects/MY_PROJECT_ID/locations/us/publishers/anthropic/models/claude-opus-5-5:rawPredict'],
+    'regional' => ['us-east5', 'https://us-east5-aiplatform.googleapis.com/v1/projects/MY_PROJECT_ID/locations/us-east5/publishers/anthropic/models/claude-opus-5-5:rawPredict'],
+]);
+
+test('Vertex streams through streamRawPredict, keeps a model ID\'s @, and counts tokens with the model in the body', function () {
+    $history = [];
+    $client = platformClient(new Vertex(region: 'global', project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token'), $history,
+        new Response(200, ['Content-Type' => 'text/event-stream'], (string) file_get_contents(__DIR__.'/../Helpers/Streams/MessagesCompletionCreate.txt')),
+        // composed: a count
+        new Response(200, ['Content-Type' => 'application/json'], '{"input_tokens":14}'),
+    );
+
+    $stream = $client->messages()->createStreamed(platformMessage('claude-opus-4-1@20250805'));
+    $stream->finalMessage();
+    $count = $client->messages()->countTokens(['model' => 'claude-opus-4-1@20250805', 'messages' => [['role' => 'user', 'content' => 'Hey Claude!']]]);
+
+    expect((string) sentRequest($history)->getUri())->toBe('https://aiplatform.googleapis.com/v1/projects/MY_PROJECT_ID/locations/global/publishers/anthropic/models/claude-opus-4-1@20250805:streamRawPredict')
+        ->and(sentBody($history)->stream)->toBeTrue()
+        ->and((string) sentRequest($history, 1)->getUri())->toBe('https://aiplatform.googleapis.com/v1/projects/MY_PROJECT_ID/locations/global/publishers/anthropic/models/count-tokens:rawPredict')
+        ->and(sentBody($history, 1)->model)->toBe('claude-opus-4-1@20250805')
+        ->and(sentBody($history, 1)->anthropic_version)->toBe('vertex-2023-10-16')
+        ->and($count->inputTokens)->toBe(14);
+});
+
+test('the new platforms read their environment variables, and refuse what they can\'t build', function () {
+    [$bedrock, $mantle, $vertex] = withPlatformEnvironment([
+        'AWS_BEARER_TOKEN_BEDROCK' => 'bedrock-token',
+        'AWS_REGION' => 'us-west-2',
+        'CLOUD_ML_REGION' => 'us-east5',
+        'GCLOUD_PROJECT' => 'MY_PROJECT_ID',
+    ], fn (): array => [Bedrock::fromEnvironment(), BedrockMantle::fromEnvironment(), Vertex::fromEnvironment(tokenProvider: fn (): string => 'google-token')]);
+
+    // composed: proxies of your own
+    [$bedrockUrl, $mantleUrl, $vertexUrl, $mantleKey] = withPlatformEnvironment([
+        'ANTHROPIC_AWS_API_KEY' => 'aws-key',
+        'AWS_BEARER_TOKEN_BEDROCK' => 'bedrock-token',
+        'ANTHROPIC_BEDROCK_BASE_URL' => 'https://bedrock-proxy.example.com',
+        'ANTHROPIC_BEDROCK_MANTLE_BASE_URL' => 'https://mantle-proxy.example.com/anthropic',
+        'ANTHROPIC_VERTEX_BASE_URL' => 'https://vertex-proxy.example.com/v1',
+        'CLOUD_ML_REGION' => 'global',
+        'GOOGLE_CLOUD_PROJECT' => 'MY_PROJECT_ID',
+    ], fn (): array => [
+        Bedrock::fromEnvironment(),
+        BedrockMantle::fromEnvironment(),
+        Vertex::fromEnvironment(tokenProvider: fn (): string => 'google-token'),
+        // ANTHROPIC_AWS_API_KEY after AWS_BEARER_TOKEN_BEDROCK
+        withPlatformEnvironment(['ANTHROPIC_AWS_API_KEY' => 'aws-key', 'AWS_REGION' => 'us-east-1'], fn (): BedrockMantle => BedrockMantle::fromEnvironment()),
+    ]);
+
+    expect($bedrock->baseUri())->toBe('https://bedrock-runtime.us-west-2.amazonaws.com')
+        ->and($bedrock->headers())->toBe(['Authorization' => 'Bearer bedrock-token'])
+        ->and($mantle->baseUri())->toBe('https://bedrock-mantle.us-west-2.api.aws/anthropic/v1')
+        ->and($mantle->headers())->toBe(['x-api-key' => 'bedrock-token'])
+        ->and($vertex->baseUri())->toBe('https://us-east5-aiplatform.googleapis.com/v1')
+        ->and($bedrockUrl->baseUri())->toBe('https://bedrock-proxy.example.com')
+        ->and($mantleUrl->baseUri())->toBe('https://mantle-proxy.example.com/anthropic/v1')
+        ->and($vertexUrl->baseUri())->toBe('https://vertex-proxy.example.com/v1')
+        ->and($mantleKey->headers())->toBe(['x-api-key' => 'aws-key'])
+        // the official SDK's default region
+        ->and((new Bedrock(apiKey: 'bedrock-token'))->baseUri())->toBe('https://bedrock-runtime.us-east-1.amazonaws.com')
+        ->and(fn () => new BedrockMantle(apiKey: 'bedrock-token'))->toThrow(InvalidArgumentException::class, 'its region or a base URL')
+        ->and(fn () => new Vertex(project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token'))->toThrow(InvalidArgumentException::class, 'CLOUD_ML_REGION')
+        ->and(fn () => new Vertex(region: 'global', tokenProvider: fn (): string => 'google-token'))->toThrow(InvalidArgumentException::class, 'GOOGLE_CLOUD_PROJECT')
+        ->and(fn () => new Vertex(region: 'global', project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token', credentials: new stdClass))->toThrow(InvalidArgumentException::class, 'not both');
+});
