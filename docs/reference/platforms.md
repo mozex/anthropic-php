@@ -56,7 +56,7 @@ new BedrockMantle(region: 'us-east-1', awsProfile: 'my-profile'); // an SSO prof
 new BedrockMantle(region: 'us-east-1'); // the SDK's default chain: AWS_ACCESS_KEY_ID, the config files, an instance or container role
 ```
 
-Signing needs the region, even beside a base URL of your own (InvokeModel's `Bedrock` falls back to `us-east-1`, as the official SDK does). Every attempt is signed again as it's sent, after any change the platform makes to the request, and the trace context headers (`traceparent`, `tracestate`, `baggage`) are left out of the signature, so a proxy that rewrites them doesn't break it.
+Signing needs the region, even beside a base URL of your own. InvokeModel's `Bedrock` finds one without you: `AWS_REGION`, else the region AWS's config file gives the profile it signs with (or the active profile when it signs with none), else `us-east-1`, the official SDK's default. Every attempt is signed again as it's sent, after any change the platform makes to the request, and the trace context headers (`traceparent`, `tracestate`, `baggage`) are left out of the signature, so a proxy that rewrites them doesn't break it.
 
 ## Claude Platform on AWS
 
@@ -90,7 +90,7 @@ Bedrock's Messages API endpoint, `https://bedrock-mantle.{region}.api.aws/anthro
 use Anthropic\Platforms\Bedrock;
 
 new Bedrock(apiKey: $bearerToken, region: 'us-west-2');
-Bedrock::fromEnvironment(); // AWS_BEARER_TOKEN_BEDROCK, AWS_REGION (else us-east-1), ANTHROPIC_BEDROCK_BASE_URL
+Bedrock::fromEnvironment(); // AWS_BEARER_TOKEN_BEDROCK, AWS_REGION or AWS_DEFAULT_REGION (else AWS's config file, else us-east-1), ANTHROPIC_BEDROCK_BASE_URL
 
 $client->messages()->create(['model' => 'global.anthropic.claude-opus-4-6-v1', ...]);
 ```

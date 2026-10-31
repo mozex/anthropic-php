@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic\Platforms;
 
 use Anthropic\Exceptions\InvalidArgumentException;
+use Aws\Configuration\ConfigurationResolver;
 use Aws\Credentials\CredentialProvider;
 use Aws\Credentials\Credentials;
 use Aws\Credentials\CredentialsInterface;
@@ -74,6 +75,24 @@ class AwsSigner
         };
 
         return new self(new SignatureV4($service, trim($region)), $credentials(...));
+    }
+
+    /**
+     * The region AWS's own configuration names (`AWS_REGION`, else the config file's for the given profile, or for the
+     * active one without), the environment first, as AWS documents its settings' precedence; null without the AWS SDK
+     * or a region.
+     */
+    public static function configuredRegion(?string $profile = null): ?string
+    {
+        if (! class_exists(ConfigurationResolver::class)) {
+            return null;
+        }
+
+        $region = ConfigurationResolver::env('region', 'string');
+        // the signing profile's, else AWS_PROFILE's or `default`'s
+        $region = is_string($region) && trim($region) !== '' ? $region : ConfigurationResolver::ini('region', 'string', self::filled($profile) ? trim($profile) : null);
+
+        return is_string($region) && trim($region) !== '' ? trim($region) : null;
     }
 
     /**

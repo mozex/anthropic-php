@@ -151,6 +151,8 @@ test('without aws/aws-sdk-php installed, a key still goes and a stream still dec
         $events = "data: {\"type\": \"message_stop\"}\n";
         $body = new Anthropic\Platforms\BedrockStream(GuzzleHttp\Psr7\Utils::streamFor(bedrockEventStream($events)));
         new Anthropic\Platforms\Bedrock(apiKey: 'bedrock-token', region: 'us-west-2');
+        // a bearer token needs no SDK, nor does finding no region
+        echo (new Anthropic\Platforms\Bedrock(apiKey: 'bedrock-token'))->baseUri()."\n";
         echo $body->getContents();
         PHP;
     $file = tempnam(sys_get_temp_dir(), 'platform');
@@ -162,7 +164,7 @@ test('without aws/aws-sdk-php installed, a key still goes and a stream still dec
         unlink($file);
     }
 
-    expect($output)->toBe("Anthropic\\Exceptions\\InvalidArgumentException: Pass Claude Platform on AWS both an AWS access key ID and its secret access key.\nRuntimeException: Claude Platform on AWS needs the aws/aws-sdk-php package to sign with AWS credentials: run `composer require aws/aws-sdk-php`, or pass an API key.\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n");
+    expect($output)->toBe("Anthropic\\Exceptions\\InvalidArgumentException: Pass Claude Platform on AWS both an AWS access key ID and its secret access key.\nRuntimeException: Claude Platform on AWS needs the aws/aws-sdk-php package to sign with AWS credentials: run `composer require aws/aws-sdk-php`, or pass an API key.\nhttps://bedrock-runtime.us-east-1.amazonaws.com\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n");
 });
 
 test('a request\'s own credential header never reaches the new platforms', function (Platform $platform, string $header) {

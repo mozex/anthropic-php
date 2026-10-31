@@ -41,6 +41,7 @@ A community-maintained PHP SDK for the [Anthropic API](https://platform.claude.c
   - [Meta Information](https://mozex.dev/docs/anthropic-php/v1/reference/meta-information)
   - [Testing](https://mozex.dev/docs/anthropic-php/v1/reference/testing)
   - [Cloud Platforms](https://mozex.dev/docs/anthropic-php/v1/reference/platforms)
+  - [Credentials](https://mozex.dev/docs/anthropic-php/v1/reference/credentials)
 
 ## Support This Project
 

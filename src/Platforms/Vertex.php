@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Platforms;
 
+use Anthropic\Credentials\Unauthorized;
 use Anthropic\Environment;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Closure;
@@ -41,6 +42,11 @@ class Vertex extends Platform
     private readonly Closure $token;
 
     /**
+     * The `google/auth` token source, whose kept token a 401 drops; null beside a token provider of yours.
+     */
+    private readonly ?GoogleAuth $auth;
+
+    /**
      * @param  (Closure(): string)|null  $tokenProvider  a Google access token for each request; without one, `google/auth`
      * @param  object|null  $credentials  `google/auth` credentials (a `FetchAuthTokenInterface`), else the application default
      */
@@ -68,6 +74,8 @@ class Vertex extends Platform
             $auth = null;
             $this->token = $tokenProvider;
         }
+
+        $this->auth = $auth;
 
         $project = self::filled($project) ? trim($project) : $auth?->projectId();
 
@@ -120,8 +128,9 @@ class Vertex extends Platform
         $baseUri = $this->baseUri;
         $models = rtrim((string) parse_url($baseUri, PHP_URL_PATH), '/')."/{$this->models}";
         $token = $this->token;
+        $auth = $this->auth;
 
-        return function (RequestInterface $request, Closure $next) use ($baseUri, $models, $token): ResponseInterface {
+        return function (RequestInterface $request, Closure $next) use ($baseUri, $models, $token, $auth): ResponseInterface {
             $route = self::route($request, $baseUri);
             $countTokens = $route === 'messages/count_tokens';
 
@@ -142,8 +151,11 @@ class Vertex extends Platform
                 $request = self::rawPredict($request, $body, $models, $countTokens);
             }
 
+            $request = $request->withoutHeader('x-api-key');
             /** @var Closure(RequestInterface): ResponseInterface $next */
-            return $next(self::withBearerToken($request->withoutHeader('x-api-key'), $token, 'Claude Models on Google Cloud (Google managed)'));
+            $send = fn (RequestInterface $request): ResponseInterface => $next(self::withBearerToken($request, $token, 'Claude Models on Google Cloud (Google managed)'));
+
+            return $auth === null ? $send($request) : Unauthorized::retryOnce($request, $send, $auth->invalidate(...));
         };
     }
 

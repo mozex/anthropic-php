@@ -67,10 +67,26 @@ arch('platforms')->expect('Anthropic\Platforms')->toOnlyUse([
     'Psr\Http\Message',
     // GoogleAuth only: the suggested google/auth
     'Google\Auth',
+    // a 401 resent with a fresh Google token, and a token endpoint out of reach (GoogleAuth)
+    'Anthropic\Credentials\Unauthorized',
+    'Anthropic\Exceptions\ConnectionException',
+    'GuzzleHttp\Exception\ConnectException',
     // AwsSigner only: the suggested aws/aws-sdk-php, its promise, and the trace headers it leaves unsigned
     'Aws',
     'GuzzleHttp\Promise\PromiseInterface',
     'OpenTelemetry\API\Globals',
+]);
+
+arch('credentials')->expect('Anthropic\Credentials')->toOnlyUse([
+    'Anthropic\Contracts\TokenProviderContract',
+    'Anthropic\Environment',
+    'Anthropic\Exceptions\InvalidArgumentException',
+    'Anthropic\Exceptions\OAuthException',
+    'Anthropic\ValueObjects\AccessToken',
+    'Http\Discovery\Psr17Factory',
+    'Http\Discovery\Psr18ClientDiscovery',
+    'Psr\Http\Client',
+    'Psr\Http\Message',
 ]);
 
 arch('webhooks')->expect('Anthropic\Webhooks')->toOnlyUse([

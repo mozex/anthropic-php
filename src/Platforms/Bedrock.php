@@ -42,15 +42,17 @@ class Bedrock extends Platform
         #[SensitiveParameter] ?string $awsSessionToken = null,
         ?string $awsProfile = null,
     ) {
-        // the official SDK's default region
-        $region = self::filled($region) ? trim($region) : 'us-east-1';
+        // AWS's own configuration (AWS_REGION, then the config file's region for the signing profile, or the active
+        // one) when the SDK is installed, else the official SDK's default region
+        $region = self::filled($region) ? trim($region) : (AwsSigner::configuredRegion($awsProfile) ?? 'us-east-1');
         $this->baseUri = self::filled($baseUrl) ? self::absoluteUrl($baseUrl) : "https://bedrock-runtime.{$region}.amazonaws.com";
         $this->signer = self::filled($apiKey) ? null : AwsSigner::make('Claude on Amazon Bedrock', 'bedrock', $region, $awsAccessKey, $awsSecretAccessKey, $awsSessionToken, $awsProfile);
     }
 
     /**
-     * Reads AWS_BEARER_TOKEN_BEDROCK, ANTHROPIC_BEDROCK_BASE_URL and AWS_REGION (then AWS_DEFAULT_REGION, then
-     * `us-east-1`), each unless given; without a token, the AWS SDK's default chain signs.
+     * Reads AWS_BEARER_TOKEN_BEDROCK, ANTHROPIC_BEDROCK_BASE_URL and AWS_REGION (then AWS_DEFAULT_REGION, then the
+     * region in AWS's config file, then `us-east-1`), each unless given; without a token, the AWS SDK's default chain
+     * signs.
      */
     public static function fromEnvironment(?string $region = null, ?string $baseUrl = null): self
     {

@@ -12,6 +12,27 @@ use Anthropic\ValueObjects\Transporter\QueryParams;
 use Anthropic\ValueObjects\Transporter\Response;
 use Psr\Http\Message\ResponseInterface;
 
+// No test reads or rewrites a real `ant` profile: the credentials' config directory is one of the suite's own that
+// doesn't exist, and no profile or federation variable from the machine running the tests reaches one. A test that needs a
+// profile writes it into a directory of its own.
+(function (): void {
+    foreach (['ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID', 'ANTHROPIC_SERVICE_ACCOUNT_ID', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_WORKSPACE_ID'] as $name) {
+        unset($_ENV[$name], $_SERVER[$name]);
+        putenv($name);
+    }
+
+    $directory = sys_get_temp_dir().'/anthropic-php-tests-'.getmypid().'-config';
+    $_ENV['ANTHROPIC_CONFIG_DIR'] = $_SERVER['ANTHROPIC_CONFIG_DIR'] = $directory;
+    putenv("ANTHROPIC_CONFIG_DIR={$directory}");
+
+    // nor AWS's: its SDK reads ~/.aws/config and ~/.aws/credentials unless these name other files
+    foreach (['AWS_CONFIG_FILE' => 'aws-config', 'AWS_SHARED_CREDENTIALS_FILE' => 'aws-credentials'] as $name => $file) {
+        $path = "{$directory}-{$file}";
+        $_ENV[$name] = $_SERVER[$name] = $path;
+        putenv("{$name}={$path}");
+    }
+})();
+
 function mockClient(string $method, string $resource, array $params, Response|ResponseInterface|string $response, $methodName = 'requestObject', bool $validateParams = true)
 {
     $transporter = Mockery::mock(TransporterContract::class);

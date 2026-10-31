@@ -17,7 +17,7 @@ To configure the client from the environment variables the official SDKs read, u
 $client = Anthropic::fromEnvironment();
 ```
 
-It reads `ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` when no key is set (one credential, as the official SDKs use), `ANTHROPIC_BASE_URL` with the official SDKs' meaning (see [Base URI](#base-uri)), and `ANTHROPIC_CUSTOM_HEADERS`, one `Name: value` header per line. It throws an `InvalidArgumentException` when neither credential is set. `Anthropic::client($apiKey)` stays as it was.
+It reads `ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` when no key is set (one credential, as the official SDKs use), `ANTHROPIC_BASE_URL` with the official SDKs' meaning (see [Base URI](#base-uri)), and `ANTHROPIC_CUSTOM_HEADERS`, one `Name: value` header per line. With neither, it takes the [credentials](./credentials.md) a profile or workload identity federation gives, and throws an `InvalidArgumentException` only when there are none. `Anthropic::client($apiKey)` stays as it was.
 
 When you need to customize anything, use the factory.
 

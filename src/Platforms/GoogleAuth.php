@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Anthropic\Platforms;
 
+use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Google\Auth\ApplicationDefaultCredentials;
 use Google\Auth\FetchAuthTokenInterface;
 use Google\Auth\ProjectIdProviderInterface;
+use GuzzleHttp\Exception\ConnectException;
 use RuntimeException;
 
 /**
@@ -51,7 +53,13 @@ class GoogleAuth
             return $this->token;
         }
 
-        $fetched = $this->credentials()->fetchAuthToken();
+        try {
+            $fetched = $this->credentials()->fetchAuthToken();
+        } catch (ConnectException $exception) {
+            // unreachable token endpoint or metadata server: the client's retries take it up
+            throw new ConnectionException($exception);
+        }
+
         $token = $fetched['access_token'] ?? null;
 
         if (! is_string($token) || $token === '') {
@@ -70,6 +78,15 @@ class GoogleAuth
         };
 
         return $token;
+    }
+
+    /**
+     * Drops the kept token, which the API refused, so the next request fetches another.
+     */
+    public function invalidate(): void
+    {
+        $this->token = null;
+        $this->expiresAt = null;
     }
 
     /**

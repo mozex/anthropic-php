@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Anthropic\Client;
+use Anthropic\Credentials\Credentials;
 use Anthropic\Environment;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\WebhookException;
@@ -22,25 +23,31 @@ class Anthropic
     }
 
     /**
-     * Creates a new Anthropic Client from the environment variables the official SDKs read:
-     * ANTHROPIC_API_KEY (or, without it, ANTHROPIC_AUTH_TOKEN), ANTHROPIC_BASE_URL and ANTHROPIC_CUSTOM_HEADERS.
+     * Creates a new Anthropic Client from the environment variables the official SDKs read: ANTHROPIC_API_KEY (or,
+     * without it, ANTHROPIC_AUTH_TOKEN), else the credentials ANTHROPIC_PROFILE, the workload identity federation
+     * variables or the active profile give (`Credentials::fromEnvironment()`), and ANTHROPIC_BASE_URL and
+     * ANTHROPIC_CUSTOM_HEADERS.
      */
     public static function fromEnvironment(): Client
     {
         $apiKey = Environment::get('ANTHROPIC_API_KEY');
         $authToken = Environment::get('ANTHROPIC_AUTH_TOKEN');
 
-        if ($apiKey === null && $authToken === null) {
-            throw new InvalidArgumentException('Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN to create a client from the environment.');
+        $credentials = $apiKey === null && $authToken === null ? Credentials::fromEnvironment() : null;
+
+        if ($apiKey === null && $authToken === null && $credentials === null) {
+            throw new InvalidArgumentException('Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, a profile or the workload identity federation variables to create a client from the environment.');
         }
 
         $factory = self::factory();
 
-        // One credential, as in the official SDKs: the key when both are set.
+        // One credential, as in the official SDKs: the key when both are set, and a profile or federation only without either.
         if ($apiKey !== null) {
             $factory->withApiKey($apiKey);
         } elseif ($authToken !== null) {
             $factory->withAuthToken($authToken);
+        } elseif ($credentials !== null) {
+            $factory->withCredentials($credentials);
         }
 
         $factory->withBaseUrl(Environment::get('ANTHROPIC_BASE_URL') ?? '');

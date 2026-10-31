@@ -26,11 +26,12 @@ namespace {
     use Psr\Http\Message\ResponseInterface;
 
     /**
-     * A Guzzle mock that answers in order, keeping every request in `$history`.
+     * A Guzzle mock that answers in order (an exception thrown as the client would), keeping every request in
+     * `$history`.
      *
      * @param  array<int, array<string, mixed>>  $history
      */
-    function platformHttp(array &$history, ResponseInterface ...$responses): GuzzleClient
+    function platformHttp(array &$history, ResponseInterface|Throwable|Closure ...$responses): GuzzleClient
     {
         $stack = HandlerStack::create(new MockHandler($responses));
         $stack->push(Middleware::history($history));
@@ -97,13 +98,18 @@ namespace {
      */
     function withPlatformEnvironment(array $values, Closure $callback): mixed
     {
-        $names = ['ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_RESOURCE', 'ANTHROPIC_FOUNDRY_BASE_URL', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_AWS_WORKSPACE_ID', 'ANTHROPIC_AWS_BASE_URL', 'AWS_REGION', 'AWS_DEFAULT_REGION', 'ANTHROPIC_GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT', 'ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID', 'ANTHROPIC_GOOGLE_CLOUD_LOCATION', 'ANTHROPIC_GOOGLE_CLOUD_BASE_URL', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_BEDROCK_BASE_URL', 'ANTHROPIC_BEDROCK_MANTLE_BASE_URL', 'CLOUD_ML_REGION', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT_ID', 'ANTHROPIC_VERTEX_BASE_URL', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_PROFILE', 'AWS_SHARED_CREDENTIALS_FILE', 'AWS_CONFIG_FILE'];
+        // ANTHROPIC_CONFIG_DIR isn't cleared: without the suite's own, a test could read a real profile
+        $cleared = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_RESOURCE', 'ANTHROPIC_FOUNDRY_BASE_URL', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_AWS_WORKSPACE_ID', 'ANTHROPIC_AWS_BASE_URL', 'AWS_REGION', 'AWS_DEFAULT_REGION', 'ANTHROPIC_GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT', 'ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID', 'ANTHROPIC_GOOGLE_CLOUD_LOCATION', 'ANTHROPIC_GOOGLE_CLOUD_BASE_URL', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_BEDROCK_BASE_URL', 'ANTHROPIC_BEDROCK_MANTLE_BASE_URL', 'CLOUD_ML_REGION', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT_ID', 'ANTHROPIC_VERTEX_BASE_URL', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID', 'ANTHROPIC_SERVICE_ACCOUNT_ID', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_WORKSPACE_ID'];
         $saved = [];
 
-        foreach ($names as $name) {
+        // every name it clears or sets is put back after
+        foreach (array_unique([...$cleared, ...array_keys($values)]) as $name) {
             $saved[$name] = [$_ENV[$name] ?? null, $_SERVER[$name] ?? null, getenv($name)];
-            unset($_ENV[$name], $_SERVER[$name]);
-            putenv($name);
+
+            if (in_array($name, $cleared, true)) {
+                unset($_ENV[$name], $_SERVER[$name]);
+                putenv($name);
+            }
         }
 
         try {

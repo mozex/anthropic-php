@@ -2,6 +2,12 @@
 
 ## To 1.20.0
 
+### fromEnvironment() Reads Profiles And Workload Identity Federation
+
+**Likelihood Of Impact: Low**
+
+With neither `ANTHROPIC_API_KEY` nor `ANTHROPIC_AUTH_TOKEN` set, `Anthropic::fromEnvironment()` threw. It now takes the credentials the official SDKs find instead: the profile `ANTHROPIC_PROFILE` names, the workload identity federation variables, or the active profile on disk (`ANTHROPIC_CONFIG_DIR`, `%APPDATA%\Anthropic` or `~/.config/anthropic`). It still throws when there are none. A test that counted on the exception should set `ANTHROPIC_CONFIG_DIR` to an empty directory, so a profile on the machine running it can't answer.
+
 ### requestId Falls Back To A Platform's Request ID
 
 **Likelihood Of Impact: Low**

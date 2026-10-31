@@ -128,3 +128,4 @@ This documentation covers every feature the client supports:
 - [Meta Information](./reference/meta-information.md): Rate limits, request IDs, token limits
 - [Testing](./reference/testing.md): Fake client, mock responses, and assertions
 - [Cloud Platforms](./reference/platforms.md): Microsoft Foundry, Claude Platform on AWS, Amazon Bedrock and Google Cloud
+- [Credentials](./reference/credentials.md): Workload identity federation, profiles and OAuth tokens

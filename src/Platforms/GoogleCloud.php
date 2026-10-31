@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Platforms;
 
+use Anthropic\Credentials\Unauthorized;
 use Anthropic\Environment;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Closure;
@@ -39,6 +40,11 @@ class GoogleCloud extends Platform
     private readonly Closure $token;
 
     /**
+     * The `google/auth` token source, whose kept token a 401 drops; null beside a token provider of yours.
+     */
+    private readonly ?GoogleAuth $auth;
+
+    /**
      * @param  (Closure(): string)|null  $tokenProvider  a Google access token for each request; without one, `google/auth`
      * @param  object|null  $credentials  `google/auth` credentials (a `FetchAuthTokenInterface`), else the application default
      */
@@ -61,6 +67,8 @@ class GoogleCloud extends Platform
             $auth = null;
             $this->token = $tokenProvider;
         }
+
+        $this->auth = $auth;
 
         if (self::filled($baseUrl)) {
             $this->baseUri = rtrim(trim($baseUrl), '/').'/v1';
@@ -121,8 +129,9 @@ class GoogleCloud extends Platform
         $basePath = (string) parse_url($this->baseUri, PHP_URL_PATH);
         $locationUri = $this->locationUri;
         $token = $this->token;
+        $auth = $this->auth;
 
-        return function (RequestInterface $request, Closure $next) use ($basePath, $locationUri, $token): ResponseInterface {
+        return function (RequestInterface $request, Closure $next) use ($basePath, $locationUri, $token, $auth): ResponseInterface {
             $path = $request->getUri()->getPath();
             // the platform's workspace, or the request's own (withOptions())
             $workspace = trim($request->getHeaderLine('anthropic-workspace-id'));
@@ -143,8 +152,11 @@ class GoogleCloud extends Platform
                 $request = $request->withUri($request->getUri()->withPath($routed));
             }
 
+            $request = $request->withoutHeader('anthropic-workspace-id')->withoutHeader('x-api-key');
             /** @var Closure(RequestInterface): ResponseInterface $next */
-            return $next(self::withBearerToken($request->withoutHeader('anthropic-workspace-id')->withoutHeader('x-api-key'), $token, 'Claude Models on Google Cloud'));
+            $send = fn (RequestInterface $request): ResponseInterface => $next(self::withBearerToken($request, $token, 'Claude Models on Google Cloud'));
+
+            return $auth === null ? $send($request) : Unauthorized::retryOnce($request, $send, $auth->invalidate(...));
         };
     }
 

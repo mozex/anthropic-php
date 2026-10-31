@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Anthropic\Client;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Factory;
 use Anthropic\Resources\Messages;
@@ -42,32 +41,6 @@ function optionsFactory(array &$history, int $responses = 4): Factory
     $model = new Response(200, ['Content-Type' => 'application/json'], json_encode(modelRetrieve()));
 
     return Anthropic::factory()->withApiKey('foo')->withHttpClient(optionsHttpClient($history, ...array_fill(0, $responses, $model)));
-}
-
-/**
- * Reads the transporter inside a client built by the factory.
- */
-function transporterOf(Client $client): object
-{
-    return (fn () => $this->transporter)->call($client);
-}
-
-/**
- * Reads the HTTP client inside a client built by the factory.
- */
-function httpClientOf(Client $client): object
-{
-    return (fn () => $this->client)->call(transporterOf($client));
-}
-
-/**
- * Reads the headers a client built by the factory sends on every request.
- *
- * @return array<string, string>
- */
-function headersOf(Client $client): array
-{
-    return (fn () => $this->headers->toArray())->call(transporterOf($client));
 }
 
 test('options reach the request without touching the client they came from', function () {

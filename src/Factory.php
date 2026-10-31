@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic;
 
+use Anthropic\Credentials\Credentials;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Platforms\Platform;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
@@ -96,6 +97,11 @@ class Factory
     private ?Closure $streamCompletionHandler = null;
 
     /**
+     * The OAuth credentials the requests authenticate with, in place of a key or a token.
+     */
+    private ?Credentials $credentials = null;
+
+    /**
      * The platform the requests go to, in place of Anthropic's own API.
      */
     private ?Platform $platform = null;
@@ -186,13 +192,13 @@ class Factory
      */
     public function withBaseUrl(string $baseUrl): self
     {
-        $baseUrl = rtrim(trim($baseUrl), '/');
+        $root = self::apiRoot($baseUrl);
 
-        if ($baseUrl === '') {
+        if ($root === null) {
             return $this;
         }
 
-        return $this->withBaseUri(str_ends_with($baseUrl, '/v1') ? $baseUrl : $baseUrl.'/v1');
+        return $this->withBaseUri($root);
     }
 
     /**
@@ -229,6 +235,19 @@ class Factory
         }
 
         $this->maxRetries = $retries;
+
+        return $this;
+    }
+
+    /**
+     * Authenticates with OAuth credentials rather than a key or a token: workload identity federation, a profile, or a
+     * token provider of your own (`Credentials::workloadIdentity()`, `fromProfile()`, `fromEnvironment()`, `token()`).
+     * Each attempt fetches its token then, and a 401 is sent once more with a fresh one. A key or a token beside them
+     * throws when the client is built; a platform replaces them.
+     */
+    public function withCredentials(Credentials $credentials): self
+    {
+        $this->credentials = $credentials;
 
         return $this;
     }
@@ -579,6 +598,13 @@ class Factory
             throw new InvalidArgumentException('withTimeout() and withConnectTimeout() apply to the HTTP client the factory builds: set the timeouts on the client you passed to withHttpClient() instead.');
         }
 
+        // a platform authenticates its own way, so credentials only reach Anthropic's own API
+        $credentials = $this->platform === null ? $this->credentials : null;
+
+        if ($credentials !== null && (($this->apiKey !== null && $this->apiKey !== '') || ($this->authToken !== null && $this->authToken !== ''))) {
+            throw new InvalidArgumentException('Pass the factory one credential: an API key, an auth token or credentials.');
+        }
+
         $headers = Headers::create();
 
         // A platform authenticates its own way, so the first-party credential never goes to its host.
@@ -603,14 +629,21 @@ class Factory
             $headers = $headers->withCustomHeader($name, $value);
         }
 
-        $baseUri = BaseUri::from($this->platform?->baseUri() ?? ($this->baseUri ?: 'api.anthropic.com/v1'));
+        // a profile's workspace, unless one of yours was set
+        foreach ($credentials?->headers() ?? [] as $name => $value) {
+            if (! array_key_exists(strtolower($name), array_change_key_case($this->headers))) {
+                $headers = $headers->withCustomHeader($name, $value);
+            }
+        }
 
-        // the platform's step runs innermost, after every middleware of the caller's
+        $baseUri = BaseUri::from($this->platform?->baseUri() ?? ($this->baseUri ?: self::apiRoot($credentials?->baseUrl()) ?? 'api.anthropic.com/v1'));
+
+        // the platform's or the credentials' step runs innermost, after every middleware of the caller's
         $middleware = $this->middleware;
-        $platformMiddleware = $this->platform?->middleware();
+        $innermost = $this->platform?->middleware() ?? $credentials?->middleware();
 
-        if ($platformMiddleware !== null) {
-            $middleware[] = $platformMiddleware;
+        if ($innermost !== null) {
+            $middleware[] = $innermost;
         }
 
         $queryParams = QueryParams::create();
@@ -627,6 +660,21 @@ class Factory
         $transporter = new HttpTransporter($client, $baseUri, $headers, $queryParams, $sendAsync, $this->maxRetries, $middleware, $this->logger, $this->retrySleep, $this->timeout, $this->connectTimeout, $this->streamCompletionHandler);
 
         return new Client($transporter);
+    }
+
+    /**
+     * A base URL as `withBaseUrl()` takes it (the official SDKs' meaning, without `/v1`), as the API root; null when
+     * it's blank.
+     */
+    private static function apiRoot(?string $baseUrl): ?string
+    {
+        $baseUrl = rtrim(trim($baseUrl ?? ''), '/');
+
+        if ($baseUrl === '') {
+            return null;
+        }
+
+        return str_ends_with($baseUrl, '/v1') ? $baseUrl : $baseUrl.'/v1';
     }
 
     /**

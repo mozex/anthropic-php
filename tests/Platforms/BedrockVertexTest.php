@@ -186,6 +186,26 @@ test('Vertex streams through streamRawPredict, keeps a model ID\'s @, and counts
         ->and($count->inputTokens)->toBe(14);
 });
 
+test('Bedrock takes its region from AWS_REGION, else AWS\'s config file, the profile it signs with first', function () {
+    $file = tempnam(sys_get_temp_dir(), 'aws-config');
+    // composed: a config file as `aws configure` writes one
+    file_put_contents($file, "[default]\nregion = ap-southeast-2\n\n[profile eu]\nregion = eu-central-1\n");
+
+    try {
+        [$default, $profiled] = withPlatformEnvironment(['AWS_CONFIG_FILE' => $file], fn (): array => [
+            (new Bedrock(apiKey: 'bedrock-token'))->baseUri(),
+            (new Bedrock(apiKey: 'bedrock-token', awsProfile: 'eu'))->baseUri(),
+        ]);
+        $environment = withPlatformEnvironment(['AWS_CONFIG_FILE' => $file, 'AWS_REGION' => 'us-west-2'], fn (): string => (new Bedrock(apiKey: 'bedrock-token', awsProfile: 'eu'))->baseUri());
+    } finally {
+        unlink($file);
+    }
+
+    expect($default)->toBe('https://bedrock-runtime.ap-southeast-2.amazonaws.com')
+        ->and($profiled)->toBe('https://bedrock-runtime.eu-central-1.amazonaws.com')
+        ->and($environment)->toBe('https://bedrock-runtime.us-west-2.amazonaws.com');
+});
+
 test('the new platforms read their environment variables, and refuse what they can\'t build', function () {
     [$bedrock, $mantle, $vertex] = withPlatformEnvironment([
         'AWS_BEARER_TOKEN_BEDROCK' => 'bedrock-token',
@@ -220,8 +240,9 @@ test('the new platforms read their environment variables, and refuse what they c
         ->and($mantleUrl->baseUri())->toBe('https://mantle-proxy.example.com/anthropic/v1')
         ->and($vertexUrl->baseUri())->toBe('https://vertex-proxy.example.com/v1')
         ->and($mantleKey->headers())->toBe(['x-api-key' => 'aws-key'])
-        // the official SDK's default region
-        ->and((new Bedrock(apiKey: 'bedrock-token'))->baseUri())->toBe('https://bedrock-runtime.us-east-1.amazonaws.com')
+        // the official SDK's default region, else AWS's own configuration's when the AWS SDK is installed
+        ->and(withPlatformEnvironment([], fn (): string => (new Bedrock(apiKey: 'bedrock-token'))->baseUri()))->toBe('https://bedrock-runtime.us-east-1.amazonaws.com')
+        ->and(withPlatformEnvironment(['AWS_REGION' => 'eu-west-1'], fn (): string => (new Bedrock(apiKey: 'bedrock-token'))->baseUri()))->toBe('https://bedrock-runtime.eu-west-1.amazonaws.com')
         ->and(fn () => new BedrockMantle(apiKey: 'bedrock-token'))->toThrow(InvalidArgumentException::class, 'its region or a base URL')
         ->and(fn () => new Vertex(project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token'))->toThrow(InvalidArgumentException::class, 'CLOUD_ML_REGION')
         ->and(fn () => new Vertex(region: 'global', tokenProvider: fn (): string => 'google-token'))->toThrow(InvalidArgumentException::class, 'GOOGLE_CLOUD_PROJECT')
