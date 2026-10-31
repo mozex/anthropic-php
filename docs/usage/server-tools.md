@@ -313,6 +313,27 @@ $response = $client->messages()->create([
 
 The server `url` must use `https://`, and every server needs exactly one toolset. `default_config` and `configs` on the toolset allow or block single tools (`'configs' => ['echo' => ['enabled' => false]]`).
 
+`McpServer` builds the two entries from one place, so the toolset always names its server:
+
+```php
+use Anthropic\Tools\Mcp\McpServer;
+
+$server = new McpServer('https://example-server.modelcontextprotocol.io/sse', 'example-mcp', $token);
+
+$response = $client->messages()->create([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'betas' => [McpServer::BETA],
+    'mcp_servers' => [$server->toArray()],
+    'tools' => [$server->toolset(['configs' => ['echo' => ['enabled' => false]]])],
+    'messages' => [
+        ['role' => 'user', 'content' => 'What tools do you have available?'],
+    ],
+]);
+```
+
+It throws for a URL that isn't `https://`, a blank token counts as none, and the server never shows its token in a dump (`var_dump()`, `dd()`) or a stack trace. A serialized server keeps it, so one can ride on a queued job; encrypt that job. `McpServer::BETA` is `mcp-client-2025-11-20`; to pin a server's tool list, send `mcp-client-2026-09-15` instead of it. To run an MCP server's tools from your own code instead (a local server, or one the API can't reach), see [tools from an MCP server](./tool-use.md#tools-from-an-mcp-server).
+
 A call and its result come back as two blocks:
 
 ```php

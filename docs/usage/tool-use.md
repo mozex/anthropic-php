@@ -281,6 +281,44 @@ Three hooks guard what runs, before a member does:
 
 `configs` turns members on or off (`['zoom' => ['enabled' => false]]`), and `toolConfigs` adds `cache_control` to the entry. A setup mistake, such as a `confirm` a toolset needs and lacks, or a `browserState()` that throws, is a `ToolsetException`, which stops the run. A toolset can't be added or removed mid-run with `addTools()`; give it in the runner's tools.
 
+## Tools from an MCP server
+
+An [MCP](https://modelcontextprotocol.io) server lists its tools with `tools/list` and runs one with `tools/call`. `Mcp::tools()` turns the listed tools into tools for the runner, and sends each call Claude makes through a closure you write around your MCP client:
+
+```php
+use Anthropic\Tools\Mcp\Mcp;
+
+// $listed is the server's tools/list result, decoded into arrays; the closure returns the tools/call result the same way
+$tools = Mcp::tools($listed['tools'], fn (string $name, array $arguments): array => $mcp->callTool($name, (object) $arguments));
+
+$reply = $client->messages()->toolRunner($parameters, $tools)->runUntilDone();
+```
+
+Each tool goes to Claude with the server's name, description and `inputSchema`. Decoding JSON into arrays turns an empty object into `[]`, so the schema goes out with `{}` back wherever JSON Schema takes an object. The third argument takes the definition's other keys for every tool (`defer_loading`, `strict`, which sanitizes the schema as it does for any tool). A `cache_control` breakpoint belongs on the last tool only, since a request takes four: build that one with `Mcp::tool()` and the option.
+
+Claude's input goes to the server unchecked, since the server checks its own. It reaches the closure decoded into arrays, with `{}` back wherever the schema declares an object, so send it as a JSON object: `(object) $arguments`, since a call without arguments is `[]`. An exception from the closure reaches Claude as `Error: <message>` (a `ToolError` as its own content), so rethrow a client failure whose message names the server's URL as a `ToolError` with a text that doesn't.
+
+The server's result becomes the `tool_result`:
+
+- Text, images (JPEG, PNG, GIF or WebP) and embedded resources become content blocks.
+- `structuredContent` goes as its JSON when there's no other content.
+- `isError: true` becomes an error result with the server's blocks, `MCP tool reported an error` when it sent none.
+- Audio and resource links throw an `UnsupportedMcpValueException`, which the runner answers as `Error: Unsupported MCP content type: audio`.
+
+A tool whose name the API can't take (`weather.get`, with its dot) throws as it's built, so leave it out of the list you pass.
+
+Prompts and resources convert the same way, following the official SDKs' rules and error texts:
+
+```php
+// a prompts/get result's messages
+$messages = Mcp::messages($prompt['messages']);
+
+// a resources/read result: an image, a PDF, or text (text/*, or no type) as a document
+$block = Mcp::resourceToContent($resource, ['cache_control' => ['type' => 'ephemeral']]);
+```
+
+`Mcp::content()` converts one content item, and `Mcp::message()` one message. To let the API call a public MCP server itself, with no client in your code, use the [MCP connector](./server-tools.md#mcp-connector).
+
 ## Reading tool calls
 
 When Claude decides to use a tool, the response contains `tool_use` content blocks alongside any text:
