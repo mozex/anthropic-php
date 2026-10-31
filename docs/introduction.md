@@ -105,7 +105,7 @@ This documentation covers every feature the client supports:
 
 - [Messages](./usage/messages.md): Send messages and read responses
 - [Streaming](./usage/streaming.md): Stream responses token by token
-- [Tool Use](./usage/tool-use.md): Give Claude custom functions to call
+- [Tool Use](./usage/tool-use.md): Give Claude custom functions to call, defined from classes and closures
 - [Structured Output](./usage/structured-output.md): JSON answers that match a PHP class or a schema
 - [Thinking](./usage/thinking.md): Adaptive and extended thinking for complex reasoning
 - [Server Tools](./usage/server-tools.md): Web search, sandboxed code execution, the MCP connector and the advisor tool

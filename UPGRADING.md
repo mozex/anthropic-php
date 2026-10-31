@@ -8,6 +8,12 @@
 
 The Messages `CreateResponse` and `StreamResponse` gain `parse()`, which turns a structured output reply into a class or a checked value. A subclass of either that declares `parse()` with another signature no longer loads.
 
+### Description Also Targets Functions And Methods
+
+**Likelihood Of Impact: Low**
+
+`Anthropic\Schema\Attributes\Description` can now describe a tool's closure or `__invoke()`, so it targets functions and methods too. Code that reads the attribute's targets through reflection sees the two new flags.
+
 ## To 1.15.0
 
 ### RefusalFallbackMiddleware Handles Streams, And Takes Every fallback Block Out Of The History

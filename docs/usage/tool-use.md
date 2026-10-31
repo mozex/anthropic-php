@@ -44,6 +44,76 @@ $response = $client->messages()->create([
 
 Write clear descriptions for both the tool and its parameters. Claude uses these descriptions to decide when and how to call each tool.
 
+## Tools from classes and closures
+
+`Anthropic\Tools\Tool` writes the definition for you, from an invokable class or a closure. The parameters become the `input_schema`, the same way a [structured output](./structured-output.md) class's constructor becomes its schema, so the same types, `#[Description]`, `#[Constraints]` and `#[ListOf]` work here.
+
+```php
+use Anthropic\Schema\Attributes\Description;
+use Anthropic\Tools\Tool;
+
+#[Description('Get the current weather in a given location')]
+class GetWeather
+{
+    public function __invoke(
+        #[Description('The city and state, e.g. San Francisco, CA')] string $location,
+        // a backed enum of 'celsius' and 'fahrenheit'
+        #[Description('The unit of temperature')] ?Unit $unit = null,
+    ): string {
+        return '15 degrees';
+    }
+}
+
+$weather = Tool::fromClass(GetWeather::class);
+
+$response = $client->messages()->create([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'tools' => [$weather->toArray()],
+    'messages' => [
+        ['role' => 'user', 'content' => 'What is the weather like in San Francisco?'],
+    ],
+]);
+```
+
+`toArray()` gives the definition above, with `additionalProperties: false` added: the name is the class name in snake case (`get_weather`), the description comes from a `#[Description]` on the class or `__invoke()` (else the class's docblock, then `__invoke()`'s), and `unit` is optional because it's nullable. `Tool::fromClass()` builds a class name with no arguments. Hand it an object when the class needs some, or pass `instance:` to run the calls on another object (a test double, with the class's parameter names) while the definition stays the class's. A closure works the same way, with the name given:
+
+```php
+use Anthropic\Schema\Attributes\Constraints;
+
+$forecast = Tool::make(
+    'get_forecast',
+    fn (string $location, #[Constraints(minimum: 1, maximum: 5)] int $days): array => $forecasts->for($location, $days),
+    description: 'Get the daily forecast for a location, for the next few days',
+    options: ['strict' => true],
+);
+```
+
+`options` takes any other key of the definition as it is: `strict`, `cache_control`, `input_examples`, `defer_loading`, `allowed_callers`. A strict tool's schema is sanitized on the way out, as structured output's is: `minimum: 1, maximum: 5` reaches Claude in the description, and the input is still checked against the bounds. An `input_schema` of your own replaces the one from the parameters (sanitized too when the tool is strict), and the handler then gets the input as an array. A name the API won't take (1 to 128 letters, digits, `_` and `-`) throws as the tool is built, and so does an anonymous class without `name:`.
+
+### Answering a call
+
+`result()` runs the tool on a `tool_use` block and gives back its `tool_result`, with the matching `tool_use_id`. The input is checked against the schema first, then each parameter is built as its type says: `unit` arrives as the enum.
+
+```php
+$results = [];
+
+foreach ($response->content as $block) {
+    if ($weather->handles($block)) {
+        $results[] = $weather->result($block);
+        // ['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => '15 degrees']
+    }
+}
+```
+
+`handles()` matches the block's `name` and only a block without a `toolset_name`, so a computer or browser member with the same name never runs your tool. A string or a list of content blocks the tool returns is the content as it is, `null` sends no content, and anything else goes as its JSON.
+
+To answer with an error Claude can act on, throw `Anthropic\Exceptions\ToolError` with a string, a content block or a list of them. `result()` turns it into a `tool_result` with `is_error: true`. An input that fails the schema does the same, listing what's wrong (`$.location: is required`), so Claude can call again. Any other exception is thrown as it is, since its message can hold what Claude shouldn't see.
+
+```php
+throw new ToolError('Rate limit exceeded. Retry after 60 seconds.');
+```
+
 ## Reading tool calls
 
 When Claude decides to use a tool, the response contains `tool_use` content blocks alongside any text:
@@ -215,7 +285,7 @@ If a tool execution fails, you can tell Claude by setting `is_error` to `true`:
 ]
 ```
 
-Claude will typically apologize and either try again with different arguments or ask the user for clarification.
+Claude will typically apologize and either try again with different arguments or ask the user for clarification. A tool built with `Tool` does this when it throws a `ToolError` (see [answering a call](#answering-a-call)).
 
 ## Strict schema validation
 
@@ -237,6 +307,8 @@ Add `'strict' => true` to a tool definition to guarantee Claude's tool calls alw
 ```
 
 Without `strict`, Claude usually follows the schema but might occasionally produce unexpected fields or types. With `strict`, the output is guaranteed to conform.
+
+A request takes at most 20 strict tools, 24 optional parameters and 16 parameters with a union type (`anyOf` or a type list), counted across every strict tool and structured output schema in it. A nullable or defaulted parameter of a `Tool` counts as optional.
 
 ## Controlling tool use
 

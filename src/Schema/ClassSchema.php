@@ -15,6 +15,7 @@ use DateTimeInterface;
 use ReflectionAttribute;
 use ReflectionClass;
 use ReflectionEnum;
+use ReflectionFunctionAbstract;
 use ReflectionNamedType;
 use ReflectionParameter;
 use ReflectionUnionType;
@@ -51,20 +52,8 @@ class ClassSchema
             throw new InvalidArgumentException("[{$class}] can't be built from a reply: it can't be instantiated (abstract, an interface, an enum or a constructor that isn't public).");
         }
 
-        $properties = [];
-        $required = [];
-
-        foreach ($reflection->getConstructor()?->getParameters() ?? [] as $parameter) {
-            if ($parameter->isVariadic()) {
-                throw new InvalidArgumentException("[{$class}::\${$parameter->getName()}] is variadic: a schema property holds one value, so make it an array.");
-            }
-
-            $properties[$parameter->getName()] = self::property($class, $parameter, $visiting);
-
-            if (! $parameter->isOptional() && ! $parameter->allowsNull()) {
-                $required[] = $parameter->getName();
-            }
-        }
+        $constructor = $reflection->getConstructor();
+        ['properties' => $properties, 'required' => $required] = $constructor === null ? ['properties' => [], 'required' => []] : self::parameters($constructor, $class, $visiting);
 
         if ($properties === []) {
             throw new InvalidArgumentException("[{$class}] needs constructor parameters to make a schema of.");
@@ -80,6 +69,34 @@ class ClassSchema
     }
 
     /**
+     * A function's parameters as an object's properties, each as `of()` makes a constructor's: a tool's input from its
+     * `__invoke()` or closure.
+     *
+     * @param  string  $owner  what the parameters belong to, for the errors (`App\Tools\GetWeather`, `get_weather`)
+     * @param  array<class-string, true>  $visiting
+     * @return array{properties: array<string, array<string, mixed>>, required: list<string>}
+     */
+    public static function parameters(ReflectionFunctionAbstract $function, string $owner, array $visiting = []): array
+    {
+        $properties = [];
+        $required = [];
+
+        foreach ($function->getParameters() as $parameter) {
+            if ($parameter->isVariadic()) {
+                throw new InvalidArgumentException("[{$owner}::\${$parameter->getName()}] is variadic: a schema property holds one value, so make it an array.");
+            }
+
+            $properties[$parameter->getName()] = self::property($owner, $parameter, $visiting);
+
+            if (! $parameter->isOptional() && ! $parameter->allowsNull()) {
+                $required[] = $parameter->getName();
+            }
+        }
+
+        return ['properties' => $properties, 'required' => $required];
+    }
+
+    /**
      * The class, built from a reply the schema validated.
      *
      * @template T of object
@@ -90,9 +107,23 @@ class ClassSchema
      */
     public static function hydrate(string $class, array $data): object
     {
+        $constructor = (new ReflectionClass($class))->getConstructor();
+
+        return new $class(...($constructor === null ? [] : self::arguments($constructor, $data)));
+    }
+
+    /**
+     * A function's named arguments from data its parameters' schema validated, each built as `hydrate()` builds a
+     * constructor's: a missing nullable one `null`, a missing defaulted one left to its default.
+     *
+     * @param  array<array-key, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public static function arguments(ReflectionFunctionAbstract $function, array $data): array
+    {
         $arguments = [];
 
-        foreach ((new ReflectionClass($class))->getConstructor()?->getParameters() ?? [] as $parameter) {
+        foreach ($function->getParameters() as $parameter) {
             $name = $parameter->getName();
 
             if (array_key_exists($name, $data)) {
@@ -102,7 +133,7 @@ class ClassSchema
             }
         }
 
-        return new $class(...$arguments);
+        return $arguments;
     }
 
     /**

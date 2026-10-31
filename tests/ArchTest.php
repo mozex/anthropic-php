@@ -57,6 +57,13 @@ arch('schemas')->expect('Anthropic\Schema')->toOnlyUse([
     'Anthropic\Exceptions\InvalidArgumentException',
 ]);
 
+arch('tools')->expect('Anthropic\Tools')->toOnlyUse([
+    'Anthropic\Exceptions\InvalidArgumentException',
+    'Anthropic\Exceptions\ToolError',
+    'Anthropic\Responses\Messages\CreateResponseContent',
+    'Anthropic\Schema',
+]);
+
 arch('value objects')->expect('Anthropic\ValueObjects')->toOnlyUse([
     'Http\Discovery\Psr17Factory',
     'Http\Message\MultipartStream\MultipartStreamBuilder',
