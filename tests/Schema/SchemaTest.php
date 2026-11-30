@@ -222,6 +222,17 @@ test('a whole-number float builds an int, and one past an int is rejected', func
         ->and(Schema::errors(['name' => 'John Smith', 'email' => 'john@example.com', 'age' => 1e20], SchemaOrderedContact::class))->toBe(['$.age: should be integer, float given']);
 });
 
+test('an int-backed enum sent as a whole float builds its case, alone, in a list or nullable', function () {
+    // composed: JSON can write the integer 2 as 2.0, which the schema's integer enum takes
+    $priorities = Schema::hydrate(SchemaPriorities::class, ['main' => 2.0, 'others' => [1.0, 2], 'fallback' => 1.0]);
+
+    expect(Schema::errors(['main' => 2.0, 'others' => [1.0, 2], 'fallback' => 1.0], SchemaPriorities::class))->toBe([])
+        ->and($priorities->main)->toBe(SchemaPriority::High)
+        ->and($priorities->others)->toBe([SchemaPriority::Low, SchemaPriority::High])
+        ->and($priorities->fallback)->toBe(SchemaPriority::Low)
+        ->and(Schema::errors(['main' => 2.5, 'others' => []], SchemaPriorities::class))->toBe(['$.main: should be integer, float given']);
+});
+
 test('each constraint is checked', function (mixed $value, array $schema, array $errors) {
     expect(Schema::errors($value, $schema))->toBe($errors);
 })->with([

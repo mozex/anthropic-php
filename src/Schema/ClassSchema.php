@@ -270,8 +270,8 @@ class ClassSchema
 
     /**
      * A reply's value as the parameter's type: a nested class built, an enum from its value (matched without regard to
-     * case, as Claude can change it), a date parsed as the parameter's class, a whole number for a `float`, and a
-     * whole-number float (`5.0`) for an `int`.
+     * case, as Claude can change it; an int-backed one from a whole-number float too), a date parsed as the parameter's
+     * class, a whole number for a `float`, and a whole-number float (`5.0`) for an `int`.
      */
     private static function value(ReflectionParameter $parameter, mixed $value): mixed
     {
@@ -300,6 +300,8 @@ class ClassSchema
             (is_a($type, DateTime::class, true) || is_a($type, DateTimeImmutable::class, true)) && is_string($value) => $type::createFromInterface(new DateTimeImmutable($value)),
             strcasecmp($type, DateTimeInterface::class) === 0 && is_string($value) => new DateTimeImmutable($value),
             enum_exists($type) && (is_string($value) || is_int($value)) => self::enumCase($type, $value),
+            // a whole float an integer enum's schema took (`2.0`), within an int's range as the validator checks
+            enum_exists($type) && is_float($value) && floor($value) === $value && $value >= -9.2233720368547758E18 && $value < 9.2233720368547758E18 => self::enumCase($type, (int) $value),
             class_exists($type) && is_array($value) => self::hydrate($type, $value),
             default => $value,
         };

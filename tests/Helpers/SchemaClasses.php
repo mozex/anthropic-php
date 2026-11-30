@@ -46,6 +46,15 @@ enum SchemaPriority: int
     case High = 2;
 }
 
+class SchemaPriorities
+{
+    public function __construct(
+        public SchemaPriority $main,
+        #[ListOf(SchemaPriority::class)] public array $others,
+        public ?SchemaPriority $fallback = null,
+    ) {}
+}
+
 enum SchemaPure
 {
     case One;
