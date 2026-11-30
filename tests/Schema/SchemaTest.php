@@ -92,27 +92,27 @@ test('a class the API could not take fails before anything is sent', function (s
 })->with([
     'recursion' => [SchemaRecursive::class, 'holds itself'],
     'no constructor' => [stdClass::class, 'needs constructor parameters'],
-    'a pure enum' => [new class(SchemaPure::One)
+    'a pure enum' => [(new class(SchemaPure::One)
     {
         public function __construct(public SchemaPure $pure) {}
-    }::class, 'pure enum'],
-    'no type' => [new class('x')
+    })::class, 'pure enum'],
+    'no type' => [(new class('x')
     {
         public function __construct(public mixed $anything) {}
-    }::class, 'needs one type'],
-    'an untyped array' => [new class([])
+    })::class, 'needs one type'],
+    'an untyped array' => [(new class([])
     {
         public function __construct(public array $things) {}
-    }::class, '#[ListOf'],
-    'a variadic parameter' => [new class
+    })::class, '#[ListOf'],
+    'a variadic parameter' => [(new class
     {
         public function __construct(string ...$names) {}
-    }::class, 'is variadic'],
+    })::class, 'is variadic'],
     'an abstract class' => [SchemaAbstract::class, "can't be built"],
-    'an abstract date' => [new class
+    'an abstract date' => [(new class
     {
         public function __construct(public ?SchemaAbstractMoment $at = null) {}
-    }::class, "a reply can't be built as"],
+    })::class, "a reply can't be built as"],
 ]);
 
 test('a date interface other than DateTimeInterface fails before anything is sent', function () {
