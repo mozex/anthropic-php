@@ -41,6 +41,17 @@ test('the organization is retrieved from organizations/me', function () {
         ->and($organization->meta()->requestId)->toBeNull();
 });
 
+test('a walk sends a filter that reads only once with every page', function () {
+    $history = [];
+    $client = historyClient($history, organizationDocsExamples()['user list'], organizationLastPage('user list'));
+    $roles = (fn (): Generator => yield from ['user', 'developer'])();
+
+    iterator_to_array($client->organization()->users()->iterate(['roles' => $roles]), false);
+
+    expect(sentRequest($history)->getUri()->getQuery())->toBe('roles%5B%5D=user&roles%5B%5D=developer')
+        ->and(sentRequest($history, 1)->getUri()->getQuery())->toBe('roles%5B%5D=user&roles%5B%5D=developer&after_id=last_id');
+});
+
 test('members are found by email, walked by role page by page, retrieved, updated and removed', function () {
     $history = [];
     $client = historyClient(

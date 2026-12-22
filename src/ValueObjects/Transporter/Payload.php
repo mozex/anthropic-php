@@ -245,6 +245,34 @@ class Payload
     }
 
     /**
+     * The parameters with each collection as the array it holds, its numbered values as a list (two generators joined
+     * by `yield from` number theirs alike). A walk over pages does this first, since some can be read only once.
+     *
+     * @template TKey of array-key
+     *
+     * @param  array<TKey, mixed>  $parameters
+     * @return array<TKey, mixed>
+     */
+    public static function withArrays(array $parameters): array
+    {
+        foreach ($parameters as $key => $value) {
+            if (! $value instanceof Traversable) {
+                continue;
+            }
+
+            $items = [];
+
+            foreach ($value as $name => $item) {
+                is_string($name) ? $items[$name] = $item : $items[] = $item;
+            }
+
+            $parameters[$key] = $items;
+        }
+
+        return $parameters;
+    }
+
+    /**
      * Builds the query string, sending a top-level list (an array with int keys, gaps included, as `array_filter()`
      * leaves them) as `key[]=` once per value: the API ignores the indexed `key[0]=` that `http_build_query()` writes
      * for one. A list may carry the API reference's name for it, `roles[]`, and a collection goes as the array it
@@ -256,11 +284,7 @@ class Payload
     {
         $pairs = [];
 
-        foreach ($parameters as $key => $value) {
-            if ($value instanceof Traversable) {
-                $value = iterator_to_array($value);
-            }
-
+        foreach (self::withArrays($parameters) as $key => $value) {
             if (is_array($value) && array_filter(array_keys($value), is_string(...)) === []) {
                 $name = str_ends_with((string) $key, '[]') ? $key : $key.'[]';
 

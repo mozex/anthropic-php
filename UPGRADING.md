@@ -45,13 +45,13 @@ A boolean query parameter, at the top level or in a top-level list, goes out as 
 
 **Likelihood Of Impact: Low**
 
-Every method that takes an ID puts it in the path percent-encoded, as the official SDKs do, so an ID from outside your app can't send the request to another endpoint. An empty ID, `.` and `..` throw an `InvalidArgumentException` before anything is sent. The IDs the API gives you go out unchanged, and `models()->retrieve()` keeps the slashes in a gateway's model name. Code that passed a longer path as an ID, such as `files()->retrieveMetadata($id.'/content')`, needs the method for it or `request()`.
+Every method that takes an ID puts it in the path percent-encoded, as the official SDKs do, so an ID from outside your app can't send the request to another endpoint. An empty ID, `.` and `..` throw an `InvalidArgumentException` before anything is sent. The IDs the API gives you go out unchanged, and `models()->retrieve()` keeps the slashes in a gateway's model name. Code that passed a longer path as an ID, such as `files()->retrieveMetadata($id.'/content')`, needs the method for it or `request()`, and an ID you encoded yourself goes out encoded twice, so pass it as it is.
 
 ### Objects In The Query String Are Sent Or Throw
 
 **Likelihood Of Impact: Low**
 
-Earlier releases left an object without public properties out of the query without a word, so a filter given as a `Stringable` disappeared and the list came back whole. A `Stringable` goes as its text, a date in RFC 3339, an `ArrayObject` or a collection as the list it holds, and any other such object throws an `InvalidArgumentException`. A list named the way the API reference names it, `'roles[]' => ['developer']`, is the same as `'roles' => ['developer']`.
+Earlier releases left an object without public properties out of the query without a word, so a filter given as a `Stringable` disappeared and the list came back whole. At the top level or in a list, a `Stringable` goes as its text, a date in RFC 3339, an `ArrayObject` or a collection as the list it holds, and any other such object throws an `InvalidArgumentException`. A list named the way the API reference names it, `'roles[]' => ['developer']`, is the same as `'roles' => ['developer']`.
 
 ## To 1.20.0
 

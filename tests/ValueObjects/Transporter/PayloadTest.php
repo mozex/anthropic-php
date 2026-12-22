@@ -257,6 +257,18 @@ test('a list may carry the name the API reference gives it, and a collection is 
     }, 'roles'],
 ]);
 
+test('a collection keeps the names it has, and every value of generators joined together', function () {
+    $joined = function () {
+        yield from ['developer', 'billing'];
+        yield from ['admin'];
+    };
+
+    expect(payloadRequest(Payload::list('organizations/users', ['roles' => $joined()]))->getUri()->getQuery())
+        ->toBe('roles%5B%5D=developer&roles%5B%5D=billing&roles%5B%5D=admin')
+        ->and(payloadRequest(Payload::raw('GET', 'skills', ['filter' => new ArrayObject(['name' => 'a'])]))->getUri()->getQuery())
+        ->toBe('filter%5Bname%5D=a');
+});
+
 test('a value with a text of its own goes into the query as that text, alone or in a list', function () {
     $stringable = new class implements Stringable
     {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic\Resources\Concerns;
 
 use Anthropic\Contracts\ResponseContract;
+use Anthropic\ValueObjects\Transporter\Payload;
 use Closure;
 use Generator;
 
@@ -28,6 +29,7 @@ trait Paginates
      */
     private function paginate(array $parameters, Closure $list, Closure $items): Generator
     {
+        $parameters = Payload::withArrays($parameters);
         $backwards = is_string($parameters['before_id'] ?? null) && $parameters['before_id'] !== '';
         [$cursor, $nextIdKey] = $backwards ? ['before_id', 'first_id'] : ['after_id', 'last_id'];
         $byId = array_key_exists('after_id', $parameters) || array_key_exists('before_id', $parameters);

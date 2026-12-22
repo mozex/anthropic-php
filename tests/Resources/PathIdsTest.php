@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Anthropic\Contracts\TransporterContract;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Resources\Models;
@@ -29,7 +31,7 @@ function resourceIds(): array
 
         foreach ((new ReflectionClass($class))->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
             foreach ($method->isStatic() || $method->isConstructor() ? [] : $method->getParameters() as $parameter) {
-                if ((string) $parameter->getType() === 'string') {
+                if (preg_match('/\bstring\b/', (string) $parameter->getType()) === 1) {
                     $ids[substr($class, 20)."::{$method->getName()}(\${$parameter->getName()})"] = [$class, $method->getName(), $parameter->getName()];
                 }
             }
@@ -60,7 +62,7 @@ function sentTo(string $class, string $method, string $parameter, string $id): s
     foreach ((new ReflectionMethod($class, $method))->getParameters() as $argument) {
         $arguments[$argument->getName()] = match (true) {
             $argument->getName() === $parameter => $id,
-            (string) $argument->getType() === 'string' => 'id_1',
+            preg_match('/\bstring\b/', (string) $argument->getType()) === 1 => 'id_1',
             $argument->isDefaultValueAvailable() => $argument->getDefaultValue(),
             default => [],
         };
