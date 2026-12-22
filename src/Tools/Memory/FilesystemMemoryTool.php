@@ -52,6 +52,9 @@ class FilesystemMemoryTool extends StoredMemoryTool
             throw new ToolError("Error: The path {$memoryPath} can't contain `:` on this system.");
         }
 
+        // PHP remembers where a path led for two minutes, which would let a link planted since pass
+        clearstatcache(true);
+
         $full = $this->full($path);
 
         // the deepest part of the path that's there resolves inside, so no symlink on the way leads out

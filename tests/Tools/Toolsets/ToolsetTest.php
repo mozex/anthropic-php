@@ -112,6 +112,15 @@ function toolsetCall(string $toolset, string $name, array $input = [], string $i
     return ['type' => 'tool_use', 'id' => $id, 'name' => $name, 'toolset_name' => $toolset, 'input' => $input];
 }
 
+function allowsUpload(LocalFilePolicy $policy, string $path): bool
+{
+    try {
+        return $policy->uploadPaths([$path]) !== [];
+    } catch (ToolError) {
+        return false;
+    }
+}
+
 test('a computer toolset is one nameless entry, the members its driver doesn\'t serve sent as off, and type needs confirm', function () {
     $computer = new DocsComputer(confirm: fn (): bool => true);
     $configs = $computer->toArray()['configs'];
@@ -385,6 +394,102 @@ test('the local file policy refuses a link out of a root, a UNC path, and a down
         rmdir($base);
     }
 });
+
+test('the local file policy judges a directory another process swaps for a link where it leads now', function (Closure $allowed) {
+    $base = sys_get_temp_dir().DIRECTORY_SEPARATOR.'policy-'.bin2hex(random_bytes(4));
+    [$uploads, $downloads, $outside] = array_map(fn (string $name): string => $base.DIRECTORY_SEPARATOR.$name, ['uploads', 'downloads', 'outside']);
+    $directories = [$uploads.DIRECTORY_SEPARATOR.'reports', $downloads.DIRECTORY_SEPARATOR.'reports'];
+
+    foreach ([...$directories, $outside] as $directory) {
+        mkdir($directory, 0700, true);
+        file_put_contents($directory.DIRECTORY_SEPARATOR.'q3.pdf', 'q3');
+    }
+
+    $policy = new LocalFilePolicy([$uploads], $downloads, exposeDownloadPaths: true);
+
+    try {
+        expect($allowed($policy, $uploads, $downloads))->toBeTrue();
+
+        foreach ($directories as $directory) {
+            if (! swapForLink($directory, $outside)) {
+                $this->markTestSkipped('This system can\'t link directories.');
+            }
+        }
+
+        expect($allowed($policy, $uploads, $downloads))->toBeFalse();
+    } finally {
+        set_error_handler(fn (): bool => true);
+
+        foreach ($directories as $directory) {
+            // the link first, never what it leads to
+            $moved = is_dir($directory.'-moved');
+            ! $moved || rmdir($directory) || unlink($directory);
+            $kept = $moved ? $directory.'-moved' : $directory;
+            unlink($kept.DIRECTORY_SEPARATOR.'q3.pdf');
+            rmdir($kept);
+            rmdir(dirname($directory));
+        }
+
+        restore_error_handler();
+        unlink($outside.DIRECTORY_SEPARATOR.'q3.pdf');
+        rmdir($outside);
+        rmdir($base);
+    }
+})->with([
+    'an upload' => fn (LocalFilePolicy $policy, string $uploads): bool => allowsUpload($policy, implode(DIRECTORY_SEPARATOR, [$uploads, 'reports', 'q3.pdf'])),
+    'a download\'s path' => fn (LocalFilePolicy $policy, string $uploads, string $downloads): bool => $policy->showsDownload(implode(DIRECTORY_SEPARATOR, [$downloads, 'reports', 'q3.pdf'])),
+]);
+
+test('a file policy whose upload root is reached through a link that moves takes the files where it leads now', function () {
+    $base = sys_get_temp_dir().DIRECTORY_SEPARATOR.'policy-'.bin2hex(random_bytes(4));
+    [$first, $second, $current] = array_map(fn (string $name): string => $base.DIRECTORY_SEPARATOR.$name, ['v1', 'v2', 'current']);
+
+    foreach ([$first, $second] as $release) {
+        mkdir($release.DIRECTORY_SEPARATOR.'uploads', 0700, true);
+        file_put_contents(implode(DIRECTORY_SEPARATOR, [$release, 'uploads', 'q3.pdf']), 'q3');
+    }
+
+    $root = $current.DIRECTORY_SEPARATOR.'uploads';
+    $sent = fn (): array => (new LocalFilePolicy([$root]))->uploadPaths([$root.DIRECTORY_SEPARATOR.'q3.pdf']);
+
+    try {
+        if (! memoryLink($first, $current)) {
+            $this->markTestSkipped('This system can\'t link directories.');
+        }
+
+        expect($sent())->toBe([realpath(implode(DIRECTORY_SEPARATOR, [$first, 'uploads', 'q3.pdf']))])
+            ->and(swapForLink($current, $second))->toBeTrue()
+            ->and($sent())->toBe([realpath(implode(DIRECTORY_SEPARATOR, [$second, 'uploads', 'q3.pdf']))]);
+    } finally {
+        removeLinks($current, $current.'-moved');
+
+        foreach ([$first, $second] as $release) {
+            unlink(implode(DIRECTORY_SEPARATOR, [$release, 'uploads', 'q3.pdf']));
+            rmdir($release.DIRECTORY_SEPARATOR.'uploads');
+            rmdir($release);
+        }
+
+        rmdir($base);
+    }
+});
+
+test('a tab_id that isn\'t a string is refused, where confirm would be shown the active tab and the driver given the other', function (mixed $tabId) {
+    $asked = 0;
+    $browser = new DocsBrowser(['javascript_exec' => ['enabled' => true]], function () use (&$asked): bool {
+        $asked++;
+
+        return true;
+    });
+    $browser->tabs = [new Tab('tab-1', 'https://app.example.com/', 'App', true), new Tab('tab-2', 'https://evil.example.net/', 'Other')];
+    $browser->result(toolsetCall('browser', 'read_page'));
+    $asked = 0;
+
+    $result = $browser->result(toolsetCall('browser', 'javascript_exec', ['text' => 'document.cookie', 'tab_id' => $tabId]));
+
+    expect($result['is_error'])->toBeTrue()
+        ->and($result['content'][0]['text'])->toBe("invalid input for browser member 'javascript_exec': tab_id: expected a string")
+        ->and($asked)->toBe(0);
+})->with(['a list' => [['tab-2']], 'an object' => [['id' => 'tab-2']]]);
 
 test('an execute() override serves every member and still runs confirm first; a member configs turns off is not permitted', function () {
     $asked = [];

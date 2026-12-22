@@ -700,7 +700,7 @@ abstract class BaseToolRunner implements IteratorAggregate
     {
         $tools = array_map(fn (ToolContract|array $tool): array => $tool instanceof ToolContract ? $tool->toArray() : $tool, $this->tools);
 
-        return array_filter([...$this->fields, 'messages' => $this->messages, 'tools' => $tools === [] ? null : $tools], fn (mixed $value): bool => $value !== null);
+        return array_filter([...$this->fields, 'messages' => MessageThread::withoutRefusedParts($this->messages), 'tools' => $tools === [] ? null : $tools], fn (mixed $value): bool => $value !== null);
     }
 
     /**
@@ -777,20 +777,7 @@ abstract class BaseToolRunner implements IteratorAggregate
     private function results(array|CreateResponse|null $message): ?array
     {
         $message = $message instanceof CreateResponse ? ['role' => 'assistant', 'content' => $message->content] : $message;
-
-        if (($message['role'] ?? null) !== 'assistant' || ! is_array($message['content'] ?? null)) {
-            return null;
-        }
-
-        $calls = [];
-
-        foreach ($message['content'] as $block) {
-            $block = $block instanceof CreateResponseContent ? $block->toArray() : $block;
-
-            if (is_array($block) && ($block['type'] ?? null) === 'tool_use') {
-                $calls[] = $block;
-            }
-        }
+        $calls = ($message['role'] ?? null) === 'assistant' && is_array($message['content'] ?? null) ? self::toolCalls($message['content']) : [];
 
         if ($calls === []) {
             return null;
@@ -806,7 +793,7 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             // a toolset's calls run in Claude's order, and stop at its first failure in the turn, as the SDKs' runners do
             if ($family !== null && isset($failed[$family]) && ! isset($this->ran[$id])) {
-                $results[] = $this->ran[$id] = $this->notify($call, self::errorResult($call, $family === 'computer' ? 'Not executed: an earlier computer action in this turn failed.' : 'Not executed: an earlier action in this turn failed.'), null);
+                $results[] = $this->answered($call, self::errorResult($call, $family === 'computer' ? 'Not executed: an earlier computer action in this turn failed.' : 'Not executed: an earlier action in this turn failed.'), null);
 
                 continue;
             }
@@ -822,6 +809,32 @@ abstract class BaseToolRunner implements IteratorAggregate
         }
 
         return $results;
+    }
+
+    /**
+     * The client tool calls a turn's content leaves to answer, in Claude's order: never a server tool's, nor one before
+     * the last `fallback` block, which a refused model made and the model that answered never read (the docs: leave it
+     * out and send no `tool_result` for it).
+     *
+     * @param  array<array-key, mixed>  $content
+     * @return list<array<array-key, mixed>>
+     */
+    private static function toolCalls(array $content): array
+    {
+        $calls = [];
+
+        foreach ($content as $block) {
+            $block = $block instanceof CreateResponseContent ? $block->toArray() : $block;
+            $type = is_array($block) ? $block['type'] ?? null : null;
+
+            if ($type === 'fallback') {
+                $calls = [];
+            } elseif (is_array($block) && $type === 'tool_use') {
+                $calls[] = $block;
+            }
+        }
+
+        return $calls;
     }
 
     /**
@@ -858,18 +871,21 @@ abstract class BaseToolRunner implements IteratorAggregate
             $result = $this->spans?->toolCall($call, $tool->toArray(), $answer) ?? $answer();
         }
 
-        return $this->notify($call, $result, $error);
+        return $this->answered($call, $result, $error);
     }
 
     /**
-     * Hands every answered call to the onToolCall() callbacks, one a toolset skipped after an earlier failure too.
+     * Keeps a call's result and hands it to the onToolCall() callbacks, one a toolset skipped after an earlier failure
+     * too. It's kept first: the call isn't run again when a callback throws and the caller goes on.
      *
      * @param  array<array-key, mixed>  $call
      * @param  array<string, mixed>  $result
      * @return array<string, mixed>
      */
-    private function notify(array $call, array $result, ?Throwable $error): array
+    private function answered(array $call, array $result, ?Throwable $error): array
     {
+        $this->ran[is_string($call['id'] ?? null) ? $call['id'] : ''] = $result;
+
         foreach ($this->onToolCall as $callback) {
             $callback($call, $result, $error);
         }
@@ -1014,7 +1030,8 @@ abstract class BaseToolRunner implements IteratorAggregate
 
     /**
      * Whether the history ends with the results of a tool call code execution made (its `caller` a code execution
-     * tool), which the next request has to answer with nothing after them.
+     * tool), which the next request has to answer with nothing after them. A refused model's, before the last
+     * `fallback` block, isn't answered.
      */
     private function answersAProgrammaticCall(): bool
     {
@@ -1026,12 +1043,8 @@ abstract class BaseToolRunner implements IteratorAggregate
             default => [],
         };
 
-        foreach ($content as $block) {
-            $caller = match (true) {
-                $block instanceof CreateResponseContent => $block->caller?->type,
-                is_array($block) && is_array($block['caller'] ?? null) => $block['caller']['type'] ?? null,
-                default => null,
-            };
+        foreach (self::toolCalls($content) as $call) {
+            $caller = is_array($call['caller'] ?? null) ? $call['caller']['type'] ?? null : null;
 
             if (is_string($caller) && str_starts_with($caller, 'code_execution')) {
                 return true;
@@ -1159,10 +1172,8 @@ abstract class BaseToolRunner implements IteratorAggregate
      */
     private function pendingCompactionAfter(CreateResponse $final): ?array
     {
-        foreach ($final->content as $block) {
-            if ($block->type === 'tool_use') {
-                $this->pendingCompaction = null;
-            }
+        if (self::toolCalls($final->content) !== []) {
+            $this->pendingCompaction = null;
         }
 
         return $this->pendingCompaction;

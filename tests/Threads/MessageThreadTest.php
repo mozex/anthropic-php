@@ -138,6 +138,56 @@ test('a refused turn is not recorded, and the next turn starts a new thread', fu
         ->and(array_column($third['messages'], 'role'))->toBe(['user', 'assistant', 'user']);
 });
 
+test('a turn handed to a fallback model partway goes back without what the docs leave out of the refused part', function () {
+    // composed: the server-side fallback page's table, a block of each kind on both sides of the last fallback block
+    $boundary = ['type' => 'fallback', 'from' => ['model' => 'claude-fable-5'], 'to' => ['model' => 'claude-opus-4-8']];
+    $reply = threadReply(overrides: [
+        'content' => [
+            Blocks::thinking('First.'),
+            Blocks::serverToolUse(),
+            Blocks::webSearchToolResult(),
+            $boundary,
+            ['type' => 'redacted_thinking', 'data' => 'EmwKAhgBEgy3va3pzix'],
+            Blocks::text('Partly'),
+            ['type' => 'connector_text', 'text' => 'Now the time.'],
+            ['type' => 'mcp_tool_use', 'id' => 'mcptoolu_014Q35RayjACSWkSj4X2yov1', 'name' => 'echo', 'server_name' => 'example-mcp', 'input' => ['param1' => 'value1']],
+            Blocks::serverToolUse(id: 'srvtoolu_01WYG3ziw53XMcoyKL4XcZmE'),
+            Blocks::toolUse('get_weather', ['location' => 'Paris'], 'toolu_01A09q90qw90lq917835lq9'),
+            Blocks::toolUse('get_time', ['timezone' => 'Europe/Paris'], 'toolu_01D7FLrfh4GYq7yT1ULFeyMV'),
+            $boundary,
+            Blocks::thinking('Second.'),
+            Blocks::toolUse('get_weather', ['location' => 'Paris']),
+        ],
+        'stop_reason' => 'tool_use',
+        'usage' => ['input_tokens' => 10, 'output_tokens' => 5, 'iterations' => [['type' => 'fallback_message', 'model' => 'claude-opus-4-8', 'input_tokens' => 10, 'output_tokens' => 5]]],
+    ]);
+    $fake = new ClientFake([$reply, threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
+    $thread = threadOn($fake);
+
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+    // one call before the fallback answered by the caller all the same: it stays, or its result would answer nothing
+    $thread->send(['role' => 'user', 'content' => [
+        ['type' => 'tool_result', 'tool_use_id' => 'toolu_01D7FLrfh4GYq7yT1ULFeyMV', 'content' => '12:00'],
+        ['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => '15 degrees'],
+    ]]);
+
+    $kept = array_map(fn (array $block): string => $block['type'].(isset($block['id']) ? ' '.$block['id'] : ''), sentTurns($fake)[1]['messages'][1]['content']);
+
+    expect($kept)->toBe([
+        'server_tool_use srvtoolu_014hJH82Qum7Td6UV8gDXThB',
+        'web_search_tool_result',
+        'fallback',
+        'text',
+        'tool_use toolu_01D7FLrfh4GYq7yT1ULFeyMV',
+        'fallback',
+        'thinking',
+        'tool_use toolu_01T1x1fJ34qAmk2tNTrN7Up6',
+    ])
+        // the history itself keeps the reply whole
+        ->and($thread->messages()[1]['content'])->toHaveCount(14)
+        ->and($thread->parameters()['messages'][1]['content'])->toHaveCount(8);
+});
+
 test('a reply a fallback model wrote starts a new thread on the next turn', function () {
     // composed: the fallback credit guide's iterations, the answer last
     $fallback = threadReply(overrides: ['usage' => ['input_tokens' => 10, 'output_tokens' => 5, 'iterations' => [

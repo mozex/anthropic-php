@@ -121,8 +121,15 @@ abstract class BrowserToolset extends Toolset
 
     protected function prepare(ToolsetCall $call): ToolsetCall
     {
+        $named = $call->input['tab_id'] ?? null;
+
+        // read as no tab, it would show confirm the active one while the driver may take `["tab-2"]` for tab-2
+        if ($named !== null && ! is_scalar($named)) {
+            throw new ToolError("invalid input for browser member '{$call->member}': tab_id: expected a string");
+        }
+
         // the tab the call names, else the active one, so confirm and the URL policy judge where it will run
-        $named = is_scalar($call->input['tab_id'] ?? null) && (string) $call->input['tab_id'] !== '' ? (string) $call->input['tab_id'] : null;
+        $named = $named === null || (string) $named === '' ? null : (string) $named;
         $tab = null;
 
         foreach ($this->tabs as $candidate) {

@@ -129,16 +129,74 @@ test('once a refusal hands the reply to a fallback model, no call starts before 
 
     $held = [];
     $log = streamedRun(new ClientFake([CreateStreamedResponse::fake($spliced), CreateStreamedResponse::fake(runnerAnswer())]), eager: true, handle: function (StreamingToolRunner $runner, StreamResponse $stream) use (&$held): void {
-        $stream->onContentBlock(fn (CreateResponseContent $block) => $block->name === 'calculate_sum' ? $runner->deferToolCall($block) : null)
+        $stream->onContentBlock(fn (CreateResponseContent $block) => $block->type === 'tool_use' ? $runner->deferToolCall($block) : null)
             ->onEnd(function () use ($runner, &$held): void {
                 $held[] = array_column($runner->deferredToolCalls(), 'name');
             });
     });
 
-    // and a call held after the fallback is still listed, for the caller to confirm
-    expect($log)->toBe(['stream read', 'run get_weather after 10', 'run calculate_sum after 10', 'stream read'])
+    // a call held after the fallback is still listed, for the caller to confirm; the refused model's never runs
+    expect($log)->toBe(['stream read', 'run calculate_sum after 10', 'stream read'])
         ->and($held)->toBe([['calculate_sum'], []]);
 });
+
+test('a refused model\'s calls are never answered: only those after the last fallback block run and go back', function (bool $eager, bool $thread) {
+    // composed: the refused model finished a call and was cut off in the text after it; the fallback makes its own call
+    $spliced = runnerReply([
+        Blocks::thinking('The user wants the weather.'),
+        Blocks::toolUse('get_weather', ['location' => 'Paris'], 'toolu_01A09q90qw90lq917835lq9'),
+        Blocks::text('Now the su'),
+        ['type' => 'fallback', 'from' => ['model' => 'claude-fable-5'], 'to' => ['model' => 'claude-opus-4-8']],
+        Blocks::toolUse('calculate_sum', ['a' => 15, 'b' => 27]),
+    ]);
+    $spliced = CreateResponse::fake([...$spliced->toArray(), 'usage' => ['input_tokens' => 10, 'output_tokens' => 5, 'iterations' => [
+        ['type' => 'message', 'model' => 'claude-fable-5', 'input_tokens' => 10, 'output_tokens' => 5],
+        ['type' => 'fallback_message', 'model' => 'claude-opus-4-8', 'input_tokens' => 10, 'output_tokens' => 5],
+    ]]]);
+    $fake = new ClientFake([CreateStreamedResponse::fake($spliced), CreateStreamedResponse::fake(runnerAnswer())]);
+
+    $log = streamedRun($fake, $eager, thread: $thread);
+    $second = runnerSent($fake)[1];
+
+    // started early, before the refusal, or not at all
+    expect($log)->toBe($eager
+        ? ['run get_weather after 9', 'stream read', 'run calculate_sum after 17', 'stream read']
+        : ['stream read', 'run calculate_sum after 17', 'stream read'])
+        ->and($second['messages'])->toHaveCount(3)
+        ->and(array_column($second['messages'][1]['content'], 'type'))->toBe(['text', 'fallback', 'tool_use'])
+        ->and(array_column($second['messages'][2]['content'], 'tool_use_id'))->toBe(['toolu_01T1x1fJ34qAmk2tNTrN7Up6'])
+        ->and($second['messages'][2]['content'][0]['content'])->toBe('42');
+})->with(['eager' => true, 'not eager' => false])->with(['threaded' => true, 'unthreaded' => false]);
+
+test('a call whose onToolCall() callback throws isn\'t run again when the caller goes on', function (bool $stream, bool $eager) {
+    $runs = 0;
+    $failed = null;
+    $counted = Tool::make('get_weather', function (string $location) use (&$runs): string {
+        $runs++;
+
+        return '15 degrees';
+    });
+    $queue = $stream ? [CreateStreamedResponse::fake(runnerCalls()), CreateStreamedResponse::fake(runnerAnswer())] : [runnerCalls(), runnerAnswer()];
+    $fake = new ClientFake($queue);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$counted, runnerSum()], thread: false, stream: $stream, runToolsEagerly: $eager)
+        ->onToolCall(function (array $call) use (&$failed): void {
+            if ($failed === null) {
+                throw $failed = new RuntimeException('the audit log is down');
+            }
+        });
+
+    foreach ($runner as $item) {
+        try {
+            // an eager call runs while the stream is read, the others here
+            $runner->generateToolResponse();
+        } catch (RuntimeException) {
+        }
+    }
+
+    expect($failed)->toBeInstanceOf(RuntimeException::class)
+        ->and($runs)->toBe(1)
+        ->and(array_column(end(runnerSent($fake)[1]['messages'])['content'], 'content'))->toBe(['15 degrees', '42']);
+})->with(['not streamed' => [false, false], 'streamed' => [true, false], 'streamed and eager' => [true, true]]);
 
 test('a call that never ends its turn, cut off by max_tokens, never starts early', function () {
     $cut = runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'])], 'max_tokens');

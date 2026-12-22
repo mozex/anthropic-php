@@ -202,6 +202,27 @@ test('a Windows junction that leads out of /memories is refused, and never liste
     }
 });
 
+test('a directory another process swaps for a link between two commands is refused, its path resolved before', function () {
+    mkdir($outside = $this->base.DIRECTORY_SEPARATOR.'outside');
+    file_put_contents($outside.DIRECTORY_SEPARATOR.'secret.txt', 'secret');
+    memoryCall($this->memory, ['command' => 'create', 'path' => '/memories/projects/notes.txt', 'file_text' => 'notes']);
+    memoryCall($this->memory, ['command' => 'view', 'path' => '/memories/projects/notes.txt']);
+
+    try {
+        if (! swapForLink($this->root.DIRECTORY_SEPARATOR.'projects', $outside)) {
+            $this->markTestSkipped('This system can\'t link directories.');
+        }
+
+        foreach ([['command' => 'view'], ['command' => 'str_replace', 'old_str' => 'secret', 'new_str' => 'changed'], ['command' => 'delete']] as $input) {
+            expect(memoryCall($this->memory, [...$input, 'path' => '/memories/projects/secret.txt']))->toMatchArray(['content' => 'Error: Path would escape /memories directory via symlink', 'is_error' => true]);
+        }
+
+        expect(file_get_contents($outside.DIRECTORY_SEPARATOR.'secret.txt'))->toBe('secret');
+    } finally {
+        removeLinks($this->root.DIRECTORY_SEPARATOR.'projects');
+    }
+});
+
 test('an unknown command or a missing field answers with an error', function () {
     expect(memoryCall($this->memory, ['command' => 'undo', 'path' => '/memories']))->toMatchArray(['content' => 'Error: Unknown memory command: undo', 'is_error' => true])
         ->and(memoryCall($this->memory, ['command' => 'create', 'path' => '/memories/notes.txt']))->toMatchArray(['content' => 'Error: The create command needs a `file_text` string.', 'is_error' => true]);

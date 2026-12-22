@@ -439,6 +439,47 @@ class MessageThread
     }
 
     /**
+     * A history without what a turn refused partway can't send back: before its last `fallback` block, the refused
+     * model's thinking, its tool calls nothing answers (the fallback model never read them, and makes its own) and its
+     * server tool calls without a result, as the docs say. Its text and the `fallback` blocks stay where they are.
+     *
+     * @internal for the tool runner
+     *
+     * @param  list<array<array-key, mixed>>  $messages
+     * @return list<array<array-key, mixed>>
+     */
+    public static function withoutRefusedParts(array $messages): array
+    {
+        $answered = [];
+
+        foreach ($messages as $message) {
+            foreach (is_array($message['content'] ?? null) ? $message['content'] : [] as $block) {
+                if (is_array($block) && is_string($block['tool_use_id'] ?? null)) {
+                    $answered[$block['tool_use_id']] = true;
+                }
+            }
+        }
+
+        return array_map(function (array $message) use ($answered): array {
+            $content = ($message['role'] ?? null) === 'assistant' && is_array($message['content'] ?? null) ? array_values($message['content']) : [];
+            $boundaries = array_keys(array_filter($content, fn (mixed $block): bool => is_array($block) && ($block['type'] ?? null) === 'fallback'));
+
+            if ($boundaries === []) {
+                return $message;
+            }
+
+            $last = end($boundaries);
+            $message['content'] = array_values(array_filter($content, fn (mixed $block, int $index): bool => $index >= $last || ! is_array($block) || match ($block['type'] ?? null) {
+                'thinking', 'redacted_thinking', 'connector_text' => false,
+                'tool_use', 'server_tool_use', 'mcp_tool_use' => is_string($block['id'] ?? null) && isset($answered[$block['id']]),
+                default => true,
+            }, ARRAY_FILTER_USE_BOTH));
+
+            return $message;
+        }, $messages);
+    }
+
+    /**
      * Takes the history from `$messages`: a list that starts with what was sent keeps the thread and stages the rest;
      * any other replaces the history, and the next turn starts a new thread with it.
      *
@@ -559,7 +600,7 @@ class MessageThread
 
     /**
      * The history as a request that sends all of it carries it: the answered messages sent again, then the other
-     * stored ones and `$pending`.
+     * stored ones and `$pending`, without what a refused model left that can't go back.
      *
      * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $pending
      * @return list<array<array-key, mixed>>
@@ -568,10 +609,10 @@ class MessageThread
     {
         $answered = $this->answered();
 
-        return [
+        return self::withoutRefusedParts([
             ...array_map(self::sentAgain(...), array_slice($this->stored, 0, $answered)),
             ...array_map(self::messageParam(...), [...array_slice($this->stored, $answered), ...$pending]),
-        ];
+        ]);
     }
 
     /**

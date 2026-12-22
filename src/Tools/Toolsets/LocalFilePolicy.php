@@ -43,6 +43,9 @@ class LocalFilePolicy implements FilePolicy
         private readonly bool $exposeDownloadPaths = false,
         private readonly array $uploadDocumentIds = [],
     ) {
+        // the roots are read as the uploads are (checked()), or a link moved by a deploy would put the two apart
+        clearstatcache(true);
+
         $roots = $given = [];
 
         foreach ($uploadRoots as $root) {
@@ -95,6 +98,9 @@ class LocalFilePolicy implements FilePolicy
             return false;
         }
 
+        // as in checked()
+        clearstatcache(true);
+
         $directory = realpath($this->downloadDir);
         $real = realpath($path);
 
@@ -119,6 +125,8 @@ class LocalFilePolicy implements FilePolicy
         // words before the disk is touched, so Claude can't make it resolve (or mount) a path of its choosing
         $absolute = self::absolute($path);
         $lexical = preg_match('#^[/\\\\]{2}#', $path) !== 1 && array_filter([...$this->roots, ...$this->givenRoots], fn (string $root): bool => self::under($absolute, $root)) !== [];
+        // PHP remembers where a path led for two minutes, which would let a link planted since pass
+        clearstatcache(true);
         $real = $lexical ? realpath($path) : false;
 
         foreach ($this->roots as $root) {

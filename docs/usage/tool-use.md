@@ -185,9 +185,11 @@ foreach ($runner as $stream) {
 }
 ```
 
+A streamed reply can change models partway, when Claude refuses and a [fallback model](./messages.md#falling-back-to-another-model) goes on in the same stream. The tool calls before the last `fallback` block are the refused model's. The fallback never read them and makes its own, so the runner doesn't answer them, and leaves them and that model's thinking out of the turn it sends back.
+
 Add `runToolsEagerly: true` to start each tool call while the reply is still streaming, as soon as Claude has moved on from it: when the next block starts, or when the reply stops with `tool_use`. A call never starts before your loop and the stream's callbacks are done with that event. The last call of a reply that `max_tokens` cuts off never starts early, since its input can be incomplete, and once a reply is handed to a [fallback model](./messages.md#falling-back-to-another-model) no call does.
 
-No call starts early once you take the turn over (`pushMessages()`, `setMessagesParams()`) or stop the run. A turn whose stream fails ends the run, even when your loop catches the error. Starting early is optimistic: if the reply changes course, a tool may already have run. Hold the calls that aren't safe to run twice with `deferToolCall()`. They run once the reply is done, and `deferredToolCalls()` lists them so you can ask before the loop goes on:
+No call starts early once you take the turn over (`pushMessages()`, `setMessagesParams()`) or stop the run. A turn whose stream fails ends the run, even when your loop catches the error. Starting early is optimistic: if the reply changes course, a tool may already have run, and when a fallback model took over, its result isn't sent. Hold the calls that aren't safe to run twice with `deferToolCall()`. They run once the reply is done, and `deferredToolCalls()` lists them so you can ask before the loop goes on:
 
 ```php
 $runner = $client->messages()->toolRunner($parameters, $tools, stream: true, runToolsEagerly: true);

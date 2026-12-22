@@ -232,6 +232,25 @@ test('a compaction asked for on the last reply runs after it, and the run stops 
         ->and($fake->sent(Messages::class))->toHaveCount(2);
 });
 
+test('a refused model\'s unanswered call neither keeps a compaction from running nor goes back with it', function (bool $thread) {
+    // composed: a streamed turn as finalMessage() gives it, the refused model's call before the fallback's answer
+    $final = runnerReply([
+        Blocks::toolUse('get_weather', ['location' => 'Paris']),
+        ['type' => 'fallback', 'from' => ['model' => 'claude-fable-5'], 'to' => ['model' => 'claude-opus-4-8']],
+        Blocks::text('It is 20°C and sunny in Paris.'),
+    ], 'end_turn');
+    $fake = new ClientFake([$final, runnerCompaction()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()], thread: $thread);
+
+    foreach ($runner as $reply) {
+        $runner->compactBeforeNextTurn();
+    }
+
+    expect(runnerSent($fake))->toHaveCount(2)
+        ->and(runnerSent($fake)[1]['compaction'])->toBe(['type' => 'summarize'])
+        ->and(array_column(runnerSent($fake)[1]['messages'][1]['content'], 'type'))->toBe(['fallback', 'text']);
+})->with(['threaded' => true, 'unthreaded' => false]);
+
 test('compactBeforeNextTurn() is refused beside a compaction edit, which the API takes with no compaction block', function () {
     $fake = new ClientFake;
     $runner = $fake->messages()->toolRunner([...runnerParameters(), 'context_management' => ['edits' => [['type' => 'compact_20260112']]]], thread: false);
@@ -407,6 +426,25 @@ test('on a thread, a tool change waits too while code execution waits on its res
 
     expect(array_column(runnerSent($fake)[1]['messages'], 'role'))->toBe(['user'])
         ->and(runnerSent($fake)[1]['messages'][0]['content'][0]['content'])->toBe('{"temperature":"20°C","condition":"Sunny"}');
+});
+
+test('a refused model\'s call from code execution doesn\'t hold a tool change back, since nothing answers it', function () {
+    // composed: a streamed turn as finalMessage() gives it, the refused model's programmatic call and the fallback's own
+    $reply = runnerReply([
+        [...Blocks::toolUse('get_weather', ['location' => 'Paris'], 'toolu_01A09q90qw90lq917835lq9'), 'caller' => ['type' => 'code_execution_20260120', 'tool_id' => 'srvtoolu_01A09q90qw90lq917835lq9']],
+        ['type' => 'fallback', 'from' => ['model' => 'claude-fable-5'], 'to' => ['model' => 'claude-opus-4-8']],
+        Blocks::toolUse('calculate_sum', ['a' => 15, 'b' => 27]),
+    ]);
+    $fake = new ClientFake([$reply, runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()], thread: false);
+
+    foreach ($runner as $item) {
+        if ($item->stop_reason === 'tool_use') {
+            $runner->removeTools('get_weather');
+        }
+    }
+
+    expect(array_column(runnerSent($fake)[1]['messages'], 'role'))->toBe(['user', 'assistant', 'user', 'system']);
 });
 
 test('while a compaction response is handled, the history is locked, but the same history goes through', function () {

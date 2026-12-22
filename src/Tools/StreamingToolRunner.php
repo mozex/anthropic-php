@@ -40,7 +40,7 @@ class StreamingToolRunner extends BaseToolRunner
     private array $ready = [];
 
     /**
-     * The reply's tool calls that have stopped streaming, in Claude's order.
+     * The reply's tool calls that have stopped streaming, in Claude's order, since the last `fallback` block.
      *
      * @var list<array<array-key, mixed>>
      */
@@ -118,7 +118,8 @@ class StreamingToolRunner extends BaseToolRunner
 
     /**
      * The calls of the current reply that `deferToolCall()` holds, in Claude's order, as their `tool_use` blocks: read
-     * it once the stream is done. Empty without `runToolsEagerly`.
+     * it once the stream is done. One a refused model made before a fallback took over isn't among them, since it never
+     * runs. Empty without `runToolsEagerly`.
      *
      * @return list<array<array-key, mixed>>
      */
@@ -215,7 +216,7 @@ class StreamingToolRunner extends BaseToolRunner
             $this->types[$event->index] = $event->content_block_start->type;
         }
 
-        // listed whatever happens next, so deferredToolCalls() shows a held call after a fallback too
+        // listed after a fallback too, so deferredToolCalls() shows a call the fallback model made
         $closed = $event->type === 'content_block_stop' && $event->index !== null && ($this->types[$event->index] ?? null) === 'tool_use'
             ? ($stream->currentMessage()?->content[$event->index] ?? null)?->toArray()
             : null;
@@ -224,15 +225,14 @@ class StreamingToolRunner extends BaseToolRunner
             $this->streamed[] = $closed;
         }
 
-        if ($this->fallback) {
-            return;
-        }
-
         if ($event->type === 'content_block_start' && $event->content_block_start->type === 'fallback') {
-            // the refusal that led to the fallback can have cut the call before it short
+            // the calls before it are the refused model's, never answered, and the refusal can have cut the last short
             $this->fallback = true;
             $this->closed = null;
+            $this->streamed = [];
+        }
 
+        if ($this->fallback) {
             return;
         }
 
