@@ -12,7 +12,7 @@ use Throwable;
  * Keeps a provider's token on the workload identity guide's two-tier schedule, so a token exchange runs once per token
  * rather than once per request: past the advisory point (two minutes before it expires, or half its life when that's
  * later) it asks for another, and keeps serving the one it has if that fails, asking again 10 seconds later; within the
- * last 30 seconds a failure is thrown. `invalidate()` drops it, after the API refused it.
+ * last 30 seconds a failure is thrown. `renew()` replaces a token the API refused.
  *
  * The token lives in the object. To share it between processes, extend this class and keep it in a store of yours
  * through `kept()`, `keep()` and `invalidate()`; the schedule stays this class's.
@@ -79,6 +79,29 @@ class TokenCache implements TokenProviderContract
     }
 
     /**
+     * Asks the provider for another token after the API refused the one given, and says whether there's another to send.
+     * The refused one stays when none is to be had (an identity token is often good for one exchange): a 401 isn't always
+     * about the token, and without one that works every later request would fail.
+     */
+    public function renew(AccessToken $refused): bool
+    {
+        $kept = $this->kept()[0] ?? null;
+
+        // another request or process replaced it already
+        if ($kept !== null && $kept->token() !== $refused->token() && ! $this->expiring($kept)) {
+            return true;
+        }
+
+        try {
+            $this->refresh($refused);
+        } catch (Throwable) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
      * Drops the kept token, so the next call asks the provider.
      */
     public function invalidate(): void
@@ -107,8 +130,10 @@ class TokenCache implements TokenProviderContract
 
     /**
      * A new token from the provider, kept.
+     *
+     * @param  AccessToken|null  $refused  the token the API just refused, never to be given back
      */
-    protected function refresh(): AccessToken
+    protected function refresh(?AccessToken $refused = null): AccessToken
     {
         $token = $this->provider->fetchToken();
         $this->keep($token, $this->now());

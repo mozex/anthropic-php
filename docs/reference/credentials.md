@@ -19,7 +19,7 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-Every request then carries a token as `Authorization: Bearer` with the `oauth-2025-04-20` beta. The client keeps the token and asks for another two minutes before it expires (or halfway through its life, if that's later). If that refresh fails, it keeps using the one it has, trying again every 10 seconds, until the token's last 30 seconds. When the API answers 401, the client drops the kept token and sends the request once more with a fresh one.
+Every request then carries a token as `Authorization: Bearer` with the `oauth-2025-04-20` beta. The client keeps the token and asks for another two minutes before it expires (or halfway through its life, if that's later). If that refresh fails, it keeps using the one it has, trying again every 10 seconds, until the token's last 30 seconds. When the API answers 401, the client asks for another token and sends the request once more. If there's none to be had (an identity token is often good for one exchange), it keeps the token it has, and you get the API's own error.
 
 The token lives as long as the client object. A queue worker or an Octane server keeps it across jobs and requests; under PHP-FPM, which builds a client for every request, each request exchanges again. To share one token across processes, [extend `TokenCache`](#sharing-a-token-between-processes); the Laravel package does this with the app's cache. A key or a token beside credentials throws when the client is built, and a [cloud platform](./platforms.md) replaces them.
 
@@ -28,7 +28,7 @@ The token lives as long as the client object. A queue worker or an Octane server
 `Anthropic::fromEnvironment()` reads `ANTHROPIC_API_KEY`, then `ANTHROPIC_AUTH_TOKEN`, as before. With neither, it takes the credentials the official SDKs find, in their order:
 
 1. The profile `ANTHROPIC_PROFILE` names. A named profile that's missing is an error.
-2. Workload identity federation, when all four of `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_IDENTITY_TOKEN_FILE` (or `ANTHROPIC_IDENTITY_TOKEN`) are set, with `ANTHROPIC_WORKSPACE_ID` when the rule covers more than one workspace.
+2. Workload identity federation, when `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` and `ANTHROPIC_IDENTITY_TOKEN_FILE` (or `ANTHROPIC_IDENTITY_TOKEN`) are set. Add `ANTHROPIC_WORKSPACE_ID` when the rule covers more than one workspace. `ANTHROPIC_SERVICE_ACCOUNT_ID` is optional, since the rule names the account; if you set it, it must be that account's ID.
 3. The active profile on disk, if there is one.
 
 `Credentials::fromEnvironment()` gives the same credentials for a factory of your own, or null when there are none.
@@ -110,7 +110,7 @@ $credentials = Credentials::token(new SharedToken(new WorkloadIdentity(
 )));
 ```
 
-When many processes can reach the refresh point at once, override `refresh()` too and let one exchange at a time behind a lock, since an identity token with a `jti` claim is good for one exchange.
+When many processes can reach the refresh point at once, override `refresh()` too and let one exchange at a time behind a lock, since an identity token with a `jti` claim is good for one exchange. After a 401, `refresh(?AccessToken $refused = null)` gets the token the API refused, so don't give that one back from your store.
 
 ---
 

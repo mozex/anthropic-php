@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Anthropic\Client;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
+use Anthropic\Platforms\Bedrock;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\ResponseInterface;
@@ -96,6 +97,16 @@ test('a stream behind the refusal fallback gives each event as it arrives', func
         fn (string $event): string => $event,
         // the start waits for the first block
         held: 2,
+    );
+
+    expect($read)->toBe($sent);
+});
+
+test('a Bedrock stream gives each event as it arrives', function () {
+    [$sent, $read] = liveStreamTypes(
+        fn (ResponseInterface $answer): Client => Anthropic::factory()->withPlatform(new Bedrock(apiKey: 'bedrock-token', region: 'us-east-1'))->withStreamHandler(fn (): ResponseInterface => $answer)->make(),
+        'application/vnd.amazon.eventstream',
+        bedrockEventStream(...),
     );
 
     expect($read)->toBe($sent);

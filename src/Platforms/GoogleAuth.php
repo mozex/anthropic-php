@@ -11,6 +11,8 @@ use Google\Auth\FetchAuthTokenInterface;
 use Google\Auth\ProjectIdProviderInterface;
 use GuzzleHttp\Exception\ConnectException;
 use RuntimeException;
+use SensitiveParameter;
+use Throwable;
 
 /**
  * The suggested `google/auth` package's part: the given credentials or the application default ones (scope
@@ -81,12 +83,27 @@ class GoogleAuth
     }
 
     /**
-     * Drops the kept token, which the API refused, so the next request fetches another.
+     * Fetches another token after the API refused the one given, and says whether there's one; the refused one stays
+     * when the fetch fails, since a 401 isn't always about the token.
      */
-    public function invalidate(): void
+    public function renew(#[SensitiveParameter] string $refused): bool
     {
-        $this->token = null;
-        $this->expiresAt = null;
+        if ($this->token !== null && $this->token !== $refused) {
+            return true;
+        }
+
+        $kept = [$this->token, $this->expiresAt];
+        [$this->token, $this->expiresAt] = [null, null];
+
+        try {
+            $this->token();
+        } catch (Throwable) {
+            [$this->token, $this->expiresAt] = $kept;
+
+            return false;
+        }
+
+        return true;
     }
 
     /**

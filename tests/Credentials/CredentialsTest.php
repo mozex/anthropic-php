@@ -204,7 +204,7 @@ test('a client with credentials sends a token fetched once, as a bearer with the
         ->and($seen[0]->hasHeader('Authorization'))->toBeFalse();
 });
 
-test('a 401 drops the kept token and sends once more with a fresh one', function () {
+test('a 401 sends once more with another token', function () {
     $exchanges = [];
     $history = [];
     $unauthorized = fn () => new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}');
@@ -224,21 +224,57 @@ test('a 401 drops the kept token and sends once more with a fresh one', function
         ->and($exchanges)->toHaveCount(3);
 });
 
-test('a 401 isn\'t sent again when the body can\'t be read again, and the token is dropped all the same', function () {
-    $sent = 0;
-    $dropped = 0;
-    $body = FnStream::decorate(Utils::streamFor('{}'), ['isSeekable' => fn (): bool => false]);
-    $response = Unauthorized::retryOnce(new Request('POST', 'https://api.anthropic.com/v1/files', [], $body), function () use (&$sent): Response {
-        $sent++;
+test('a 401 isn\'t sent again when the body can\'t be read again, or there\'s no other token, and its body stays readable', function (bool $renews, bool $seekable) {
+    $sent = [];
+    $renewed = [];
+    $body = FnStream::decorate(Utils::streamFor('{}'), ['isSeekable' => fn (): bool => $seekable]);
+    $response = Unauthorized::retryOnce(new Request('POST', 'https://api.anthropic.com/v1/files', [], $body), fn (): string => 'token', function (RequestInterface $request, string $token) use (&$sent): Response {
+        $sent[] = $token;
 
-        return new Response(401);
-    }, function () use (&$dropped): void {
-        $dropped++;
+        return new Response(401, [], 'the API\'s own error');
+    }, function (string $refused) use (&$renewed, $renews): bool {
+        $renewed[] = $refused;
+
+        return $renews;
     });
 
-    expect($response->getStatusCode())->toBe(401)
-        ->and($sent)->toBe(1)
-        ->and($dropped)->toBe(1);
+    expect((string) $response->getBody())->toBe('the API\'s own error')
+        ->and($sent)->toBe(['token'])
+        // asked all the same, so the next request has another
+        ->and($renewed)->toBe(['token']);
+})->with(['a body read once' => [true, false], 'no other token' => [false, true]]);
+
+test('a 401 keeps a token that can\'t be replaced, and the API\'s own error is thrown', function () {
+    $exchanges = [];
+    $history = [];
+    // the errors page: a 401 that "is not a problem with your credential"
+    $refused = new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"CORS requests are not allowed for this Organization because of its settings"}}');
+    // the identity token was good for one exchange
+    $reused = new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"Authentication failed"}}');
+    $client = Anthropic::factory()
+        ->withCredentials(Credentials::workloadIdentity(FEDERATION_RULE, ORGANIZATION, SERVICE_ACCOUNT, identityToken: IDENTITY_TOKEN, httpClient: platformHttp($exchanges, tokenAnswer(), $reused)))
+        ->withHttpClient(platformHttp($history, $refused, platformAnswer()))
+        ->make();
+
+    expect(fn () => $client->messages()->create(platformMessage()))->toThrow(AuthenticationException::class, 'CORS requests are not allowed for this Organization')
+        ->and($exchanges)->toHaveCount(2)
+        ->and($history)->toHaveCount(1);
+
+    $client->messages()->create(platformMessage());
+
+    expect(sentRequest($history, 1)->getHeaderLine('Authorization'))->toBe('Bearer '.ACCESS_TOKEN)
+        ->and($exchanges)->toHaveCount(2);
+});
+
+test('a token another request replaced already is sent without asking for one more', function () {
+    $exchanges = [];
+    $provider = new TokenCache(new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, SERVICE_ACCOUNT, identityToken: IDENTITY_TOKEN, httpClient: platformHttp($exchanges, tokenAnswer(), tokenAnswer('sk-ant-oat01-second'))));
+    $first = $provider->fetchToken();
+
+    expect($provider->renew($first))->toBeTrue()
+        ->and($provider->renew($first))->toBeTrue()
+        ->and($provider->fetchToken()->token())->toBe('sk-ant-oat01-second')
+        ->and($exchanges)->toHaveCount(2);
 });
 
 test('the factory takes one credential, and a platform replaces the credentials', function () {
@@ -624,15 +660,36 @@ test('the credentials resolve in the official order', function () {
     expect($winners)->toBe(['api key', 'auth token', 'fdrl_named', 'fdrl_environment', 'fdrl_active']);
 });
 
-test('the federation variables go only with all four, and fromEnvironment() says what to set without any credential', function () {
-    $directory = configDirectory([]);
+test('the federation variables go with the rule, the organization and an identity token, ahead of a login on disk', function () {
+    $exchanges = [];
+    // someone's own login, which the variables come before
+    $directory = configDirectory([
+        'configs/default.json' => json_encode(['authentication' => ['type' => 'user_oauth'], 'workspace_id' => WORKSPACE]),
+        'credentials/default.json' => json_encode(['access_token' => 'sk-ant-oat01-login']),
+    ]);
+    $variables = ['ANTHROPIC_FEDERATION_RULE_ID' => FEDERATION_RULE, 'ANTHROPIC_ORGANIZATION_ID' => ORGANIZATION, 'ANTHROPIC_IDENTITY_TOKEN' => IDENTITY_TOKEN, 'ANTHROPIC_CONFIG_DIR' => $directory];
 
-    $partial = withPlatformEnvironment(['ANTHROPIC_FEDERATION_RULE_ID' => FEDERATION_RULE, 'ANTHROPIC_ORGANIZATION_ID' => ORGANIZATION, 'ANTHROPIC_IDENTITY_TOKEN' => IDENTITY_TOKEN, 'ANTHROPIC_CONFIG_DIR' => $directory], fn () => Credentials::fromEnvironment());
+    $http = platformHttp($exchanges, tokenAnswer());
+    $credentials = withPlatformEnvironment($variables, fn () => Credentials::fromEnvironment($http));
 
-    expect($partial)->toBeNull()
-        ->and(fn () => withPlatformEnvironment(['ANTHROPIC_CONFIG_DIR' => $directory], fn () => Anthropic::fromEnvironment()))
-        ->toThrow(InvalidArgumentException::class, 'Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, a profile or the workload identity federation variables');
+    // no service account: the rule names it
+    expect($credentials->provider()->fetchToken()->token())->toBe(ACCESS_TOKEN)
+        ->and($credentials->headers())->toBe([])
+        ->and(sentJson($exchanges))->toBe(['grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer', 'assertion' => IDENTITY_TOKEN, 'federation_rule_id' => FEDERATION_RULE, 'organization_id' => ORGANIZATION]);
 });
+
+test('fromEnvironment() says what to set without any credential', function (array $partial) {
+    $variables = [...$partial, 'ANTHROPIC_CONFIG_DIR' => configDirectory([])];
+
+    expect(withPlatformEnvironment($variables, fn () => Credentials::fromEnvironment()))->toBeNull()
+        ->and(fn () => withPlatformEnvironment($variables, fn () => Anthropic::fromEnvironment()))
+        ->toThrow(InvalidArgumentException::class, 'Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, a profile or the workload identity federation variables');
+})->with([
+    'nothing' => [[]],
+    'no identity token' => [['ANTHROPIC_FEDERATION_RULE_ID' => FEDERATION_RULE, 'ANTHROPIC_ORGANIZATION_ID' => ORGANIZATION, 'ANTHROPIC_SERVICE_ACCOUNT_ID' => SERVICE_ACCOUNT]],
+    'no organization' => [['ANTHROPIC_FEDERATION_RULE_ID' => FEDERATION_RULE, 'ANTHROPIC_SERVICE_ACCOUNT_ID' => SERVICE_ACCOUNT, 'ANTHROPIC_IDENTITY_TOKEN' => IDENTITY_TOKEN]],
+    'no rule' => [['ANTHROPIC_ORGANIZATION_ID' => ORGANIZATION, 'ANTHROPIC_SERVICE_ACCOUNT_ID' => SERVICE_ACCOUNT, 'ANTHROPIC_IDENTITY_TOKEN' => IDENTITY_TOKEN]],
+]);
 
 test('the profiles live in APPDATA on Windows and under the home directory elsewhere', function () {
     $home = configDirectory([]);
@@ -657,14 +714,18 @@ test('the profiles live in APPDATA on Windows and under the home directory elsew
     expect($token)->toBe(ACCESS_TOKEN);
 });
 
-test('Vertex drops its kept token after a 401 and sends once more', function () {
+test('Vertex sends once more with another token after a 401, and keeps its own when there\'s none', function () {
     $credentials = new class implements FetchAuthTokenInterface
     {
         public int $fetched = 0;
 
         public function fetchAuthToken(?callable $httpHandler = null): array
         {
-            return ['access_token' => 'adc-token-'.++$this->fetched, 'expires_in' => 3600];
+            if (++$this->fetched === 3) {
+                throw new RuntimeException('The metadata server answered 500.');
+            }
+
+            return ['access_token' => "adc-token-{$this->fetched}", 'expires_in' => 3600];
         }
 
         public function getCacheKey(): ?string
@@ -678,18 +739,26 @@ test('Vertex drops its kept token after a 401 and sends once more', function () 
         }
     };
     $history = [];
+    $refused = fn (): Response => new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}');
     $client = platformClient(new Vertex(region: 'global', project: 'MY_PROJECT_ID', credentials: $credentials), $history,
-        new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}'),
+        $refused(),
+        platformAnswer(),
+        $refused(),
         platformAnswer(),
     );
 
     $client->messages()->create(platformMessage());
 
     expect(sentRequest($history)->getHeaderLine('Authorization'))->toBe('Bearer adc-token-1')
-        ->and(sentRequest($history, 1)->getHeaderLine('Authorization'))->toBe('Bearer adc-token-2');
+        ->and(sentRequest($history, 1)->getHeaderLine('Authorization'))->toBe('Bearer adc-token-2')
+        ->and(fn () => $client->messages()->create(platformMessage()))->toThrow(AuthenticationException::class, 'invalid token');
+
+    $client->messages()->create(platformMessage());
+
+    expect(sentRequest($history, 3)->getHeaderLine('Authorization'))->toBe('Bearer adc-token-2');
 });
 
-test('Google Cloud drops its kept token after a 401 and sends once more, and a token endpoint out of reach is retried', function () {
+test('Google Cloud sends once more with another token after a 401, and a token endpoint out of reach is retried', function () {
     $credentials = new class implements FetchAuthTokenInterface
     {
         public int $fetched = 0;

@@ -95,6 +95,19 @@ test('Bedrock counts tokens through count-tokens, the body wrapped, the count re
         ->and($inner)->toBe(['messages' => [['role' => 'user', 'content' => 'Hello, world']], 'anthropic_version' => 'bedrock-2023-05-31', 'max_tokens' => 1024]);
 });
 
+test('Bedrock counts tokens with a max_tokens above the thinking budget, as InvokeModel requires', function (array $thinking, int $maxTokens) {
+    $history = [];
+    $client = platformClient(new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'), $history, new Response(200, ['Content-Type' => 'application/json'], '{"inputTokens":14}'));
+
+    $client->messages()->countTokens(['model' => 'global.anthropic.claude-opus-4-6-v1', 'thinking' => $thinking, 'messages' => [['role' => 'user', 'content' => 'Hello, world']]]);
+
+    expect(json_decode(base64_decode(sentBody($history)->input->invokeModel->body), true))->toMatchArray(['thinking' => $thinking, 'max_tokens' => $maxTokens]);
+})->with([
+    'a budget above it' => [['type' => 'enabled', 'budget_tokens' => 16000], 16001],
+    'the smallest budget' => [['type' => 'enabled', 'budget_tokens' => 1024], 1025],
+    'no budget' => [['type' => 'adaptive'], 1024],
+]);
+
 test('Bedrock sends another API version when one is set, and keeps a version or betas the body names', function () {
     $history = [];
     $client = Anthropic::factory()
@@ -132,6 +145,20 @@ test('Bedrock and Vertex refuse what they don\'t serve, and answer a threaded re
     'Bedrock' => [fn () => new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'), 'Claude on Amazon Bedrock'],
     'Vertex' => [fn () => new Vertex(region: 'global', project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token'), 'Claude Models on Google Cloud (Google managed)'],
 ]);
+
+test('Claude in Amazon Bedrock answers a threaded request as the API does, sending nothing, so a tool runner goes on without one', function () {
+    $history = [];
+    $client = platformClient(new BedrockMantle(apiKey: 'bedrock-token', region: 'us-east-1'), $history, platformAnswer());
+
+    expect(fn () => $client->messages()->thread(platformMessage('anthropic.claude-opus-5-5'))->send())->toThrow(BadRequestException::class, 'Message threads are not available on Claude in Amazon Bedrock.')
+        ->and($history)->toBe([]);
+
+    $client->messages()->toolRunner(platformMessage('anthropic.claude-opus-5-5'), [])->runUntilDone();
+
+    expect($history)->toHaveCount(1)
+        ->and(property_exists(sentBody($history), 'thread'))->toBeFalse()
+        ->and(sentRequest($history)->hasHeader('anthropic-beta'))->toBeFalse();
+});
 
 test('Claude in Amazon Bedrock sends the bearer token in x-api-key to its Messages endpoint', function () {
     $history = [];

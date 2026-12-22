@@ -42,7 +42,7 @@ class Vertex extends Platform
     private readonly Closure $token;
 
     /**
-     * The `google/auth` token source, whose kept token a 401 drops; null beside a token provider of yours.
+     * The `google/auth` token source, whose kept token a 401 replaces; null beside a token provider of yours.
      */
     private readonly ?GoogleAuth $auth;
 
@@ -153,9 +153,14 @@ class Vertex extends Platform
 
             $request = $request->withoutHeader('x-api-key');
             /** @var Closure(RequestInterface): ResponseInterface $next */
-            $send = fn (RequestInterface $request): ResponseInterface => $next(self::withBearerToken($request, $token, 'Claude Models on Google Cloud (Google managed)'));
+            $send = fn (RequestInterface $request, Closure $token): ResponseInterface => $next(self::withBearerToken($request, $token, 'Claude Models on Google Cloud (Google managed)'));
 
-            return $auth === null ? $send($request) : Unauthorized::retryOnce($request, $send, $auth->invalidate(...));
+            return $auth === null ? $send($request, $token) : Unauthorized::retryOnce(
+                $request,
+                $auth->token(...),
+                fn (RequestInterface $request, string $fetched): ResponseInterface => $send($request, fn (): string => $fetched),
+                $auth->renew(...),
+            );
         };
     }
 

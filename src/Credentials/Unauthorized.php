@@ -9,31 +9,33 @@ use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 
 /**
- * One resend after a 401 with a token that was kept: the kept token dropped and a fresh one fetched, as the official
- * SDKs do for OAuth credentials. Only when the body rewinds, and once per attempt.
+ * One resend after a 401, with another token, as the official SDKs do for OAuth credentials: only when there's another
+ * and the body rewinds, and once per attempt. Otherwise the API's own answer goes back, so its error is what's seen.
  *
  * @internal
  */
 class Unauthorized
 {
     /**
-     * @param  Closure(RequestInterface): ResponseInterface  $send  the request sent with a token fetched now
-     * @param  Closure(): void  $invalidate  drops the kept token
+     * @template TToken
+     *
+     * @param  Closure(): TToken  $fetch  the token to send now
+     * @param  Closure(RequestInterface, TToken): ResponseInterface  $send
+     * @param  Closure(TToken): bool  $renew  replaces the token the API refused, and says whether there's another
      */
-    public static function retryOnce(RequestInterface $request, Closure $send, Closure $invalidate): ResponseInterface
+    public static function retryOnce(RequestInterface $request, Closure $fetch, Closure $send, Closure $renew): ResponseInterface
     {
-        $response = $send($request);
+        $token = $fetch();
+        $response = $send($request, $token);
 
         if ($response->getStatusCode() !== 401) {
             return $response;
         }
 
-        // the refused token goes, so the next request fetches another even when this one can't be sent again
-        $invalidate();
-
         $body = $request->getBody();
 
-        if (! $body->isSeekable()) {
+        // another token is asked for even when this request can't be sent again, so the next one has it
+        if (! $renew($token) || ! $body->isSeekable()) {
             return $response;
         }
 
@@ -41,6 +43,6 @@ class Unauthorized
         $response->getBody()->close();
         $body->rewind();
 
-        return $send($request);
+        return $send($request, $fetch());
     }
 }

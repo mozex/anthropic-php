@@ -10,6 +10,7 @@ use Closure;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use SensitiveParameter;
+use stdClass;
 
 /**
  * Claude in Amazon Bedrock: the Messages API at `https://bedrock-mantle.{region}.api.aws/anthropic/v1`, or a base URL
@@ -17,7 +18,8 @@ use SensitiveParameter;
  * `Authorization: Bearer`) or, without one, AWS credentials signing each request (SigV4, service `bedrock-mantle`,
  * through the suggested `aws/aws-sdk-php`). Model IDs carry the `anthropic.` prefix (`anthropic.claude-opus-5-5`), and
  * the answers stream as the Messages API's events. A request's user profile goes in the body's `user_profile_id`, since
- * Bedrock doesn't read the header.
+ * Bedrock doesn't read the header. Bedrock doesn't thread messages, so a threaded request gets the API's
+ * `thread_unsupported_request` without being sent.
  */
 class BedrockMantle extends Platform
 {
@@ -74,7 +76,15 @@ class BedrockMantle extends Platform
         $signer = $this->signer;
 
         return function (RequestInterface $request, Closure $next) use ($baseUri, $signer): ResponseInterface {
-            $request = self::withUserProfileInBody($request, $baseUri);
+            if (in_array(self::route($request, $baseUri), ['messages', 'messages/count_tokens'], true)) {
+                $body = self::jsonBody($request);
+
+                if (isset($body->thread)) {
+                    return self::threadsUnsupported('Claude in Amazon Bedrock');
+                }
+
+                $request = self::withUserProfileInBody($request, $body);
+            }
 
             /** @var Closure(RequestInterface): ResponseInterface $next */
             return $next($signer === null
@@ -88,15 +98,14 @@ class BedrockMantle extends Platform
      * The request with its `anthropic-user-profile-id` moved into the body, as the official SDK sends it: Bedrock
      * answers one that only has the header as if it had none, so nothing would say the request wasn't attributed.
      */
-    private static function withUserProfileInBody(RequestInterface $request, string $baseUri): RequestInterface
+    private static function withUserProfileInBody(RequestInterface $request, stdClass $body): RequestInterface
     {
         $profile = trim($request->getHeaderLine('anthropic-user-profile-id'));
 
-        if ($profile === '' || ! in_array(self::route($request, $baseUri), ['messages', 'messages/count_tokens'], true)) {
+        if ($profile === '') {
             return $request;
         }
 
-        $body = self::jsonBody($request);
         $body->user_profile_id ??= $profile;
 
         return self::withJsonBody($request->withoutHeader('anthropic-user-profile-id'), $body);

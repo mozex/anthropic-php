@@ -139,8 +139,11 @@ class Bedrock extends Platform
         $model = str_replace(['%40', '%3A'], ['@', ':'], rawurlencode(trim($model)));
 
         if ($countTokens) {
-            // token counting takes the Messages body wrapped, base64 encoded, with the max_tokens InvokeModel requires
-            $body->max_tokens = 1024;
+            // token counting takes the Messages body wrapped, base64 encoded, with the max_tokens InvokeModel requires,
+            // above the thinking budget
+            $thinking = $body->thinking ?? null;
+            $budget = $thinking instanceof stdClass ? $thinking->budget_tokens ?? null : null;
+            $body->max_tokens = is_int($budget) ? max(1024, $budget + 1) : 1024;
             $body = (object) ['input' => ['invokeModel' => ['body' => base64_encode(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE))]]];
             $path = "{$basePath}/model/{$model}/count-tokens";
         } else {

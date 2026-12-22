@@ -126,7 +126,7 @@ Google's Agent Platform endpoint for the region: `global` goes to `aiplatform.go
 
 ## Message threads
 
-Bedrock's `InvokeModel` and Google managed Vertex don't thread messages. A threaded request there gets the same `thread_unsupported_request` error the API gives, without being sent, so a thread built with `continueUnthreaded: true` goes on without one, and the tool runner, which builds its thread that way, runs as usual.
+Amazon Bedrock (its Messages endpoint and `InvokeModel`) and Google managed Vertex don't thread messages. A threaded request there gets the same `thread_unsupported_request` error the API gives, without being sent, so a thread built with `continueUnthreaded: true` goes on without one, and the tool runner, which builds its thread that way, runs as usual.
 
 ---
 

@@ -7,6 +7,7 @@ namespace Anthropic\Credentials;
 use Anthropic\Contracts\TokenProviderContract;
 use Anthropic\Environment;
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\ValueObjects\AccessToken;
 use Closure;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
@@ -17,8 +18,8 @@ use Throwable;
 /**
  * OAuth credentials for Anthropic's API, set on the factory with `withCredentials()`: a token provider kept behind a
  * `TokenCache`, the headers a profile adds (its workspace) and the base URL it names. Each attempt carries a token
- * fetched then, as `Authorization: Bearer` with the `oauth-2025-04-20` beta; a 401 drops the kept token and sends the
- * request once more with a fresh one.
+ * fetched then, as `Authorization: Bearer` with the `oauth-2025-04-20` beta; after a 401 the
+ * request is sent once more with another, when there is one.
  */
 class Credentials
 {
@@ -80,8 +81,9 @@ class Credentials
 
     /**
      * The credentials the environment names, after an API key and an auth token (which `Anthropic::fromEnvironment()`
-     * reads first): the profile `ANTHROPIC_PROFILE` names, then the federation variables (the rule, the organization,
-     * the service account and an identity token, all four), then the active profile on disk; null when none has any.
+     * reads first): the profile `ANTHROPIC_PROFILE` names, then the federation variables (the rule, the organization and
+     * an identity token, with the service account and the workspace when they're set), then the active profile on disk;
+     * null when none has any.
      */
     public static function fromEnvironment(?ClientInterface $httpClient = null): ?self
     {
@@ -91,12 +93,11 @@ class Credentials
 
         $rule = Environment::get('ANTHROPIC_FEDERATION_RULE_ID');
         $organization = Environment::get('ANTHROPIC_ORGANIZATION_ID');
-        $serviceAccount = Environment::get('ANTHROPIC_SERVICE_ACCOUNT_ID');
         $file = Environment::get('ANTHROPIC_IDENTITY_TOKEN_FILE');
         $token = Environment::get('ANTHROPIC_IDENTITY_TOKEN');
 
-        if ($rule !== null && $organization !== null && $serviceAccount !== null && ($file !== null || $token !== null)) {
-            return self::workloadIdentity($rule, $organization, $serviceAccount, $file, $file === null ? $token : null, workspaceId: Environment::get('ANTHROPIC_WORKSPACE_ID'), httpClient: $httpClient);
+        if ($rule !== null && $organization !== null && ($file !== null || $token !== null)) {
+            return self::workloadIdentity($rule, $organization, Environment::get('ANTHROPIC_SERVICE_ACCOUNT_ID'), $file, $file === null ? $token : null, workspaceId: Environment::get('ANTHROPIC_WORKSPACE_ID'), httpClient: $httpClient);
         }
 
         try {
@@ -135,7 +136,7 @@ class Credentials
     }
 
     /**
-     * The step every attempt goes through last: a token fetched now, and one resend with a fresh one after a 401.
+     * The step every attempt goes through last: a token fetched now, and one resend with another after a 401.
      *
      * @return Closure(RequestInterface, Closure(RequestInterface): ResponseInterface): ResponseInterface
      */
@@ -145,15 +146,37 @@ class Credentials
 
         return function (RequestInterface $request, Closure $next) use ($provider): ResponseInterface {
             /** @var Closure(RequestInterface): ResponseInterface $next */
-            return Unauthorized::retryOnce($request, fn (RequestInterface $request): ResponseInterface => $next(self::authorize($request, $provider)), $provider->invalidate(...));
+            return Unauthorized::retryOnce(
+                $request,
+                fn (): AccessToken => self::fetch($provider),
+                fn (RequestInterface $request, AccessToken $token): ResponseInterface => $next(self::authorize($request, $token)),
+                $provider->renew(...),
+            );
         };
     }
 
     /**
-     * The request with the provider's token as a bearer, the OAuth beta among its betas once, and no API key beside
-     * them.
+     * The provider's token, when a header can carry it: a bearer token is visible ASCII, and anything else would fail as a
+     * header, with the token in the message. One that can't isn't kept for the next request.
      */
-    private static function authorize(RequestInterface $request, TokenCache $provider): RequestInterface
+    private static function fetch(TokenCache $provider): AccessToken
+    {
+        $token = $provider->fetchToken();
+        $value = trim($token->token());
+
+        if ($value === '' || preg_match('/[^!-~]/', $value) === 1) {
+            $provider->invalidate();
+
+            throw new InvalidArgumentException('The token provider gave a token a header can\'t carry.');
+        }
+
+        return $token;
+    }
+
+    /**
+     * The request with the token as a bearer, the OAuth beta among its betas once, and no API key beside them.
+     */
+    private static function authorize(RequestInterface $request, AccessToken $token): RequestInterface
     {
         $betas = array_values(array_filter(array_map(trim(...), explode(',', $request->getHeaderLine('anthropic-beta'))), fn (string $beta): bool => $beta !== ''));
 
@@ -161,19 +184,9 @@ class Credentials
             $betas[] = self::BETA;
         }
 
-        $value = trim($provider->fetchToken()->token());
-
-        // a bearer token is visible ASCII; anything else would fail as a header, with the token in the message, and
-        // isn't kept for the next request
-        if ($value === '' || preg_match('/[^!-~]/', $value) === 1) {
-            $provider->invalidate();
-
-            throw new InvalidArgumentException('The token provider gave a token a header can\'t carry.');
-        }
-
         return $request
             ->withoutHeader('x-api-key')
-            ->withHeader('Authorization', 'Bearer '.$value)
+            ->withHeader('Authorization', 'Bearer '.trim($token->token()))
             ->withHeader('anthropic-beta', implode(',', $betas));
     }
 }

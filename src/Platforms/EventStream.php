@@ -35,8 +35,6 @@ class EventStream
      */
     private const MAX_FRAME = 16 * 1024 * 1024 + 128 * 1024 + self::OVERHEAD;
 
-    private string $buffer = '';
-
     public function __construct(private readonly StreamInterface $body) {}
 
     /**
@@ -206,23 +204,17 @@ class EventStream
     }
 
     /**
-     * Up to the bytes asked for, reading until the body runs out: a network body can answer a read with less than it
-     * was asked for, and can call itself ended as its last byte is read, so only an empty read ends it.
+     * Up to the bytes asked for, never asking the body for more: PHP keeps a read of an answer sent in chunks waiting for
+     * its whole length, so a longer one would hold a frame back until later ones arrived. A network body can answer with
+     * less than it was asked for, and can call itself ended as its last byte is read, so only an empty read ends it.
      */
     private function take(int $length): string
     {
-        while (strlen($this->buffer) < $length) {
-            $chunk = $this->body->read(max(8192, $length - strlen($this->buffer)));
+        $taken = '';
 
-            if ($chunk === '') {
-                break;
-            }
-
-            $this->buffer .= $chunk;
+        while (strlen($taken) < $length && ($chunk = $this->body->read($length - strlen($taken))) !== '') {
+            $taken .= $chunk;
         }
-
-        $taken = substr($this->buffer, 0, $length);
-        $this->buffer = substr($this->buffer, strlen($taken));
 
         return $taken;
     }
