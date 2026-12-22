@@ -7,35 +7,12 @@ use Anthropic\Platforms\AwsSigner;
 use Anthropic\Platforms\Bedrock;
 use Anthropic\Platforms\BedrockMantle;
 use Anthropic\Platforms\Platform;
-use Aws\Credentials\Credentials;
-use Aws\Signature\SignatureV4;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Psr\Http\Message\RequestInterface;
 
 // AWS's Signature Version 4 test suite's post-vanilla case (credentials, time, region and service as it gives them)
 // and the platform pages' regions and models; the session token is composed.
-
-/**
- * The signed request as AWS would check it: only the headers it names as signed, signed again at the same time with
- * the same credentials, gives the same signature, so the signature covers the request as it was sent.
- */
-function resignedAuthorization(RequestInterface $request, string $service, string $region, ?string $sessionToken = null): string
-{
-    preg_match('/SignedHeaders=([^,]+)/', $request->getHeaderLine('Authorization'), $matches);
-    $signed = explode(';', $matches[1] ?? '');
-    $copy = new Request($request->getMethod(), $request->getUri(), [], (string) $request->getBody());
-
-    foreach ($signed as $name) {
-        if (! in_array($name, ['x-amz-date', 'x-amz-security-token'], true)) {
-            $copy = $copy->withHeader($name, $request->getHeader($name));
-        }
-    }
-
-    return (new SignatureV4($service, $region))
-        ->signRequest($copy, new Credentials('AKIDEXAMPLE', 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY', $sessionToken))
-        ->getHeaderLine('Authorization');
-}
 
 test('the signer gives AWS\'s documented signature for its post-vanilla request', function () {
     $signed = awsSignedAt('2015-08-30T12:36:00Z', fn (): RequestInterface => AwsSigner::make('a platform', 'service', 'us-east-1', 'AKIDEXAMPLE', 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY')

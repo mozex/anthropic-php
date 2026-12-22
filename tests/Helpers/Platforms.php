@@ -17,10 +17,13 @@ namespace Aws\Signature {
 namespace {
     use Anthropic\Client;
     use Anthropic\Platforms\Platform;
+    use Aws\Credentials\Credentials;
+    use Aws\Signature\SignatureV4;
     use GuzzleHttp\Client as GuzzleClient;
     use GuzzleHttp\Handler\MockHandler;
     use GuzzleHttp\HandlerStack;
     use GuzzleHttp\Middleware;
+    use GuzzleHttp\Psr7\Request;
     use GuzzleHttp\Psr7\Response;
     use Psr\Http\Message\RequestInterface;
     use Psr\Http\Message\ResponseInterface;
@@ -152,6 +155,27 @@ namespace {
         } finally {
             unset($GLOBALS['anthropicAwsSigningTime']);
         }
+    }
+
+    /**
+     * The signed request as AWS would check it: only the headers it names as signed, signed again at the same time with
+     * the same credentials, gives the same signature, so the signature covers the request as it was sent.
+     */
+    function resignedAuthorization(RequestInterface $request, string $service, string $region, ?string $sessionToken = null): string
+    {
+        preg_match('/SignedHeaders=([^,]+)/', $request->getHeaderLine('Authorization'), $matches);
+        $signed = explode(';', $matches[1] ?? '');
+        $copy = new Request($request->getMethod(), $request->getUri(), [], (string) $request->getBody());
+
+        foreach ($signed as $name) {
+            if (! in_array($name, ['x-amz-date', 'x-amz-security-token'], true)) {
+                $copy = $copy->withHeader($name, $request->getHeader($name));
+            }
+        }
+
+        return (new SignatureV4($service, $region))
+            ->signRequest($copy, new Credentials('AKIDEXAMPLE', 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY', $sessionToken))
+            ->getHeaderLine('Authorization');
     }
 
     /**
