@@ -5,9 +5,14 @@ declare(strict_types=1);
 use Anthropic\Client;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
 use Anthropic\Platforms\Bedrock;
+use Anthropic\Responses\Messages\CreateStreamedResponse;
+use Anthropic\Responses\Messages\StreamResponse;
+use GuzzleHttp\Psr7\FnStream;
+use GuzzleHttp\Psr7\NoSeekStream;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamInterface;
 
 // PHP's HTTP streams keep a read of an answer sent in chunks (`Transfer-Encoding: chunked`, as the API streams) waiting
 // for the whole length asked for. These read a real socket behind the same `dechunk` filter, where a read that waits
@@ -79,6 +84,68 @@ function liveStreamTypes(Closure $client, string $contentType, Closure $encode, 
 
     return [$types, $read];
 }
+
+/**
+ * A network body whose reads fail where null is queued, as PHP's do on a timeout or a broken connection.
+ *
+ * @param  list<string|null>  $pieces
+ */
+function stallingBody(array $pieces, bool $timesOut): StreamInterface
+{
+    return FnStream::decorate(new NoSeekStream(Utils::streamFor('')), [
+        'read' => function (int $length) use (&$pieces): string {
+            if ($pieces === []) {
+                return '';
+            }
+
+            $piece = array_shift($pieces);
+
+            if ($piece === null) {
+                throw new RuntimeException('Unable to read from stream');
+            }
+
+            if (strlen($piece) > $length) {
+                array_unshift($pieces, substr($piece, $length));
+            }
+
+            return substr($piece, 0, $length);
+        },
+        'eof' => function () use (&$pieces): bool {
+            return $pieces === [];
+        },
+        'getMetadata' => fn (?string $key = null): mixed => ['unread_bytes' => 0, 'timed_out' => $timesOut][$key] ?? null,
+    ]);
+}
+
+test('a stream silent for longer than the timeout goes on, and one silent for twice as long fails', function (Closure $read, string $first, string $second) {
+    expect($read(stallingBody([$first, null, $second], timesOut: true)))->toBe(2)
+        ->and(fn () => $read(stallingBody([$first, null, null, $second], timesOut: true)))->toThrow(RuntimeException::class, 'Unable to read from stream')
+        // a connection that broke isn't read again
+        ->and(fn () => $read(stallingBody([$first, null, $second], timesOut: false)))->toThrow(RuntimeException::class, 'Unable to read from stream');
+})->with([
+    'the API\'s' => [
+        fn (StreamInterface $body): int => count(iterator_to_array(new StreamResponse(CreateStreamedResponse::class, new Response(200, [], $body)), false)),
+        "event: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\n",
+        "event: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 1}\n\n",
+    ],
+]);
+
+test('a stream already here is read in a few reads, not a byte at a time', function () {
+    [$send, $connection] = chunkedConnection();
+    $events = implode('', liveStreamEvents());
+    $send($events);
+    $reads = 0;
+    $body = Utils::streamFor($connection);
+    $stream = new StreamResponse(CreateStreamedResponse::class, new Response(200, [], FnStream::decorate($body, ['read' => function (int $length) use ($body, &$reads): string {
+        $reads++;
+
+        return $body->read($length);
+    }])));
+
+    expect(iterator_to_array($stream, false))->toHaveCount(6)
+        ->and(strlen($events))->toBeGreaterThan(500)
+        ->and($reads)->toBeLessThan(10);
+});
 
 test('a stream sent in chunks gives each event as it arrives', function () {
     [$sent, $read] = liveStreamTypes(

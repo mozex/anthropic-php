@@ -230,7 +230,7 @@ When the factory builds the HTTP client, set the timeouts on the factory:
 ```php
 $client = Anthropic::factory()
     ->withApiKey('your-api-key')
-    ->withTimeout(300)        // seconds for a request; on a stream, Guzzle applies it to each read
+    ->withTimeout(300)        // seconds for a request; on a stream, for each read (twice as long a silence fails)
     ->withConnectTimeout(5)   // seconds to connect
     ->make();
 ```

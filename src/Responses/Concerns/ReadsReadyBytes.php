@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic\Responses\Concerns;
 
 use Psr\Http\Message\StreamInterface;
+use RuntimeException;
 
 /**
  * Reads a live stream as it arrives.
@@ -25,9 +26,26 @@ trait ReadsReadyBytes
             return $stream->read(65536);
         }
 
-        $byte = $stream->read(1);
+        $byte = self::readWaiting($stream, 1);
         $buffered = $stream->getMetadata('unread_bytes');
 
         return is_int($buffered) && $buffered > 0 ? $byte.$stream->read($buffered) : $byte;
+    }
+
+    /**
+     * A read that waits the HTTP client's timeout twice before it fails: a model can think for longer than the timeout
+     * without sending anything.
+     */
+    private static function readWaiting(StreamInterface $stream, int $length): string
+    {
+        try {
+            return $stream->read($length);
+        } catch (RuntimeException $exception) {
+            if ($stream->getMetadata('timed_out') !== true) {
+                throw $exception;
+            }
+        }
+
+        return $stream->read($length);
     }
 }
