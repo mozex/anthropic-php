@@ -10,6 +10,7 @@ use Anthropic\Resources\Concerns\Transportable;
 use Anthropic\Responses\Organization\DeletedServiceAccountWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\ServiceAccountWorkspaceMemberListResponse;
 use Anthropic\Responses\Organization\ServiceAccountWorkspaceMemberResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -29,7 +30,7 @@ class WorkspaceServiceAccounts implements WorkspaceServiceAccountsContract
      */
     public function list(string $workspaceId, array $parameters = []): ServiceAccountWorkspaceMemberListResponse
     {
-        $payload = Payload::list("organizations/workspaces/{$workspaceId}/service_accounts", $parameters);
+        $payload = Payload::list(ResourceUri::path('organizations/workspaces', $workspaceId, 'service_accounts'), $parameters);
 
         /** @var Response<array{data: array<int, array{type: string, created_by_actor_id?: string|null, implicit?: bool|null, service_account_id: string, workspace_id: string, workspace_role: string}>, next_page: ?string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -61,7 +62,7 @@ class WorkspaceServiceAccounts implements WorkspaceServiceAccountsContract
      */
     public function add(string $workspaceId, array $parameters): ServiceAccountWorkspaceMemberResponse
     {
-        $payload = Payload::create("organizations/workspaces/{$workspaceId}/service_accounts", $parameters);
+        $payload = Payload::create(ResourceUri::path('organizations/workspaces', $workspaceId, 'service_accounts'), $parameters);
 
         /** @var Response<array{type: string, created_by_actor_id?: string|null, implicit?: bool|null, service_account_id: string, workspace_id: string, workspace_role: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -77,7 +78,7 @@ class WorkspaceServiceAccounts implements WorkspaceServiceAccountsContract
      */
     public function retrieve(string $workspaceId, string $serviceAccountId): ServiceAccountWorkspaceMemberResponse
     {
-        $payload = Payload::retrieve("organizations/workspaces/{$workspaceId}/service_accounts", $serviceAccountId);
+        $payload = Payload::retrieve(ResourceUri::path('organizations/workspaces', $workspaceId, 'service_accounts'), $serviceAccountId);
 
         /** @var Response<array{type: string, created_by_actor_id?: string|null, implicit?: bool|null, service_account_id: string, workspace_id: string, workspace_role: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -95,7 +96,7 @@ class WorkspaceServiceAccounts implements WorkspaceServiceAccountsContract
      */
     public function update(string $workspaceId, string $serviceAccountId, array $parameters): ServiceAccountWorkspaceMemberResponse
     {
-        $payload = Payload::modify("organizations/workspaces/{$workspaceId}/service_accounts", $serviceAccountId, $parameters);
+        $payload = Payload::modify(ResourceUri::path('organizations/workspaces', $workspaceId, 'service_accounts'), $serviceAccountId, $parameters);
 
         /** @var Response<array{type: string, created_by_actor_id?: string|null, implicit?: bool|null, service_account_id: string, workspace_id: string, workspace_role: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -111,7 +112,7 @@ class WorkspaceServiceAccounts implements WorkspaceServiceAccountsContract
      */
     public function remove(string $workspaceId, string $serviceAccountId): DeletedServiceAccountWorkspaceMemberResponse
     {
-        $payload = Payload::delete("organizations/workspaces/{$workspaceId}/service_accounts", $serviceAccountId);
+        $payload = Payload::delete(ResourceUri::path('organizations/workspaces', $workspaceId, 'service_accounts'), $serviceAccountId);
 
         /** @var Response<array{type: string, service_account_id: string, workspace_id: string}> $response */
         $response = $this->transporter->requestObject($payload);

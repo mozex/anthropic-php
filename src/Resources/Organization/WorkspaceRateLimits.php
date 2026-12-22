@@ -9,6 +9,7 @@ use Anthropic\Resources\Concerns\Paginates;
 use Anthropic\Resources\Concerns\Transportable;
 use Anthropic\Responses\Organization\WorkspaceRateLimitListResponse;
 use Anthropic\Responses\Organization\WorkspaceRateLimitResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -30,7 +31,7 @@ class WorkspaceRateLimits implements WorkspaceRateLimitsContract
      */
     public function list(string $workspaceId, array $parameters = []): WorkspaceRateLimitListResponse
     {
-        $payload = Payload::list("organizations/workspaces/{$workspaceId}/rate_limits", $parameters);
+        $payload = Payload::list(ResourceUri::path('organizations/workspaces', $workspaceId, 'rate_limits'), $parameters);
 
         /** @var Response<array{data: array<int, array{type: string, workspace_id: string, rate_limit_id: string, group: array{type: string, id: string, display_name?: string}, limits: array<int, array{type: string, value: int|float|null, org_limit?: int|float|null, source?: array{type: string}}>, models?: array<int, string>|null, group_type?: string}>, next_page: ?string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -62,7 +63,7 @@ class WorkspaceRateLimits implements WorkspaceRateLimitsContract
      */
     public function update(string $workspaceId, string $rateLimitId, array $parameters): WorkspaceRateLimitResponse
     {
-        $payload = Payload::modify("organizations/workspaces/{$workspaceId}/rate_limits", $rateLimitId, $parameters);
+        $payload = Payload::modify(ResourceUri::path('organizations/workspaces', $workspaceId, 'rate_limits'), $rateLimitId, $parameters);
 
         /** @var Response<array{type: string, workspace_id: string, rate_limit_id: string, group: array{type: string, id: string, display_name?: string}, limits: array<int, array{type: string, value: int|float|null, org_limit?: int|float|null, source?: array{type: string}}>, models?: array<int, string>|null, group_type?: string}> $response */
         $response = $this->transporter->requestObject($payload);

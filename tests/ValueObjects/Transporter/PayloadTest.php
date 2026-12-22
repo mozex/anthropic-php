@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Anthropic\Enums\Transporter\ContentType;
+use Anthropic\Enums\Transporter\Method;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\ValueObjects\ApiKey;
 use Anthropic\ValueObjects\Transporter\BaseUri;
@@ -10,6 +11,11 @@ use Anthropic\ValueObjects\Transporter\Headers;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\QueryParams;
 use Psr\Http\Message\RequestInterface;
+
+enum PayloadTestRole
+{
+    case Developer;
+}
 
 it('has a method', function () {
     $payload = Payload::create('models', []);
@@ -234,6 +240,68 @@ test('a list parameter goes into the query as key[]= once per value', function (
         // array_filter() leaves gaps in the keys
         ->and(payloadRequest(Payload::list('models', ['lifecycle' => [0 => 'active', 2 => 'retired']]))->getUri()->getQuery())
         ->toBe('lifecycle%5B%5D=active&lifecycle%5B%5D=retired');
+});
+
+test('a list may carry the name the API reference gives it, and a collection is a list', function (mixed $roles, string $key) {
+    expect(payloadRequest(Payload::list('organizations/users', [$key => $roles]))->getUri()->getQuery())
+        ->toBe('roles%5B%5D=developer&roles%5B%5D=billing');
+})->with([
+    'roles[]' => [['developer', 'billing'], 'roles[]'],
+    'an ArrayObject' => [new ArrayObject(['developer', 'billing']), 'roles'],
+    'a collection with a text form of its own' => [new class(['developer', 'billing']) extends ArrayIterator implements Stringable
+    {
+        public function __toString(): string
+        {
+            return '["developer","billing"]';
+        }
+    }, 'roles'],
+]);
+
+test('a value with a text of its own goes into the query as that text, alone or in a list', function () {
+    $stringable = new class implements Stringable
+    {
+        public function __toString(): string
+        {
+            return 'user@example.com';
+        }
+    };
+    // as Carbon has one, without the time zone
+    $date = new class('2026-10-29T00:00:00Z') extends DateTimeImmutable implements Stringable
+    {
+        public function __toString(): string
+        {
+            return '2026-10-29 00:00:00';
+        }
+    };
+
+    foreach ([
+        'user%40example.com' => $stringable,
+        'GET' => Method::GET,
+        '2026-10-29T00%3A00%3A00%2B00%3A00' => $date,
+        '2026-10-30T00%3A00%3A00%2B00%3A00' => new DateTimeImmutable('2026-10-30T00:00:00Z'),
+    ] as $text => $value) {
+        expect(payloadRequest(Payload::list('organizations/users', ['email' => $value]))->getUri()->getQuery())->toBe('email='.$text)
+            ->and(payloadRequest(Payload::list('organizations/users', ['roles' => [$value]]))->getUri()->getQuery())->toBe('roles%5B%5D='.$text);
+    }
+});
+
+test('an object the query would leave out throws, so a filter never goes missing', function () {
+    $hidden = new class
+    {
+        protected string $email = 'user@example.com';
+    };
+
+    foreach ([$hidden, PayloadTestRole::Developer, fn (): string => 'user@example.com'] as $value) {
+        expect(fn () => payloadRequest(Payload::list('organizations/users', ['email' => $value])))
+            ->toThrow(InvalidArgumentException::class, "The query parameter [email] can't be sent as a ".get_debug_type($value))
+            ->and(fn () => payloadRequest(Payload::list('organizations/users', ['roles' => ['developer', $value]])))
+            ->toThrow(InvalidArgumentException::class, 'The query parameter [roles[]]');
+    }
+});
+
+test('null and an empty list are left out of the query, and an object with public properties is a map', function () {
+    expect(payloadRequest(Payload::list('organizations/users', ['email' => null, 'roles' => [], 'limit' => 5]))->getUri()->getQuery())->toBe('limit=5')
+        ->and(payloadRequest(Payload::raw('GET', 'skills', ['filter' => (object) ['name' => 'a'], 'empty' => new stdClass]))->getUri()->getQuery())->toBe('filter%5Bname%5D=a');
 });
 
 test('a boolean goes into the query as true or false, alone or in a list, as the official SDKs send it', function () {

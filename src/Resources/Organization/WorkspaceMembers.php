@@ -10,6 +10,7 @@ use Anthropic\Resources\Concerns\Transportable;
 use Anthropic\Responses\Organization\DeletedWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\WorkspaceMemberListResponse;
 use Anthropic\Responses\Organization\WorkspaceMemberResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -28,7 +29,7 @@ class WorkspaceMembers implements WorkspaceMembersContract
      */
     public function list(string $workspaceId, array $parameters = []): WorkspaceMemberListResponse
     {
-        $payload = Payload::list("organizations/workspaces/{$workspaceId}/members", $parameters);
+        $payload = Payload::list(ResourceUri::path('organizations/workspaces', $workspaceId, 'members'), $parameters);
 
         /** @var Response<array{data: array<int, array{type: string, user_id: string, workspace_id: string, workspace_role: string}>, first_id: ?string, last_id: ?string, has_more: bool}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -59,7 +60,7 @@ class WorkspaceMembers implements WorkspaceMembersContract
      */
     public function add(string $workspaceId, array $parameters): WorkspaceMemberResponse
     {
-        $payload = Payload::create("organizations/workspaces/{$workspaceId}/members", $parameters);
+        $payload = Payload::create(ResourceUri::path('organizations/workspaces', $workspaceId, 'members'), $parameters);
 
         /** @var Response<array{type: string, user_id: string, workspace_id: string, workspace_role: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -74,7 +75,7 @@ class WorkspaceMembers implements WorkspaceMembersContract
      */
     public function retrieve(string $workspaceId, string $userId): WorkspaceMemberResponse
     {
-        $payload = Payload::retrieve("organizations/workspaces/{$workspaceId}/members", $userId);
+        $payload = Payload::retrieve(ResourceUri::path('organizations/workspaces', $workspaceId, 'members'), $userId);
 
         /** @var Response<array{type: string, user_id: string, workspace_id: string, workspace_role: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -92,7 +93,7 @@ class WorkspaceMembers implements WorkspaceMembersContract
      */
     public function update(string $workspaceId, string $userId, array $parameters): WorkspaceMemberResponse
     {
-        $payload = Payload::modify("organizations/workspaces/{$workspaceId}/members", $userId, $parameters);
+        $payload = Payload::modify(ResourceUri::path('organizations/workspaces', $workspaceId, 'members'), $userId, $parameters);
 
         /** @var Response<array{type: string, user_id: string, workspace_id: string, workspace_role: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -108,7 +109,7 @@ class WorkspaceMembers implements WorkspaceMembersContract
      */
     public function remove(string $workspaceId, string $userId): DeletedWorkspaceMemberResponse
     {
-        $payload = Payload::delete("organizations/workspaces/{$workspaceId}/members", $userId);
+        $payload = Payload::delete(ResourceUri::path('organizations/workspaces', $workspaceId, 'members'), $userId);
 
         /** @var Response<array{type: string, user_id: string, workspace_id: string}> $response */
         $response = $this->transporter->requestObject($payload);

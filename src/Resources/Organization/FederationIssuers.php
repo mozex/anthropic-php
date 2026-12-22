@@ -9,6 +9,7 @@ use Anthropic\Resources\Concerns\Paginates;
 use Anthropic\Resources\Concerns\Transportable;
 use Anthropic\Responses\Organization\FederationIssuerListResponse;
 use Anthropic\Responses\Organization\FederationIssuerResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -111,7 +112,7 @@ class FederationIssuers implements FederationIssuersContract
      */
     public function archive(string $federationIssuerId): FederationIssuerResponse
     {
-        $payload = Payload::create("organizations/federation_issuers/{$federationIssuerId}/archive", []);
+        $payload = Payload::create(ResourceUri::path('organizations/federation_issuers', $federationIssuerId, 'archive'), []);
 
         /** @var Response<array{id: string, type: string, archived_at?: string|null, archived_by_actor_id?: string|null, check_jti: bool, created_at: string, created_by_actor_id?: string|null, issuer_url: string, jwks: array{type: string, ca_cert_pem?: string|null, discovery_base?: string|null, url?: string, keys?: array<int, array<string, mixed>>}, jwks_polling_disabled_at?: string|null, max_jwt_lifetime_seconds: int|float, name: string, poll_status?: array{consecutive_failures: int|float, last_fetched_at?: string|null, next_poll_at?: string|null}|null, updated_at: string, updated_by_actor_id?: string|null}> $response */
         $response = $this->transporter->requestObject($payload);

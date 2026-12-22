@@ -10,6 +10,7 @@ use Anthropic\Resources\Concerns\Transportable;
 use Anthropic\Responses\Organization\DeletedFederationRuleWorkspaceResponse;
 use Anthropic\Responses\Organization\FederationRuleWorkspaceListResponse;
 use Anthropic\Responses\Organization\FederationRuleWorkspaceResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -30,7 +31,7 @@ class FederationRuleWorkspaces implements FederationRuleWorkspacesContract
      */
     public function list(string $federationRuleId, array $parameters = []): FederationRuleWorkspaceListResponse
     {
-        $payload = Payload::list("organizations/federation_rules/{$federationRuleId}/workspaces", $parameters);
+        $payload = Payload::list(ResourceUri::path('organizations/federation_rules', $federationRuleId, 'workspaces'), $parameters);
 
         /** @var Response<array{data: array<int, array{type: string, created_at: string, created_by_actor_id?: string|null, federation_rule_id: string, workspace_id: string, workspace_name?: string|null}>, next_page: ?string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -62,7 +63,7 @@ class FederationRuleWorkspaces implements FederationRuleWorkspacesContract
      */
     public function add(string $federationRuleId, array $parameters): FederationRuleWorkspaceResponse
     {
-        $payload = Payload::create("organizations/federation_rules/{$federationRuleId}/workspaces", $parameters);
+        $payload = Payload::create(ResourceUri::path('organizations/federation_rules', $federationRuleId, 'workspaces'), $parameters);
 
         /** @var Response<array{type: string, created_at: string, created_by_actor_id?: string|null, federation_rule_id: string, workspace_id: string, workspace_name?: string|null}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -78,7 +79,7 @@ class FederationRuleWorkspaces implements FederationRuleWorkspacesContract
      */
     public function remove(string $federationRuleId, string $workspaceId): DeletedFederationRuleWorkspaceResponse
     {
-        $payload = Payload::delete("organizations/federation_rules/{$federationRuleId}/workspaces", $workspaceId);
+        $payload = Payload::delete(ResourceUri::path('organizations/federation_rules', $federationRuleId, 'workspaces'), $workspaceId);
 
         /** @var Response<array{type: string, federation_rule_id: string, workspace_id: string}> $response */
         $response = $this->transporter->requestObject($payload);

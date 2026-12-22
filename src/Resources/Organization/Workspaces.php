@@ -9,6 +9,7 @@ use Anthropic\Resources\Concerns\Paginates;
 use Anthropic\Resources\Concerns\Transportable;
 use Anthropic\Responses\Organization\WorkspaceListResponse;
 use Anthropic\Responses\Organization\WorkspaceResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use ArrayObject;
@@ -112,7 +113,7 @@ class Workspaces implements WorkspacesContract
      */
     public function archive(string $workspaceId): WorkspaceResponse
     {
-        $payload = Payload::create("organizations/workspaces/{$workspaceId}/archive", []);
+        $payload = Payload::create(ResourceUri::path('organizations/workspaces', $workspaceId, 'archive'), []);
 
         /** @var Response<array{id: string, type: string, archived_at?: string|null, compartment_id?: string|null, created_at: string, data_residency?: array{allowed_inference_geos: array<int, string>|string, default_inference_geo: string, workspace_geo: string}, display_color?: string|null, external_key_id?: string|null, name: string, tags?: array<string, string>, user_profile_id?: string|null}> $response */
         $response = $this->transporter->requestObject($payload);

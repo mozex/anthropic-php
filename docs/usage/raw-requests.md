@@ -15,9 +15,9 @@ $response->meta()->requestId; // 'req_018EeWyXxfu5pfWkrYcMdjWG'
 
 ## Paths and parameters
 
-The path is relative to the API root, and the form the API reference prints works too: `/v1/skills` and `skills` go to the same place.
+The path is relative to the API root, and the form the API reference prints works too: `/v1/skills` and `skills` go to the same place. It goes out as you write it, so `rawurlencode()` an ID that comes from outside your app. The client's own methods encode theirs.
 
-For `GET` and `DELETE`, the parameters go in the query string, with a list sent as `key[]=value` once per value and a boolean as `true` or `false`. For `POST` and `PUT`, they go in a JSON body:
+For `GET` and `DELETE`, the parameters go in the query string, with a list sent as `key[]=value` once per value, a boolean as `true` or `false`, a date in RFC 3339 and an enum as its value. A parameter that's `null` or an empty list is left out. For `POST` and `PUT`, they go in a JSON body:
 
 ```php
 $response = $client->request('POST', 'messages/count_tokens', [

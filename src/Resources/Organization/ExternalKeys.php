@@ -11,6 +11,7 @@ use Anthropic\Responses\Organization\DeletedExternalKeyResponse;
 use Anthropic\Responses\Organization\ExternalKeyListResponse;
 use Anthropic\Responses\Organization\ExternalKeyResponse;
 use Anthropic\Responses\Organization\ExternalKeyValidationResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -80,7 +81,7 @@ class ExternalKeys implements ExternalKeysContract
      */
     public function retrieve(string $externalKeyId): ExternalKeyResponse
     {
-        $payload = Payload::retrieve('organizations/external_keys', rawurlencode($externalKeyId));
+        $payload = Payload::retrieve('organizations/external_keys', $externalKeyId);
 
         /** @var Response<array{id: string, type: string, attachment: array{type: string}, created_at: string, display_name?: string|null, geo: string, provider_config: array{type: string, kms_arn?: string, region?: string|null, role_arn?: string|null, key_name?: string, tenant_id?: string, vault_uri?: string, client_id?: string|null}, updated_at: string, user_profile_id?: string|null}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -98,7 +99,7 @@ class ExternalKeys implements ExternalKeysContract
      */
     public function update(string $externalKeyId, array $parameters): ExternalKeyResponse
     {
-        $payload = Payload::modify('organizations/external_keys', rawurlencode($externalKeyId), $parameters);
+        $payload = Payload::modify('organizations/external_keys', $externalKeyId, $parameters);
 
         /** @var Response<array{id: string, type: string, attachment: array{type: string}, created_at: string, display_name?: string|null, geo: string, provider_config: array{type: string, kms_arn?: string, region?: string|null, role_arn?: string|null, key_name?: string, tenant_id?: string, vault_uri?: string, client_id?: string|null}, updated_at: string, user_profile_id?: string|null}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -113,7 +114,7 @@ class ExternalKeys implements ExternalKeysContract
      */
     public function delete(string $externalKeyId): DeletedExternalKeyResponse
     {
-        $payload = Payload::delete('organizations/external_keys', rawurlencode($externalKeyId));
+        $payload = Payload::delete('organizations/external_keys', $externalKeyId);
 
         /** @var Response<array{id: string, type: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -130,7 +131,7 @@ class ExternalKeys implements ExternalKeysContract
      */
     public function validate(string $externalKeyId): ExternalKeyValidationResponse
     {
-        $payload = Payload::create('organizations/external_keys/'.rawurlencode($externalKeyId).'/validate', []);
+        $payload = Payload::create(ResourceUri::path('organizations/external_keys', $externalKeyId, 'validate'), []);
 
         /** @var Response<array{type: string, error?: string|null, status: string}> $response */
         $response = $this->transporter->requestObject($payload);

@@ -10,6 +10,7 @@ use Anthropic\Resources\Concerns\Transportable;
 use Anthropic\Responses\Organization\DeletedServiceAccountWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\ServiceAccountWorkspaceMemberListResponse;
 use Anthropic\Responses\Organization\ServiceAccountWorkspaceMemberResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -30,7 +31,7 @@ class ServiceAccountWorkspaces implements ServiceAccountWorkspacesContract
      */
     public function list(string $serviceAccountId, array $parameters = []): ServiceAccountWorkspaceMemberListResponse
     {
-        $payload = Payload::list("organizations/service_accounts/{$serviceAccountId}/workspaces", $parameters);
+        $payload = Payload::list(ResourceUri::path('organizations/service_accounts', $serviceAccountId, 'workspaces'), $parameters);
 
         /** @var Response<array{data: array<int, array{type: string, created_by_actor_id?: string|null, implicit?: bool|null, service_account_id: string, workspace_id: string, workspace_role: string}>, next_page: ?string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -62,7 +63,7 @@ class ServiceAccountWorkspaces implements ServiceAccountWorkspacesContract
      */
     public function add(string $serviceAccountId, array $parameters): ServiceAccountWorkspaceMemberResponse
     {
-        $payload = Payload::create("organizations/service_accounts/{$serviceAccountId}/workspaces", $parameters);
+        $payload = Payload::create(ResourceUri::path('organizations/service_accounts', $serviceAccountId, 'workspaces'), $parameters);
 
         /** @var Response<array{type: string, created_by_actor_id?: string|null, implicit?: bool|null, service_account_id: string, workspace_id: string, workspace_role: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -78,7 +79,7 @@ class ServiceAccountWorkspaces implements ServiceAccountWorkspacesContract
      */
     public function remove(string $serviceAccountId, string $workspaceId): DeletedServiceAccountWorkspaceMemberResponse
     {
-        $payload = Payload::delete("organizations/service_accounts/{$serviceAccountId}/workspaces", $workspaceId);
+        $payload = Payload::delete(ResourceUri::path('organizations/service_accounts', $serviceAccountId, 'workspaces'), $workspaceId);
 
         /** @var Response<array{type: string, service_account_id: string, workspace_id: string}> $response */
         $response = $this->transporter->requestObject($payload);

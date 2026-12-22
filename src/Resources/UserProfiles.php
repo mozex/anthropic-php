@@ -9,6 +9,7 @@ use Anthropic\Responses\UserProfiles\DeletedUserProfileResponse;
 use Anthropic\Responses\UserProfiles\UserProfileListResponse;
 use Anthropic\Responses\UserProfiles\UserProfileResponse;
 use Anthropic\Responses\UserProfiles\UserProfileUrlResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use ArrayObject;
@@ -130,7 +131,7 @@ class UserProfiles implements UserProfilesContract
      */
     public function createActionUrl(string $userProfileId, array $parameters): UserProfileUrlResponse
     {
-        $payload = Payload::create("user_profiles/{$userProfileId}/action_urls", $parameters);
+        $payload = Payload::create(ResourceUri::path('user_profiles', $userProfileId, 'action_urls'), $parameters);
 
         /** @var Response<array{type: string, url: string, expires_at: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -146,7 +147,7 @@ class UserProfiles implements UserProfilesContract
      */
     public function createEnrollmentUrl(string $userProfileId): UserProfileUrlResponse
     {
-        $payload = Payload::create("user_profiles/{$userProfileId}/enrollment_url", [])->withBetas([self::ENROLLMENT_BETA]);
+        $payload = Payload::create(ResourceUri::path('user_profiles', $userProfileId, 'enrollment_url'), [])->withBetas([self::ENROLLMENT_BETA]);
 
         /** @var Response<array{type: string, url: string, expires_at: string}> $response */
         $response = $this->transporter->requestObject($payload);

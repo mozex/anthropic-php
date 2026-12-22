@@ -9,6 +9,7 @@ use Anthropic\Resources\Concerns\Paginates;
 use Anthropic\Resources\Concerns\Transportable;
 use Anthropic\Responses\Organization\ServiceAccountListResponse;
 use Anthropic\Responses\Organization\ServiceAccountResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -109,7 +110,7 @@ class ServiceAccounts implements ServiceAccountsContract
      */
     public function archive(string $serviceAccountId): ServiceAccountResponse
     {
-        $payload = Payload::create("organizations/service_accounts/{$serviceAccountId}/archive", []);
+        $payload = Payload::create(ResourceUri::path('organizations/service_accounts', $serviceAccountId, 'archive'), []);
 
         /** @var Response<array{id: string, type: string, archived_at?: string|null, archived_by_actor_id?: string|null, created_at: string, created_by_actor_id?: string|null, description?: string|null, name: string, organization_role: string, updated_at: string, updated_by_actor_id?: string|null}> $response */
         $response = $this->transporter->requestObject($payload);

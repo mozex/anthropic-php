@@ -21,6 +21,24 @@ class ResourceUri implements StringableContract
     }
 
     /**
+     * The path below a resource, each segment percent-encoded: `path('organizations/workspaces', $id, 'members')`.
+     * Nothing in an ID (a `/`, a `?`, a `#`) can then send the request to another endpoint. An empty ID, `.` and `..`
+     * throw, since encoding doesn't change where they lead.
+     */
+    public static function path(string $resource, string ...$segments): string
+    {
+        foreach ($segments as $segment) {
+            if (in_array($segment, ['', '.', '..'], true)) {
+                throw new InvalidArgumentException("An ID can't be [{$segment}]: the request would go to another endpoint than [{$resource}/...].");
+            }
+
+            $resource .= '/'.rawurlencode($segment);
+        }
+
+        return $resource;
+    }
+
+    /**
      * Creates a new ResourceUri value object that creates the given resource.
      */
     public static function create(string $resource): self
@@ -49,7 +67,7 @@ class ResourceUri implements StringableContract
      */
     public static function retrieve(string $resource, string $id, string $suffix): self
     {
-        return new self("{$resource}/{$id}{$suffix}");
+        return new self(self::path($resource, $id).$suffix);
     }
 
     /**
@@ -57,7 +75,7 @@ class ResourceUri implements StringableContract
      */
     public static function modify(string $resource, string $id): self
     {
-        return new self("{$resource}/{$id}");
+        return new self(self::path($resource, $id));
     }
 
     /**
@@ -65,7 +83,7 @@ class ResourceUri implements StringableContract
      */
     public static function retrieveContent(string $resource, string $id): self
     {
-        return new self("{$resource}/{$id}/content");
+        return new self(self::path($resource, $id, 'content'));
     }
 
     /**
@@ -73,7 +91,7 @@ class ResourceUri implements StringableContract
      */
     public static function cancel(string $resource, string $id): self
     {
-        return new self("{$resource}/{$id}/cancel");
+        return new self(self::path($resource, $id, 'cancel'));
     }
 
     /**
@@ -81,7 +99,7 @@ class ResourceUri implements StringableContract
      */
     public static function delete(string $resource, string $id): self
     {
-        return new self("{$resource}/{$id}");
+        return new self(self::path($resource, $id));
     }
 
     /**

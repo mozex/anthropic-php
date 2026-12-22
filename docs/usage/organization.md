@@ -32,7 +32,9 @@ foreach ($page->data as $user) {
 }
 ```
 
-`email` finds one member, and `roles` (`['developer', 'billing']`) keeps those whose role is in the list. To change a member's role or remove them:
+`roles` (`['developer', 'billing']`) keeps those whose role is in the list, and `email` looks someone up. That match ignores case and takes variants of an address, so `jane@example.com` also finds `jane+ops@example.com`: compare `$user->email` with the address you meant before you change or remove anyone. A filter that's `null` or an empty list isn't sent, and the list then holds every member. The same goes for every list on this page.
+
+To change a member's role or remove them:
 
 ```php
 $user = $admin->organization()->users()->retrieve('user_01WxYzAbCdEfGhJkMnPqRsTu');
@@ -44,6 +46,8 @@ $removed->type; // 'user_deleted'
 ```
 
 A Console organization takes `user`, `developer`, `billing` or `claude_code_user` as the new role. `admin` can't be given through the API. A Claude Enterprise organization takes `user` or `managed`.
+
+The API can't remove a member with the admin role either. A removed member's personal keys stop working. Workspace keys keep working, whoever created them, and so does an Admin API key, since those belong to the organization. Someone who hasn't accepted their invite isn't a member yet, so delete the invite instead.
 
 ## Invites
 
@@ -551,7 +555,7 @@ Only an `unattached` key can be deleted. While any workspace uses it, archived w
 
 ### On Claude Platform on AWS
 
-Claude Platform on AWS serves every external key call but `validate()`: it validates a key when a workspace attaches it. A key's ID there is the KMS key's ARN, and the client encodes it into the path, so pass it as it is. Alias ARNs are refused, and the key has to be a single-Region key in your organization's AWS account. Its [CMEK setup page](https://platform.claude.com/docs/en/manage-claude/cmek-claude-platform-on-aws) walks through the rest. Claude Enterprise sets up CMEK through its own [setup page](https://platform.claude.com/docs/en/manage-claude/cmek#set-it-up), not these calls.
+Claude Platform on AWS serves every external key call but `validate()`: it validates a key when a workspace attaches it. A key's ID there is the KMS key's ARN, and the client encodes it into the path, as it does every ID, so pass it as it is. Alias ARNs are refused, and the key has to be a single-Region key in your organization's AWS account. Its [CMEK setup page](https://platform.claude.com/docs/en/manage-claude/cmek-claude-platform-on-aws) walks through the rest. Claude Enterprise sets up CMEK through its own [setup page](https://platform.claude.com/docs/en/manage-claude/cmek#set-it-up), not these calls.
 
 ## Compliance settings
 

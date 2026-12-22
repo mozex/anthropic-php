@@ -10,10 +10,16 @@ use Anthropic\Enums\Transporter\Method;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Upload;
+use BackedEnum;
+use DateTimeInterface;
 use Http\Discovery\Psr17Factory;
 use Http\Message\MultipartStream\MultipartStreamBuilder;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\StreamInterface;
+use stdClass;
+use Stringable;
+use Traversable;
+use UnitEnum;
 
 /**
  * @internal
@@ -241,8 +247,8 @@ class Payload
     /**
      * Builds the query string, sending a top-level list (an array with int keys, gaps included, as `array_filter()`
      * leaves them) as `key[]=` once per value: the API ignores the indexed `key[0]=` that `http_build_query()` writes
-     * for one. A boolean, alone or in such a list, goes as `true` or `false`, as the official SDKs send it, where
-     * `http_build_query()` writes `1` or `0`. Other values keep `http_build_query()`'s form.
+     * for one. A list may carry the API reference's name for it, `roles[]`, and a collection goes as the array it
+     * holds. Every other value goes as `queryValue()` gives it, in `http_build_query()`'s form.
      *
      * @param  array<array-key, mixed>  $parameters
      */
@@ -251,30 +257,47 @@ class Payload
         $pairs = [];
 
         foreach ($parameters as $key => $value) {
+            if ($value instanceof Traversable) {
+                $value = iterator_to_array($value);
+            }
+
             if (is_array($value) && array_filter(array_keys($value), is_string(...)) === []) {
+                $name = str_ends_with((string) $key, '[]') ? $key : $key.'[]';
+
                 foreach ($value as $item) {
-                    $pairs[] = http_build_query([$key.'[]' => self::queryValue($item)]);
+                    $pairs[] = http_build_query([$name => self::queryValue($name, $item)]);
                 }
 
                 continue;
             }
 
-            $pairs[] = http_build_query([$key => self::queryValue($value)]);
+            $pairs[] = http_build_query([$key => self::queryValue($key, $value)]);
         }
 
         return implode('&', array_filter($pairs, fn (string $pair): bool => $pair !== ''));
     }
 
     /**
-     * A boolean as `true` or `false` (`include_archived=false`), any other value as it is.
+     * A value as the query takes it: a boolean as `true` or `false` (`include_archived=false`), as the official SDKs
+     * send it, where `http_build_query()` writes `1` or `0`; a date in RFC 3339, an enum's value and a `Stringable`'s
+     * text. PHP leaves any other object without public properties out of a query, and a list whose filter went
+     * missing answers with everything, so such an object throws.
      */
-    private static function queryValue(mixed $value): mixed
+    private static function queryValue(int|string $key, mixed $value): mixed
     {
-        if (! is_bool($value)) {
-            return $value;
+        $value = match (true) {
+            is_bool($value) => $value ? 'true' : 'false',
+            $value instanceof DateTimeInterface => $value->format(DATE_RFC3339),
+            $value instanceof BackedEnum => $value->value,
+            $value instanceof Stringable => (string) $value,
+            default => $value,
+        };
+
+        if (is_object($value) && ! $value instanceof stdClass && ($value instanceof UnitEnum || http_build_query([$key => $value]) === '')) {
+            throw new InvalidArgumentException("The query parameter [{$key}] can't be sent as a ".get_debug_type($value).': pass its text or number.');
         }
 
-        return $value ? 'true' : 'false';
+        return $value;
     }
 
     /**

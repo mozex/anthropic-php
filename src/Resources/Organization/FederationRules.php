@@ -9,6 +9,7 @@ use Anthropic\Resources\Concerns\Paginates;
 use Anthropic\Resources\Concerns\Transportable;
 use Anthropic\Responses\Organization\FederationRuleListResponse;
 use Anthropic\Responses\Organization\FederationRuleResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use ArrayObject;
@@ -114,7 +115,7 @@ class FederationRules implements FederationRulesContract
      */
     public function archive(string $federationRuleId): FederationRuleResponse
     {
-        $payload = Payload::create("organizations/federation_rules/{$federationRuleId}/archive", []);
+        $payload = Payload::create(ResourceUri::path('organizations/federation_rules', $federationRuleId, 'archive'), []);
 
         /** @var Response<array{id: string, type: string, applies_to_all_workspaces: bool, archived_at?: string|null, archived_by_actor_id?: string|null, attributes?: array<string, string>|null, created_at: string, created_by_actor_id?: string|null, description?: string|null, issuer_id: string, issuer_name?: string|null, match: array{audience?: string|null, claims?: array<string, string>|null, condition?: string|null, subject_prefix?: string|null}, name: string, oauth_scope: string, target: array{type: string, service_account_id?: string, service_account_name?: string|null}, token_lifetime_seconds: int|float, updated_at: string, updated_by_actor_id?: string|null, workspace_id?: string|null, workspace_ids?: array<int, string>}> $response */
         $response = $this->transporter->requestObject($payload);

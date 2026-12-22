@@ -8,6 +8,7 @@ use Anthropic\Contracts\Resources\SkillVersionsContract;
 use Anthropic\Responses\Skills\DeletedSkillVersionResponse;
 use Anthropic\Responses\Skills\SkillVersionListResponse;
 use Anthropic\Responses\Skills\SkillVersionResponse;
+use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\DownloadStream;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
@@ -30,7 +31,7 @@ class SkillVersions implements SkillVersionsContract
      */
     public function create(string $skillId, array $parameters): SkillVersionResponse
     {
-        $payload = Payload::upload("skills/{$skillId}/versions", self::withFileList($parameters));
+        $payload = Payload::upload(ResourceUri::path('skills', $skillId, 'versions'), self::withFileList($parameters));
 
         /** @var Response<array{id: string, type: string, skill_id: string, name: string, description: string, created_at: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -47,7 +48,7 @@ class SkillVersions implements SkillVersionsContract
      */
     public function list(string $skillId, array $parameters = []): SkillVersionListResponse
     {
-        $payload = Payload::list("skills/{$skillId}/versions", $parameters);
+        $payload = Payload::list(ResourceUri::path('skills', $skillId, 'versions'), $parameters);
 
         /** @var Response<array{data: array<int, array{id: string, type: string, skill_id: string, name: string, description: string, created_at: string}>, next_page: ?string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -74,7 +75,7 @@ class SkillVersions implements SkillVersionsContract
      */
     public function retrieve(string $skillId, string $version = 'latest'): SkillVersionResponse
     {
-        $payload = Payload::retrieve("skills/{$skillId}/versions", $version);
+        $payload = Payload::retrieve(ResourceUri::path('skills', $skillId, 'versions'), $version);
 
         /** @var Response<array{id: string, type: string, skill_id: string, name: string, description: string, created_at: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -89,7 +90,7 @@ class SkillVersions implements SkillVersionsContract
      */
     public function delete(string $skillId, string $version): DeletedSkillVersionResponse
     {
-        $payload = Payload::delete("skills/{$skillId}/versions", $version);
+        $payload = Payload::delete(ResourceUri::path('skills', $skillId, 'versions'), $version);
 
         /** @var Response<array{id: string, type: string}> $response */
         $response = $this->transporter->requestObject($payload);
@@ -105,7 +106,7 @@ class SkillVersions implements SkillVersionsContract
      */
     public function download(string $skillId, string $version): string
     {
-        return $this->transporter->requestContent(Payload::retrieveContent("skills/{$skillId}/versions", $version));
+        return $this->transporter->requestContent(Payload::retrieveContent(ResourceUri::path('skills', $skillId, 'versions'), $version));
     }
 
     /**
@@ -116,6 +117,6 @@ class SkillVersions implements SkillVersionsContract
      */
     public function downloadStream(string $skillId, string $version): StreamInterface
     {
-        return DownloadStream::fromResponse($this->transporter->requestStream(Payload::retrieveContent("skills/{$skillId}/versions", $version)));
+        return DownloadStream::fromResponse($this->transporter->requestStream(Payload::retrieveContent(ResourceUri::path('skills', $skillId, 'versions'), $version)));
     }
 }
