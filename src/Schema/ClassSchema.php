@@ -186,10 +186,10 @@ class ClassSchema
                 throw new InvalidArgumentException("[{$class}::\${$parameter->getName()}] is a pure enum: only a backed enum has values a schema can list.");
             }
 
-            $backing = $enum->getBackingType();
-
             /** @var class-string<BackedEnum> $type */
-            return ['type' => $backing instanceof ReflectionNamedType && $backing->getName() === 'int' ? 'integer' : 'string', 'enum' => array_map(fn (BackedEnum $case): int|string => $case->value, $type::cases())];
+            $values = array_map(fn (BackedEnum $case): int|string => $case->value, $type::cases());
+
+            return ['type' => is_int($values[0] ?? null) ? 'integer' : 'string', 'enum' => $values];
         }
 
         if (class_exists($type)) {
