@@ -162,6 +162,8 @@ while (! $stream->eof()) {
 }
 ```
 
+If the connection closes before the whole file is in, the read that reaches the end throws a `TransporterException`, as `download()` does, so you never keep half a file as if it were all of it. Delete what you've written when you catch it. The check needs the answer's `Content-Length`, which the API sends. A proxy that drops the header takes the check with it, so there compare what you read with the file's `sizeBytes`.
+
 Under `ClientFake`, `downloadStream()` answers from `download()`'s queued responses and records a `download` call.
 
 ## Deleting a file

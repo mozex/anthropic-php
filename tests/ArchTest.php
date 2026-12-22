@@ -135,6 +135,10 @@ arch('value objects')->expect('Anthropic\ValueObjects')->toOnlyUse([
     'Http\Message\MultipartStream\MultipartStreamBuilder',
     'Psr\Http\Message\RequestInterface',
     'Psr\Http\Message\StreamInterface',
+    // a download's stream, which throws what download() throws for one cut off
+    'Psr\Http\Message\ResponseInterface',
+    'Psr\Http\Client\ClientExceptionInterface',
+    'Anthropic\Exceptions\TransporterException',
     'Anthropic\Enums',
     'Anthropic\Contracts',
     'Anthropic\Exceptions\InvalidArgumentException',

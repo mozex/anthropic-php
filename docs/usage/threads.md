@@ -44,6 +44,7 @@ Some replies are never continued:
 | The API lost the thread (`thread_not_found`), or it was already continued elsewhere (`thread_already_continued`, `thread_continue_in_flight`) | The turn goes again at once as a new thread, with the whole history |
 | Claude refused | The refusal isn't recorded, its messages are taken back, and the next turn starts a new thread |
 | A fallback model wrote the reply (a `fallback_message` in `usage.iterations`) | Starts a new thread, since a thread keeps one model. When the refusal came partway through a stream, the history goes without the refused model's thinking and the tool calls nothing answered |
+| The reply ran out of tokens on a tool call | Starts a new thread, without that call unless your message holds its result |
 | A request the API can't thread (`thread_unsupported_request`) | Throws, unless the thread was built with `continueUnthreaded: true` |
 
 With `continueUnthreaded: true`, a thread the API loses twice in a row also goes on without one. `stopThreading()` does the same on purpose: every later turn sends the whole history, with no `thread` and no beta. A history sent again leaves out the cache breakpoints of its earlier messages, which add up over a long conversation past what the API allows, and keeps those of the new ones.
@@ -64,7 +65,7 @@ foreach ($stream->text() as $text) {
 }
 ```
 
-The turn is in progress until the stream is read to its end, fails, or is dropped, so a stream you hold unread keeps the thread busy. Messages appended in the meantime go with the next turn, and a stream dropped before its reply starts takes its turn's messages back. A stream that ends early records the blocks that finished (and any unfinished text), and the next turn sends them again in a new thread, since the API keeps a whole reply or none of it.
+The turn is in progress until the stream is read to its end, fails, or is dropped, so a stream you hold unread keeps the thread busy. Messages appended in the meantime go with the next turn, and a stream dropped before its reply starts takes its turn's messages back. A stream that ends early records the blocks that finished (and any unfinished text), and the next turn sends them again in a new thread, since the API keeps a whole reply or none of it. A tool call among them, a web search cut off before its results included, stays in `messages()` but isn't sent unless your next message answers it: the API refuses a history with a call that has no result.
 
 ## Storing a thread
 

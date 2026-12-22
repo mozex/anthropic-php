@@ -6,6 +6,7 @@ use Anthropic\Exceptions\BadRequestException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Resources\Messages;
+use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
 use Anthropic\Testing\Blocks;
@@ -365,6 +366,80 @@ test('a cut stream drops an unfinished tool call, and send() with nothing new se
 
     expect(sentTurns($fake)[1]['messages'])->toBe([['role' => 'user', 'content' => 'Hello']])
         ->and(sentTurns($fake)[1]['thread'])->toBe(['type' => 'create']);
+});
+
+test('a reply cut off after a call goes back without it when nothing answers it', function (array $blocks, array $next, array $assistant) {
+    // composed: the docs' example blocks, each finished before the stream was cut
+    $events = [['type' => 'message_start', 'message' => ['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-haiku-4-5', 'content' => [], 'stop_reason' => null, 'stop_sequence' => null, 'usage' => ['input_tokens' => 25, 'output_tokens' => 1]]]];
+
+    foreach ($blocks as $index => $block) {
+        array_push($events, ['type' => 'content_block_start', 'index' => $index, 'content_block' => $block], ['type' => 'content_block_stop', 'index' => $index]);
+    }
+
+    $fake = new ClientFake([CreateStreamedResponse::fake($events), threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
+    $thread = threadOn($fake);
+    iterator_to_array($thread->sendStream(['role' => 'user', 'content' => 'Hello']));
+    $whole = count($thread->messages()[1]['content']);
+
+    $thread->send($next);
+
+    expect(json_encode(sentTurns($fake)[1]['messages']))->toBe(json_encode([['role' => 'user', 'content' => 'Hello'], ...$assistant, $next]))
+        ->and($whole)->toBe(count($blocks));
+})->with(function (): array {
+    $text = Blocks::text('Let me check.');
+    $call = Blocks::toolUse('get_weather', ['location' => 'Paris']);
+    $search = Blocks::serverToolUse();
+    $again = ['role' => 'user', 'content' => 'And again'];
+    $result = ['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => $call['id'], 'content' => '15 degrees']]];
+    $fallback = ['type' => 'fallback', 'from' => ['model' => 'claude-fable-5'], 'to' => ['model' => 'claude-opus-4-8']];
+
+    return [
+        'a server tool still running' => [[$text, $search], $again, [['role' => 'assistant', 'content' => [$text]]]],
+        'a tool call, then a new message' => [[$text, $call], $again, [['role' => 'assistant', 'content' => [$text]]]],
+        'nothing but the call' => [[$call], $again, []],
+        'a tool call the next message answers' => [[$text, $call], $result, [['role' => 'assistant', 'content' => [$text, $call]]]],
+        'a server tool with its result' => [[$search, Blocks::webSearchToolResult()], $again, [['role' => 'assistant', 'content' => [$search, Blocks::webSearchToolResult()]]]],
+        'nothing but the note that a fallback model takes over' => [[$fallback], $again, []],
+        'only what the refused model left before that note' => [[Blocks::thinking('Let me think.'), $call, $fallback], $again, []],
+    ];
+});
+
+test('a reply that ran out of tokens on a tool call goes back without the call, in a new thread', function () {
+    $call = Blocks::toolUse('get_weather', ['location' => 'San Fra']);
+    // composed: a reply cut off by its max_tokens
+    $cut = CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'max_tokens', 'content' => [Blocks::text('Let me check.'), $call]]);
+    $fake = new ClientFake([$cut, threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF'), $cut, threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
+    $thread = threadOn($fake);
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+    $last = $thread->lastMessage()?->content;
+
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    // with nothing new to send, the turn goes again
+    $again = threadOn($fake);
+    $again->send(['role' => 'user', 'content' => 'Hello']);
+    $again->send();
+
+    expect($last)->toHaveCount(2)
+        ->and(sentTurns($fake)[1]['thread'])->toBe(['type' => 'create'])
+        ->and(sentTurns($fake)[1]['messages'])->toBe([
+            ['role' => 'user', 'content' => 'Hello'],
+            ['role' => 'assistant', 'content' => [Blocks::text('Let me check.')]],
+            ['role' => 'user', 'content' => 'And again'],
+        ])
+        ->and(sentTurns($fake)[3]['messages'])->toBe([['role' => 'user', 'content' => 'Hello']]);
+});
+
+test('a reply that ran out of tokens in its text continues its thread', function () {
+    $fake = new ClientFake([
+        CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'max_tokens', 'content' => [Blocks::serverToolUse(), Blocks::webSearchToolResult(), Blocks::text('Hel')]]),
+        threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF'),
+    ]);
+    $thread = threadOn($fake);
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    expect(sentTurns($fake)[1]['thread'])->toBe(['type' => 'continue', 'previous_message_id' => 'msg_011CgZT9wyRuVTS1vFiVBniU']);
 });
 
 test('parameters() rebuild a thread without the cache breakpoints of answered messages', function () {

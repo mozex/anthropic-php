@@ -43,6 +43,11 @@ class MessageThread
     private const REPLAY_CODES = ['thread_not_found', 'thread_already_continued', 'thread_continue_in_flight'];
 
     /**
+     * The blocks that call a tool, each needing its result in the history.
+     */
+    private const CALLS = ['tool_use', 'server_tool_use', 'mcp_tool_use'];
+
+    /**
      * Every field of `create()` but `messages` and `thread`.
      *
      * @var array<string, mixed>
@@ -110,8 +115,8 @@ class MessageThread
     }
 
     /**
-     * The whole history: every message sent, every reply, and the messages staged for the next turn, as a request's
-     * `messages` holds them.
+     * The whole history: every message sent, every reply as it came, and the messages staged for the next turn, each in a
+     * request's shape. A request of your own takes `parameters()['messages']`, without what the API refuses to get back.
      *
      * @return list<array<array-key, mixed>>
      */
@@ -450,15 +455,7 @@ class MessageThread
      */
     public static function withoutRefusedParts(array $messages): array
     {
-        $answered = [];
-
-        foreach ($messages as $message) {
-            foreach (is_array($message['content'] ?? null) ? $message['content'] : [] as $block) {
-                if (is_array($block) && is_string($block['tool_use_id'] ?? null)) {
-                    $answered[$block['tool_use_id']] = true;
-                }
-            }
-        }
+        $answered = self::answeredCalls($messages);
 
         return array_map(function (array $message) use ($answered): array {
             $content = ($message['role'] ?? null) === 'assistant' && is_array($message['content'] ?? null) ? array_values($message['content']) : [];
@@ -600,7 +597,8 @@ class MessageThread
 
     /**
      * The history as a request that sends all of it carries it: the answered messages sent again, then the other
-     * stored ones and `$pending`, without what a refused model left that can't go back.
+     * stored ones and `$pending`, without what a refused model left that can't go back, nor a reply cut off partway's
+     * calls that got no result.
      *
      * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $pending
      * @return list<array<array-key, mixed>>
@@ -608,11 +606,75 @@ class MessageThread
     private function wholeHistory(array $pending): array
     {
         $answered = $this->answered();
+        $recorded = [...$this->stored, ...$pending];
+        $messages = [
+            ...array_map(self::sentAgain(...), array_slice($recorded, 0, $answered)),
+            ...array_map(self::messageParam(...), array_slice($recorded, $answered)),
+        ];
+        $results = self::answeredCalls($messages);
 
-        return self::withoutRefusedParts([
-            ...array_map(self::sentAgain(...), array_slice($this->stored, 0, $answered)),
-            ...array_map(self::messageParam(...), [...array_slice($this->stored, $answered), ...$pending]),
-        ]);
+        foreach ($messages as $index => $message) {
+            if ($recorded[$index] instanceof PartialReply && is_array($message['content'] ?? null)) {
+                $messages[$index]['content'] = self::withoutUnanswered($message['content'], $results);
+            }
+        }
+
+        // a cut reply goes whole when nothing of it is left, or only the note that a fallback model was about to take over
+        return array_values(array_filter(self::withoutRefusedParts($messages), fn (array $message, int $index): bool => ! $recorded[$index] instanceof PartialReply
+            || ! is_array($message['content'] ?? null)
+            || array_filter($message['content'], fn (mixed $block): bool => ! is_array($block) || ($block['type'] ?? null) !== 'fallback') !== [], ARRAY_FILTER_USE_BOTH));
+    }
+
+    /**
+     * The IDs of the calls the messages hold a result for.
+     *
+     * @param  array<array-key, mixed>  $messages
+     * @return array<string, true>
+     */
+    private static function answeredCalls(array $messages): array
+    {
+        $answered = [];
+
+        foreach ($messages as $message) {
+            foreach (is_array($message) && is_array($message['content'] ?? null) ? $message['content'] : [] as $block) {
+                if (is_array($block) && is_string($block['tool_use_id'] ?? null)) {
+                    $answered[$block['tool_use_id']] = true;
+                }
+            }
+        }
+
+        return $answered;
+    }
+
+    /**
+     * A reply's content without its calls, the server's own included, that no result answers: the API refuses a history
+     * that holds one.
+     *
+     * @param  array<array-key, mixed>  $content
+     * @param  array<string, true>  $answered
+     * @return list<mixed>
+     */
+    private static function withoutUnanswered(array $content, array $answered): array
+    {
+        return array_values(array_filter($content, fn (mixed $block): bool => ! is_array($block)
+            || ! in_array($block['type'] ?? null, self::CALLS, true)
+            || (is_string($block['id'] ?? null) && isset($answered[$block['id']]))));
+    }
+
+    /**
+     * Whether a reply ran out of tokens on a tool call nobody will answer: it's recorded as one whose stream ended early
+     * is.
+     */
+    private static function endsOnACutCall(CreateResponse $reply): bool
+    {
+        if (! in_array($reply->stop_reason, ['max_tokens', 'model_context_window_exceeded'], true)) {
+            return false;
+        }
+
+        $message = self::messageParam($reply);
+        $content = is_array($message['content'] ?? null) ? $message['content'] : [];
+
+        return count(self::withoutUnanswered($content, self::answeredCalls([$message]))) < count($content);
     }
 
     /**
@@ -728,7 +790,9 @@ class MessageThread
             return;
         }
 
-        $this->stored = [...$this->stored, ...$this->staged, $reply];
+        // a call cut off by the token limit gets no result, and the API refuses a history, or a thread, that waits for one
+        $cut = self::endsOnACutCall($reply);
+        $this->stored = [...$this->stored, ...$this->staged, $cut ? new PartialReply($reply) : $reply];
         $this->staged = [];
 
         if ($this->isThreading()) {
@@ -736,8 +800,9 @@ class MessageThread
                 $this->fields = self::overlay($this->fields, $createdWith['fields']);
             }
 
-            // a thread keeps one model, so the API doesn't keep a turn a fallback model wrote
-            if (self::isFromAFallbackModel($reply)) {
+            // a thread keeps one model, so the API doesn't keep a turn a fallback model wrote; one that ends on a cut call
+            // has to be sent again without it
+            if ($cut || self::isFromAFallbackModel($reply)) {
                 $this->startNewThread();
             } else {
                 $this->anchor = ['id' => $reply->id, 'created_with' => $createdWith['json'], 'after_not_found' => $this->next === 'create_after_not_found'];
@@ -998,7 +1063,7 @@ class MessageThread
             return $message;
         }
 
-        $message['content'] = array_map(fn (mixed $block): mixed => is_array($block) && in_array($block['type'] ?? null, ['tool_use', 'server_tool_use', 'mcp_tool_use'], true) && array_key_exists('input', $block)
+        $message['content'] = array_map(fn (mixed $block): mixed => is_array($block) && in_array($block['type'] ?? null, self::CALLS, true) && array_key_exists('input', $block)
             ? [...$block, 'input' => $map($block['input'])]
             : $block, $message['content']);
 

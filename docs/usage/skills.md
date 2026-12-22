@@ -128,7 +128,7 @@ $versions->delete('skill_01AbCdEfGhIjKlMnOpQrStUv', 'skver_01AbCdEfGhIjKlMnOpQrS
 
 A skill's only version can't be deleted: upload a replacement first, or delete the skill.
 
-`download()` returns a version's files as a zip archive, and `downloadStream()` the same as a PSR-7 stream. Both take the version's ID, never `latest` (read the skill's `latestVersionId`), and download your own skills only, since a workspace key can't download Anthropic's:
+`download()` returns a version's files as a zip archive, and `downloadStream()` the same as a PSR-7 stream, which throws a `TransporterException` if the download is cut off partway. Both take the version's ID, never `latest` (read the skill's `latestVersionId`), and download your own skills only, since a workspace key can't download Anthropic's:
 
 ```php
 $zip = $versions->download('skill_01AbCdEfGhIjKlMnOpQrStUv', 'skver_01AbCdEfGhIjKlMnOpQrStUv');

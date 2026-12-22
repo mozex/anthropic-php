@@ -8,6 +8,7 @@ use Anthropic\Contracts\Resources\SkillVersionsContract;
 use Anthropic\Responses\Skills\DeletedSkillVersionResponse;
 use Anthropic\Responses\Skills\SkillVersionListResponse;
 use Anthropic\Responses\Skills\SkillVersionResponse;
+use Anthropic\ValueObjects\Transporter\DownloadStream;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -108,12 +109,13 @@ class SkillVersions implements SkillVersionsContract
     }
 
     /**
-     * Downloads a version's zip archive as a stream, read as you go.
+     * Downloads a version's zip archive as a stream, read as you go; one cut off partway throws a
+     * `TransporterException` as it's read.
      *
      * @see https://platform.claude.com/docs/en/api/beta/skills/versions/download
      */
     public function downloadStream(string $skillId, string $version): StreamInterface
     {
-        return $this->transporter->requestStream(Payload::retrieveContent("skills/{$skillId}/versions", $version))->getBody();
+        return DownloadStream::fromResponse($this->transporter->requestStream(Payload::retrieveContent("skills/{$skillId}/versions", $version)));
     }
 }

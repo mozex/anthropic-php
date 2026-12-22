@@ -8,6 +8,7 @@ use Anthropic\Contracts\Resources\FilesContract;
 use Anthropic\Responses\Files\DeletedFileResponse;
 use Anthropic\Responses\Files\FileListResponse;
 use Anthropic\Responses\Files\FileResponse;
+use Anthropic\ValueObjects\Transporter\DownloadStream;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 use Generator;
@@ -107,13 +108,14 @@ class Files implements FilesContract
     }
 
     /**
-     * Downloads the contents of a file as a stream, read as you go, so a large file never sits in memory whole.
+     * Downloads the contents of a file as a stream, read as you go, so a large file never sits in memory whole. A
+     * download cut off partway throws a `TransporterException` as it's read.
      *
      * @see https://platform.claude.com/docs/en/api/files/download
      */
     public function downloadStream(string $fileId): StreamInterface
     {
-        return $this->transporter->requestStream(Payload::retrieveContent('files', $fileId))->getBody();
+        return DownloadStream::fromResponse($this->transporter->requestStream(Payload::retrieveContent('files', $fileId)));
     }
 
     /**
