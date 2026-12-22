@@ -82,7 +82,7 @@ BedrockMantle::fromEnvironment(); // AWS_BEARER_TOKEN_BEDROCK (or ANTHROPIC_AWS_
 $client->messages()->create(['model' => 'anthropic.claude-opus-5-5', ...]);
 ```
 
-Bedrock's Messages API endpoint, `https://bedrock-mantle.{region}.api.aws/anthropic`, takes the same requests and streams the same events as Anthropic's API. Model IDs carry the `anthropic.` prefix. A short-term bearer token goes in `x-api-key`, as the Bedrock page says to send it; without one, requests are signed for the `bedrock-mantle` service.
+Bedrock's Messages API endpoint, `https://bedrock-mantle.{region}.api.aws/anthropic`, takes the same requests and streams the same events as Anthropic's API. Model IDs carry the `anthropic.` prefix. A short-term bearer token goes in `x-api-key`, as the Bedrock page says to send it; without one, requests are signed for the `bedrock-mantle` service. A [user profile](../usage/user-profiles.md#attributing-requests) set with `withOptions()` goes in the body's `user_profile_id`, since Bedrock doesn't read the header.
 
 ## Claude on Amazon Bedrock (InvokeModel)
 
@@ -95,7 +95,7 @@ Bedrock::fromEnvironment(); // AWS_BEARER_TOKEN_BEDROCK, AWS_REGION or AWS_DEFAU
 $client->messages()->create(['model' => 'global.anthropic.claude-opus-4-6-v1', ...]);
 ```
 
-The earlier Bedrock integration, for the ARN-versioned model IDs, at `https://bedrock-runtime.{region}.amazonaws.com`. It serves Messages and token counting only; any other call throws before it's sent. The client reshapes each request as `InvokeModel` takes it: the model moves into the path, the `anthropic-beta` header into the body's `anthropic_beta`, and the body gets `anthropic_version: bedrock-2023-05-31` (or the API version you set with `withApiVersion()`). A stream's AWS event stream frames come back as the Messages API's events, so `createStreamed()`, `finalMessage()` and the rest work as usual, and a Bedrock exception mid-stream throws the matching exception (`throttlingException` a `RateLimitException`). A bearer token goes as `Authorization: Bearer`; without one, requests are signed for the `bedrock` service.
+The earlier Bedrock integration, for the ARN-versioned model IDs, at `https://bedrock-runtime.{region}.amazonaws.com`. It serves Messages and token counting only; any other call throws before it's sent. The client reshapes each request as `InvokeModel` takes it: the model moves into the path, the `anthropic-beta` header into the body's `anthropic_beta`, a user profile's ID into its `user_profile_id` (not on a token count), and the body gets `anthropic_version: bedrock-2023-05-31` (or the API version you set with `withApiVersion()`). A stream's AWS event stream frames come back as the Messages API's events, so `createStreamed()`, `finalMessage()` and the rest work as usual, and a Bedrock exception mid-stream throws the matching exception (`throttlingException` a `RateLimitException`). A bearer token goes as `Authorization: Bearer`; without one, requests are signed for the `bedrock` service.
 
 ## Google Cloud (Anthropic managed)
 

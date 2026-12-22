@@ -377,7 +377,7 @@ $client->models()->retrieve('claude-sonnet-5-5'); // carries none of them
 | `betas` | Betas added to the `anthropic-beta` header, with the factory's and any `betas` passed on a call |
 | `api_version` | The `anthropic-version` header, in place of the factory's |
 | `workspace_id` | The `anthropic-workspace-id` header |
-| `user_profile_id` | The `anthropic-user-profile-id` header, for requests made on an end user's behalf |
+| `user_profile_id` | The `anthropic-user-profile-id` header (the body's `user_profile_id` on Amazon Bedrock), for requests made on an end user's behalf |
 | `max_retries` | The number of retries, in place of the factory's `withMaxRetries()` |
 
 This is also how methods that take only an ID, such as `models()->retrieve()` or `batches()->results()`, get a beta header. Calling `withOptions()` on a client that already has options merges them: headers and query parameters by name, betas added up, the rest replaced. An unknown option throws an `InvalidArgumentException`. A timeout per request isn't possible through PSR-18; build a separate client with its own HTTP client for that.

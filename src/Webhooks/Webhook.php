@@ -22,11 +22,6 @@ class Webhook
     private const PREFIX = 'whsec_';
 
     /**
-     * The data fields only some event types have, each a string when present.
-     */
-    private const OPTIONAL = ['organization_id', 'workspace_id', 'session_thread_id', 'vault_id', 'enforcement_action_id'];
-
-    /**
      * The decoded key, held so a dump or a stack trace never shows it.
      */
     private readonly SensitiveParameterValue $key;
@@ -113,7 +108,8 @@ class Webhook
     }
 
     /**
-     * Reads a delivery's event without verifying it. Prefer `unwrap()`, unless the signature was verified already.
+     * Reads a delivery's event without verifying it. Prefer `unwrap()`, unless the signature was verified already. Only
+     * the envelope and the data's `type` are required, so an event with a field dropped or changed still reads.
      */
     public static function parseUnverified(string $body): WebhookEvent
     {
@@ -122,12 +118,11 @@ class Webhook
 
         if (! is_array($decoded) || ! is_array($data)
             || ! self::strings($decoded, ['type', 'id', 'created_at'])
-            || ! self::strings($data, ['type', 'id'])
-            || ! self::strings($data, self::OPTIONAL, optional: true)) {
+            || ! self::strings($data, ['type'])) {
             throw new WebhookException('Error parsing webhook body: it is not a webhook event.');
         }
 
-        /** @var array{type: string, id: string, created_at: string, data: array{type: string, id: string, organization_id?: string, workspace_id?: string, session_thread_id?: string, vault_id?: string, enforcement_action_id?: string}} $decoded */
+        /** @var array{type: string, id: string, created_at: string, data: array{type: string, id?: string, organization_id?: string, workspace_id?: string, session_id?: string, session_thread_id?: string, agent_id?: string, vault_id?: string, vault_credential_id?: string, deployment_id?: string, deployment_run_id?: string, environment_id?: string, memory_store_id?: string, user_profile_id?: string, enforcement_action_id?: string, external_key_id?: string, external_storage_id?: string}} $decoded */
         return WebhookEvent::from($decoded);
     }
 
@@ -183,18 +178,14 @@ class Webhook
     }
 
     /**
-     * Whether each key holds a string, or, when optional, is missing.
+     * Whether each key holds a string.
      *
      * @param  array<array-key, mixed>  $values
      * @param  list<string>  $keys
      */
-    private static function strings(array $values, array $keys, bool $optional = false): bool
+    private static function strings(array $values, array $keys): bool
     {
         foreach ($keys as $key) {
-            if ($optional && ! array_key_exists($key, $values)) {
-                continue;
-            }
-
             if (! is_string($values[$key] ?? null)) {
                 return false;
             }

@@ -128,6 +128,13 @@ class Bedrock extends Platform
             $body->anthropic_beta = $betas;
         }
 
+        $profile = trim($request->getHeaderLine('anthropic-user-profile-id'));
+
+        // Bedrock reads the user profile here only, and answers without a word when it's missing; a token count takes none
+        if ($profile !== '' && ! $countTokens) {
+            $body->user_profile_id ??= $profile;
+        }
+
         // `@` and `:` stay as they are in a model ID, as the official SDK sends them
         $model = str_replace(['%40', '%3A'], ['@', ':'], rawurlencode(trim($model)));
 

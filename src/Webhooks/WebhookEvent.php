@@ -12,7 +12,7 @@ namespace Anthropic\Webhooks;
 class WebhookEvent
 {
     /**
-     * @param  array{type: string, id: string, created_at: string, data: array{type: string, id: string, organization_id?: string, workspace_id?: string, session_thread_id?: string, vault_id?: string, enforcement_action_id?: string}}  $attributes
+     * @param  array{type: string, id: string, created_at: string, data: array{type: string, id?: string, organization_id?: string, workspace_id?: string, session_id?: string, session_thread_id?: string, agent_id?: string, vault_id?: string, vault_credential_id?: string, deployment_id?: string, deployment_run_id?: string, environment_id?: string, memory_store_id?: string, user_profile_id?: string, enforcement_action_id?: string, external_key_id?: string, external_storage_id?: string}}  $attributes
      */
     private function __construct(
         public readonly string $type,
@@ -23,7 +23,7 @@ class WebhookEvent
     ) {}
 
     /**
-     * @param  array{type: string, id: string, created_at: string, data: array{type: string, id: string, organization_id?: string, workspace_id?: string, session_thread_id?: string, vault_id?: string, enforcement_action_id?: string}}  $attributes
+     * @param  array{type: string, id: string, created_at: string, data: array{type: string, id?: string, organization_id?: string, workspace_id?: string, session_id?: string, session_thread_id?: string, agent_id?: string, vault_id?: string, vault_credential_id?: string, deployment_id?: string, deployment_run_id?: string, environment_id?: string, memory_store_id?: string, user_profile_id?: string, enforcement_action_id?: string, external_key_id?: string, external_storage_id?: string}}  $attributes
      */
     public static function from(array $attributes): self
     {
@@ -39,7 +39,7 @@ class WebhookEvent
     /**
      * The event as it came, every key kept.
      *
-     * @return array{type: string, id: string, created_at: string, data: array{type: string, id: string, organization_id?: string, workspace_id?: string, session_thread_id?: string, vault_id?: string, enforcement_action_id?: string}}
+     * @return array{type: string, id: string, created_at: string, data: array{type: string, id?: string, organization_id?: string, workspace_id?: string, session_id?: string, session_thread_id?: string, agent_id?: string, vault_id?: string, vault_credential_id?: string, deployment_id?: string, deployment_run_id?: string, environment_id?: string, memory_store_id?: string, user_profile_id?: string, enforcement_action_id?: string, external_key_id?: string, external_storage_id?: string}}
      */
     public function toArray(): array
     {

@@ -44,6 +44,8 @@ $response = $client->withOptions(['user_profile_id' => $profile->id])->messages(
 
 It goes out as the `anthropic-user-profile-id` header, which works the same way on token counting and Message Batches (where it applies to every request in the batch). An ID that is malformed or belongs to another organization gets a `400`. When a single person in a `passthrough` company makes the request, send an identifier for them in the request's own `metadata.user_id` too.
 
+Amazon Bedrock ignores the header and answers as if you'd sent no profile, so on [both Bedrock platforms](../reference/platforms.md#claude-in-amazon-bedrock) the client puts the ID in the body's `user_profile_id` instead. Leave the option out for Claude Opus 4.1 there: Bedrock can refuse that model's requests with a `400` when they carry an ID.
+
 ## Checking for restrictions
 
 A profile reports the enforcement actions Anthropic has open on the customer:

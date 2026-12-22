@@ -135,9 +135,58 @@ test('parseUnverified() reads an event without a secret, and refuses a body that
         ->and($event->toArray()['future_field'])->toBe('value')
         ->and(fn () => Webhook::parseUnverified('not a json string'))->toThrow(WebhookException::class, 'Error parsing webhook body')
         ->and(fn () => Webhook::parseUnverified('{"type":"event","id":"whe_9d5c1f7e","created_at":"2026-03-18T14:05:22Z"}'))->toThrow(WebhookException::class, 'Error parsing webhook body')
-        // composed: a field the docs type as a string, sent as a number
-        ->and(fn () => Webhook::parseUnverified('{"type":"event","id":"whe_9d5c1f7e","created_at":"2026-03-18T14:05:22Z","data":{"type":"session.status_idled","id":"sesn_01XYZ","workspace_id":5}}'))->toThrow(WebhookException::class, 'Error parsing webhook body')
+        // composed: an event that doesn't say what it's about
+        ->and(fn () => Webhook::parseUnverified('{"type":"event","id":"whe_9d5c1f7e","created_at":"2026-03-18T14:05:22Z","data":{"id":"sesn_01XYZ"}}'))->toThrow(WebhookException::class, 'Error parsing webhook body')
         ->and(fn () => (new Webhook(WEBHOOK_KEY))->unwrap('not a json string', (new Webhook(WEBHOOK_KEY))->headers('not a json string')))->toThrow(WebhookException::class, 'Error parsing webhook body');
+});
+
+test('the data\'s id is the resource its type names, with or without the deprecated field, never added to toArray()', function (string $type, array $fields, string $property) {
+    // composed: the fields the webhooks reference gives each type, without the `id` it deprecates
+    $body = ['type' => 'event', 'id' => 'whe_9d5c1f7e', 'created_at' => '2026-03-18T14:05:22Z', 'data' => ['type' => $type, ...$fields, 'organization_id' => '8a3d2f1e-']];
+    $webhook = new Webhook(WEBHOOK_KEY);
+    $json = json_encode($body, JSON_THROW_ON_ERROR);
+
+    $event = $webhook->unwrap($json, $webhook->headers($json));
+    $body['data']['id'] = 'the_deprecated_one';
+    $deprecated = Webhook::parseUnverified(json_encode($body, JSON_THROW_ON_ERROR));
+    unset($body['data']['id']);
+
+    expect($event->data->id)->toBe('the_resource')
+        ->and($event->data->{$property})->toBe('the_resource')
+        ->and($event->toArray())->toBe($body)
+        ->and($deprecated->data->id)->toBe('the_deprecated_one')
+        ->and($deprecated->toArray()['data']['id'])->toBe('the_deprecated_one');
+})->with([
+    'agent' => ['agent.updated', ['agent_id' => 'the_resource'], 'agentId'],
+    'deployment' => ['deployment.paused', ['deployment_id' => 'the_resource'], 'deploymentId'],
+    'deployment run' => ['deployment_run.failed', ['deployment_run_id' => 'the_resource'], 'deploymentRunId'],
+    'environment' => ['environment.archived', ['environment_id' => 'the_resource'], 'environmentId'],
+    'external key' => ['external_key.failed', ['external_key_id' => 'the_resource'], 'externalKeyId'],
+    'external storage' => ['external_storage.recovered', ['external_storage_id' => 'the_resource'], 'externalStorageId'],
+    'memory store' => ['memory_store.deleted', ['memory_store_id' => 'the_resource'], 'memoryStoreId'],
+    'session' => ['session.status_idled', ['session_id' => 'the_resource'], 'sessionId'],
+    // the session's, not the thread's
+    'session thread' => ['session.thread_idled', ['session_thread_id' => 'sthr_01XYZ', 'session_id' => 'the_resource'], 'sessionId'],
+    'user profile' => ['user_profile.enforcement_action_opened', ['enforcement_action_id' => 'enac_011CZkZEq4TnWb7xLfRgPm2v', 'user_profile_id' => 'the_resource'], 'userProfileId'],
+    'vault' => ['vault.created', ['vault_id' => 'the_resource'], 'vaultId'],
+    // the credential's, not its vault's
+    'vault credential' => ['vault_credential.refresh_failed', ['vault_id' => 'vlt_01XYZ', 'vault_credential_id' => 'the_resource'], 'vaultCredentialId'],
+]);
+
+test('a data field that is null or isn\'t text reads as null and stays in toArray(), so a signed event is never refused for one', function () {
+    // composed: the guide's event with fields as no reference shows them, and a type this client doesn't know
+    $body = '{"type":"event","id":"whe_9d5c1f7e","created_at":"2026-03-18T14:05:22Z","data":{"type":"future_thing","id":null,"organization_id":null,"workspace_id":5,"session_id":["sesn_01XYZ"]}}';
+    $webhook = new Webhook(WEBHOOK_KEY);
+
+    $event = $webhook->unwrap($body, $webhook->headers($body));
+
+    expect($event->data)
+        ->type->toBe('future_thing')
+        ->id->toBeNull()
+        ->organizationId->toBeNull()
+        ->workspaceId->toBeNull()
+        ->sessionId->toBeNull()
+        ->and($event->toArray())->toBe(json_decode($body, true));
 });
 
 test('Anthropic::webhook() takes the secret, or reads ANTHROPIC_WEBHOOK_SIGNING_KEY', function () {

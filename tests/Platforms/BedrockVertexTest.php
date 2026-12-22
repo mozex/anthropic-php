@@ -147,6 +147,57 @@ test('Claude in Amazon Bedrock sends the bearer token in x-api-key to its Messag
         ->and(sentBody($history)->model)->toBe('anthropic.claude-opus-5-5');
 });
 
+test('Bedrock gets a request\'s user profile in the body, where it reads it, before the request is signed', function (Closure $platform, string $service) {
+    $history = [];
+    $client = platformClient($platform(), $history, platformAnswer(), platformAnswer(), platformAnswer())->withOptions(['user_profile_id' => 'uprof_011CZkZCu8hGbp5mYRQgUmz9']);
+    // an empty object stays one
+    $message = [...platformMessage('anthropic.claude-opus-5-5'), 'tools' => [['name' => 'get_time', 'description' => 'The current time', 'input_schema' => ['type' => 'object', 'properties' => new ArrayObject]]]];
+
+    awsSignedAt('2015-08-30T12:36:00Z', function () use ($client, $message): void {
+        $client->messages()->create($message);
+        // composed: a body that names one already keeps it, and a null one names none
+        $client->messages()->create([...$message, 'user_profile_id' => 'uprof_from_the_body']);
+        $client->messages()->create([...$message, 'user_profile_id' => null]);
+    });
+    $request = sentRequest($history);
+
+    expect($request->hasHeader('anthropic-user-profile-id'))->toBeFalse()
+        ->and(sentBody($history)->user_profile_id)->toBe('uprof_011CZkZCu8hGbp5mYRQgUmz9')
+        ->and(json_encode(sentBody($history)->tools[0]->input_schema->properties))->toBe('{}')
+        ->and(sentBody($history, 1)->user_profile_id)->toBe('uprof_from_the_body')
+        ->and(sentBody($history, 2)->user_profile_id)->toBe('uprof_011CZkZCu8hGbp5mYRQgUmz9');
+
+    if ($service !== '') {
+        // the signature covers the body that went
+        expect(awsSignedAt('2015-08-30T12:36:00Z', fn (): string => resignedAuthorization($request, $service, 'us-east-1', 'session-token')))->toBe($request->getHeaderLine('Authorization'));
+    }
+})->with([
+    'Claude in Amazon Bedrock' => [fn () => new BedrockMantle(apiKey: 'bedrock-token', region: 'us-east-1'), ''],
+    'Claude in Amazon Bedrock, signed' => [fn () => new BedrockMantle(region: 'us-east-1', awsAccessKey: 'AKIDEXAMPLE', awsSecretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY', awsSessionToken: 'session-token'), 'bedrock-mantle'],
+    'InvokeModel' => [fn () => new Bedrock(apiKey: 'bedrock-token', region: 'us-east-1'), ''],
+    'InvokeModel, signed' => [fn () => new Bedrock(region: 'us-east-1', awsAccessKey: 'AKIDEXAMPLE', awsSecretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY', awsSessionToken: 'session-token'), 'bedrock'],
+]);
+
+test('a user profile goes with a stream, and with a token count only where the official SDK sends it', function () {
+    $history = [];
+    $options = ['user_profile_id' => 'uprof_011CZkZCu8hGbp5mYRQgUmz9'];
+    $count = ['model' => 'anthropic.claude-opus-5-5', 'messages' => [['role' => 'user', 'content' => 'Hello, world']]];
+    // composed: Bedrock's counts, as the Messages API and InvokeModel answer them
+    $mantle = platformClient(new BedrockMantle(apiKey: 'bedrock-token', region: 'us-east-1'), $history, new Response(200, ['Content-Type' => 'application/json'], '{"input_tokens":14}'));
+    $mantle->withOptions($options)->messages()->countTokens($count);
+
+    $invoked = [];
+    $bedrock = platformClient(new Bedrock(apiKey: 'bedrock-token', region: 'us-east-1'), $invoked, new Response(200, ['Content-Type' => 'application/json'], '{"inputTokens":14}'), new Response(200, ['Content-Type' => 'application/vnd.amazon.eventstream'], ''));
+    $bedrock->withOptions($options)->messages()->countTokens($count);
+    $bedrock->withOptions($options)->messages()->createStreamed(platformMessage('anthropic.claude-opus-5-5'));
+
+    expect(sentBody($history)->user_profile_id)->toBe('uprof_011CZkZCu8hGbp5mYRQgUmz9')
+        ->and(sentRequest($history)->hasHeader('anthropic-user-profile-id'))->toBeFalse()
+        ->and(json_decode((string) base64_decode(sentBody($invoked)->input->invokeModel->body), true))->not->toHaveKey('user_profile_id')
+        ->and(sentRequest($invoked, 1)->getUri()->getPath())->toEndWith('/invoke-with-response-stream')
+        ->and(sentBody($invoked, 1)->user_profile_id)->toBe('uprof_011CZkZCu8hGbp5mYRQgUmz9');
+});
+
 test('Vertex takes the model in its rawPredict path and the version in its body, by region', function (string $region, string $url) {
     $history = [];
     $client = platformClient(new Vertex(region: $region, project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token'), $history, platformAnswer());

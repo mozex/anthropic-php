@@ -16,7 +16,8 @@ use SensitiveParameter;
  * of your own, with a Bedrock bearer token in `x-api-key` (as the page says to pass one; the official SDK sends it as
  * `Authorization: Bearer`) or, without one, AWS credentials signing each request (SigV4, service `bedrock-mantle`,
  * through the suggested `aws/aws-sdk-php`). Model IDs carry the `anthropic.` prefix (`anthropic.claude-opus-5-5`), and
- * the answers stream as the Messages API's events.
+ * the answers stream as the Messages API's events. A request's user profile goes in the body's `user_profile_id`, since
+ * Bedrock doesn't read the header.
  */
 class BedrockMantle extends Platform
 {
@@ -69,14 +70,35 @@ class BedrockMantle extends Platform
 
     public function middleware(): Closure
     {
+        $baseUri = $this->baseUri;
         $signer = $this->signer;
 
-        return function (RequestInterface $request, Closure $next) use ($signer): ResponseInterface {
+        return function (RequestInterface $request, Closure $next) use ($baseUri, $signer): ResponseInterface {
+            $request = self::withUserProfileInBody($request, $baseUri);
+
             /** @var Closure(RequestInterface): ResponseInterface $next */
             return $next($signer === null
                 // the token goes in `x-api-key`, so a request's own `Authorization` can't carry an Anthropic key here
                 ? $request->withoutHeader('Authorization')
                 : $signer->sign($request->withoutHeader('Authorization')->withoutHeader('x-api-key')));
         };
+    }
+
+    /**
+     * The request with its `anthropic-user-profile-id` moved into the body, as the official SDK sends it: Bedrock
+     * answers one that only has the header as if it had none, so nothing would say the request wasn't attributed.
+     */
+    private static function withUserProfileInBody(RequestInterface $request, string $baseUri): RequestInterface
+    {
+        $profile = trim($request->getHeaderLine('anthropic-user-profile-id'));
+
+        if ($profile === '' || ! in_array(self::route($request, $baseUri), ['messages', 'messages/count_tokens'], true)) {
+            return $request;
+        }
+
+        $body = self::jsonBody($request);
+        $body->user_profile_id ??= $profile;
+
+        return self::withJsonBody($request->withoutHeader('anthropic-user-profile-id'), $body);
     }
 }

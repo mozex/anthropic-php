@@ -43,7 +43,11 @@ $event->data->organizationId;      // 'org_011CZkZBj9RsYd3wNcHvKq6t'
 $event->data->workspaceId;         // null: a user profile belongs to the organization
 ```
 
-`data` also has `sessionThreadId` on the `session.thread_*` events and `vaultId` on the `vault_credential.*` events, and `toArray()` gives the event as it came. To see what changed, fetch the resource:
+`data->id` is the ID of the resource the `type` starts with: the profile's here, the session's on a `session.*` event. The API deprecates the `id` field in favor of one named after the resource (`user_profile_id`, `session_id`), and `data->id` reads whichever of the two arrives.
+
+The named fields are properties too: `sessionId`, `agentId`, `vaultId`, `vaultCredentialId`, `deploymentId`, `deploymentRunId`, `environmentId`, `memoryStoreId`, `userProfileId`, `externalKeyId` and `externalStorageId`, plus `sessionThreadId` on the `session.thread_*` events. Each is null on an event that doesn't carry it. `toArray()` gives the event as it came, including a field this client doesn't know yet.
+
+To see what changed, fetch the resource:
 
 ```php
 if (str_starts_with($event->data->type, 'user_profile.')) {
