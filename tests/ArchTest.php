@@ -157,6 +157,8 @@ arch('middleware')->expect('Anthropic\Middleware')->toOnlyUse([
     'Psr\Http\Message\RequestInterface',
     'Psr\Http\Message\ResponseInterface',
     'Psr\Http\Message\StreamInterface',
+    // RefusalFallbackStream reads the API's stream as the responses do
+    'Anthropic\Responses\Concerns\ReadsReadyBytes',
 ]);
 
 arch('client')->expect('Anthropic\Client')->toOnlyUse([

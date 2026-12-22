@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Middleware;
 
+use Anthropic\Responses\Concerns\ReadsReadyBytes;
 use Closure;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
@@ -34,6 +35,8 @@ use Throwable;
  */
 class RefusalFallbackStream implements StreamInterface
 {
+    use ReadsReadyBytes;
+
     /**
      * The spliced bytes not yet read.
      */
@@ -812,7 +815,7 @@ class RefusalFallbackStream implements StreamInterface
                 return rtrim($line, "\r");
             }
 
-            $this->raw .= $this->body->read(8192);
+            $this->raw .= self::readReady($this->body);
         }
 
         $line = substr($this->raw, 0, $position);

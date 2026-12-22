@@ -12,6 +12,8 @@ use Psr\Http\Message\StreamInterface;
  */
 trait ReadsStreams
 {
+    use ReadsReadyBytes;
+
     /**
      * What was read from the stream but not yet returned as lines. It lives on the instance, so
      * iterating again continues where the last iteration stopped, as the stream's position does.
@@ -21,7 +23,7 @@ trait ReadsStreams
     private int $unreadOffset = 0;
 
     /**
-     * Reads the stream line by line, 64 KiB at a time, without the line endings.
+     * Reads the stream line by line, each as soon as it has arrived, without the line endings.
      *
      * @return Generator<int, string>
      */
@@ -43,7 +45,7 @@ trait ReadsStreams
                 break;
             }
 
-            $this->unread = substr($this->unread, $this->unreadOffset).$stream->read(65536);
+            $this->unread = substr($this->unread, $this->unreadOffset).self::readReady($stream);
             $this->unreadOffset = 0;
         }
 
