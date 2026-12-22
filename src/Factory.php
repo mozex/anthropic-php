@@ -242,8 +242,8 @@ class Factory
     /**
      * Authenticates with OAuth credentials rather than a key or a token: workload identity federation, a profile, or a
      * token provider of your own (`Credentials::workloadIdentity()`, `fromProfile()`, `fromEnvironment()`, `token()`).
-     * Each attempt fetches its token then, and a 401 is sent once more with a fresh one. A key or a token beside them
-     * throws when the client is built; a platform replaces them.
+     * Each attempt fetches its token then, and a 401 is sent once more with another, when there is one. A key or a token
+     * beside them throws when the client is built; a platform replaces them.
      */
     public function withCredentials(Credentials $credentials): self
     {

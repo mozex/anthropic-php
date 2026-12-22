@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Platforms;
 
+use Anthropic\Responses\Concerns\ReadsReadyBytes;
 use Psr\Http\Message\StreamInterface;
 use RuntimeException;
 
@@ -20,6 +21,8 @@ use RuntimeException;
  */
 class EventStream
 {
+    use ReadsReadyBytes;
+
     /**
      * A frame's prelude: its total length, its headers' length and the CRC32 of those eight bytes, 4 bytes each.
      */
@@ -212,7 +215,7 @@ class EventStream
     {
         $taken = '';
 
-        while (strlen($taken) < $length && ($chunk = $this->body->read($length - strlen($taken))) !== '') {
+        while (strlen($taken) < $length && ($chunk = self::readWaiting($this->body, $length - strlen($taken))) !== '') {
             $taken .= $chunk;
         }
 

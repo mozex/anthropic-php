@@ -8,6 +8,9 @@ use Anthropic\Platforms\Bedrock;
 use Anthropic\Platforms\BedrockMantle;
 use Anthropic\Platforms\Vertex;
 use GuzzleHttp\Psr7\Response;
+use Psr\Http\Client\ClientInterface;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 
 // The regions, projects and model IDs are the Bedrock and Google managed pages' examples; the tokens are composed.
 
@@ -158,6 +161,37 @@ test('Claude in Amazon Bedrock answers a threaded request as the API does, sendi
     expect($history)->toHaveCount(1)
         ->and(property_exists(sentBody($history), 'thread'))->toBeFalse()
         ->and(sentRequest($history)->hasHeader('anthropic-beta'))->toBeFalse();
+});
+
+test('Claude in Amazon Bedrock takes any other body as it came, ready to read, and drops a null thread', function () {
+    $sent = [];
+    // a client that sends what's left of the body, without rewinding it
+    $http = new class($sent) implements ClientInterface
+    {
+        /**
+         * @param  list<string>  $sent
+         */
+        public function __construct(private array &$sent) {}
+
+        public function sendRequest(RequestInterface $request): ResponseInterface
+        {
+            $this->sent[] = $request->getBody()->getContents();
+
+            return platformAnswer();
+        }
+    };
+    $client = Anthropic::factory()->withPlatform(new BedrockMantle(apiKey: 'bedrock-token', region: 'us-east-1'))->withHttpClient($http)->make();
+    $threadTool = ['name' => 'post', 'input_schema' => ['type' => 'object', 'properties' => ['thread' => ['type' => 'string']]]];
+
+    $client->messages()->create(platformMessage('anthropic.claude-opus-5-5'));
+    $client->messages()->create([...platformMessage('anthropic.claude-opus-5-5'), 'tools' => [$threadTool]]);
+    $client->messages()->create([...platformMessage('anthropic.claude-opus-5-5'), 'thread' => null]);
+
+    expect(array_map(fn (string $body): array => json_decode($body, true), $sent))->toBe([
+        platformMessage('anthropic.claude-opus-5-5'),
+        [...platformMessage('anthropic.claude-opus-5-5'), 'tools' => [$threadTool]],
+        platformMessage('anthropic.claude-opus-5-5'),
+    ]);
 });
 
 test('Claude in Amazon Bedrock sends the bearer token in x-api-key to its Messages endpoint', function () {

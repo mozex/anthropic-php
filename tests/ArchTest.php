@@ -65,14 +65,21 @@ arch('platforms')->expect('Anthropic\Platforms')->toOnlyUse([
     'Anthropic\Exceptions\InvalidArgumentException',
     'Http\Discovery\Psr17Factory',
     'Psr\Http\Message',
+    // EventStream reads Bedrock's stream as the responses read the API's
+    'Anthropic\Responses\Concerns\ReadsReadyBytes',
     // GoogleAuth only: the suggested google/auth
     'Google\Auth',
     // a 401 resent with a fresh Google token, and a token endpoint out of reach (GoogleAuth)
     'Anthropic\Credentials\Unauthorized',
     'Anthropic\Exceptions\ConnectionException',
     'GuzzleHttp\Exception\ConnectException',
-    // AwsSigner only: the suggested aws/aws-sdk-php, its promise, and the trace headers it leaves unsigned
-    'Aws',
+    // AwsSigner only: the suggested aws/aws-sdk-php (class by class, since the whole namespace takes a minute to read), its
+    // promise, and the trace headers it leaves unsigned
+    'Aws\Configuration\ConfigurationResolver',
+    'Aws\Credentials\CredentialProvider',
+    'Aws\Credentials\Credentials',
+    'Aws\Credentials\CredentialsInterface',
+    'Aws\Signature\SignatureV4',
     'GuzzleHttp\Promise\PromiseInterface',
     'OpenTelemetry\API\Globals',
 ]);
@@ -190,8 +197,20 @@ arch('anthropic')->expect('Anthropic')->toOnlyUse([
 // google/auth is only suggested: GoogleAuth is the one class that names it, loaded only when no token provider is given.
 arch('google auth')->expect('Google\Auth')->toOnlyBeUsedIn(['Anthropic\Platforms\GoogleAuth']);
 
-// aws/aws-sdk-php is only suggested: AwsSigner is the one class that names it, built only when a request is signed.
-arch('aws sdk')->expect('Aws')->toOnlyBeUsedIn(['Anthropic\Platforms\AwsSigner']);
+// aws/aws-sdk-php is only suggested: AwsSigner is the one class that names it, built only when a request is signed. The
+// source is searched, since an arch rule on the namespace reads the whole SDK, which takes a minute.
+test('aws sdk', function () {
+    $source = realpath(__DIR__.'/../src');
+    $named = [];
+
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($source, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (preg_match('/(?<![\w\\\\])\\\\?Aws\\\\[A-Z]/', (string) file_get_contents($file->getPathname())) === 1) {
+            $named[] = str_replace(DIRECTORY_SEPARATOR, '/', substr($file->getPathname(), strlen($source) + 1));
+        }
+    }
+
+    expect($named)->toBe(['Platforms/AwsSigner.php']);
+});
 
 // open-telemetry/api is only suggested: a class anywhere else that used it would break every app without it. The tool
 // runner names its tracer interface in withTracing()'s signature only, which loads nothing.

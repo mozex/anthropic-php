@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic\Credentials;
 
 use Anthropic\Contracts\TokenProviderContract;
+use Anthropic\Exceptions\OAuthException;
 use Anthropic\ValueObjects\AccessToken;
 use Throwable;
 
@@ -79,9 +80,12 @@ class TokenCache implements TokenProviderContract
     }
 
     /**
-     * Asks the provider for another token after the API refused the one given, and says whether there's another to send.
-     * The refused one stays when none is to be had (an identity token is often good for one exchange): a 401 isn't always
-     * about the token, and without one that works every later request would fail.
+     * Asks the provider for another token after the API refused the one given, and says whether there's another to send:
+     * not when the exchange is refused (an identity token is often good for one) or gives the same one. The refused one
+     * stays until another takes its place: a 401 isn't always about the token, and without one that works every later
+     * request would fail.
+     *
+     * @throws OAuthException when the exchange got no answer, or one that says to try later
      */
     public function renew(AccessToken $refused): bool
     {
@@ -93,12 +97,14 @@ class TokenCache implements TokenProviderContract
         }
 
         try {
-            $this->refresh($refused);
-        } catch (Throwable) {
+            return $this->refresh($refused)->token() !== $refused->token();
+        } catch (OAuthException $exception) {
+            if (in_array($exception->statusCode, [0, 429], true) || $exception->statusCode >= 500) {
+                throw $exception;
+            }
+
             return false;
         }
-
-        return true;
     }
 
     /**

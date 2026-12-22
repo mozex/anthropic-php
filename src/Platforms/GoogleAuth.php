@@ -85,6 +85,8 @@ class GoogleAuth
     /**
      * Fetches another token after the API refused the one given, and says whether there's one; the refused one stays
      * when the fetch fails, since a 401 isn't always about the token.
+     *
+     * @throws ConnectionException when the token endpoint is out of reach, which the client's retries take up
      */
     public function renew(#[SensitiveParameter] string $refused): bool
     {
@@ -96,14 +98,12 @@ class GoogleAuth
         [$this->token, $this->expiresAt] = [null, null];
 
         try {
-            $this->token();
-        } catch (Throwable) {
+            return $this->token() !== $refused;
+        } catch (Throwable $exception) {
             [$this->token, $this->expiresAt] = $kept;
 
-            return false;
+            return $exception instanceof ConnectionException ? throw $exception : false;
         }
-
-        return true;
     }
 
     /**

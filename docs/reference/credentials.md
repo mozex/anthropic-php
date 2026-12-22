@@ -19,7 +19,7 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-Every request then carries a token as `Authorization: Bearer` with the `oauth-2025-04-20` beta. The client keeps the token and asks for another two minutes before it expires (or halfway through its life, if that's later). If that refresh fails, it keeps using the one it has, trying again every 10 seconds, until the token's last 30 seconds. When the API answers 401, the client asks for another token and sends the request once more. If there's none to be had (an identity token is often good for one exchange), it keeps the token it has, and you get the API's own error.
+Every request then carries a token as `Authorization: Bearer` with the `oauth-2025-04-20` beta. The client keeps the token and asks for another two minutes before it expires (or halfway through its life, if that's later). If that refresh fails, it keeps using the one it has, trying again every 10 seconds, until the token's last 30 seconds. When the API answers 401, the client asks for another token and sends the request once more. If that exchange is refused (an identity token is often good for one), it keeps the token it has, and you get the API's own error.
 
 The token lives as long as the client object. A queue worker or an Octane server keeps it across jobs and requests; under PHP-FPM, which builds a client for every request, each request exchanges again. To share one token across processes, [extend `TokenCache`](#sharing-a-token-between-processes); the Laravel package does this with the app's cache. A key or a token beside credentials throws when the client is built, and a [cloud platform](./platforms.md) replaces them.
 

@@ -10,7 +10,6 @@ use Closure;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use SensitiveParameter;
-use stdClass;
 
 /**
  * Claude in Amazon Bedrock: the Messages API at `https://bedrock-mantle.{region}.api.aws/anthropic/v1`, or a base URL
@@ -77,13 +76,11 @@ class BedrockMantle extends Platform
 
         return function (RequestInterface $request, Closure $next) use ($baseUri, $signer): ResponseInterface {
             if (in_array(self::route($request, $baseUri), ['messages', 'messages/count_tokens'], true)) {
-                $body = self::jsonBody($request);
+                $request = self::prepared($request);
 
-                if (isset($body->thread)) {
+                if ($request === null) {
                     return self::threadsUnsupported('Claude in Amazon Bedrock');
                 }
-
-                $request = self::withUserProfileInBody($request, $body);
             }
 
             /** @var Closure(RequestInterface): ResponseInterface $next */
@@ -95,18 +92,34 @@ class BedrockMantle extends Platform
     }
 
     /**
-     * The request with its `anthropic-user-profile-id` moved into the body, as the official SDK sends it: Bedrock
-     * answers one that only has the header as if it had none, so nothing would say the request wasn't attributed.
+     * The request as Bedrock takes it, or null when it's threaded. Its `anthropic-user-profile-id` moves into the body, as
+     * the official SDK sends it: Bedrock answers one that only has the header as if it had none, so nothing would say the
+     * request wasn't attributed.
      */
-    private static function withUserProfileInBody(RequestInterface $request, stdClass $body): RequestInterface
+    private static function prepared(RequestInterface $request): ?RequestInterface
     {
         $profile = trim($request->getHeaderLine('anthropic-user-profile-id'));
+        $contents = $request->getBody();
 
-        if ($profile === '') {
+        // a body with nothing to read or change goes as it is, never decoded: it can hold megabytes of documents
+        if ($profile === '' && $contents->isSeekable() && ! str_contains((string) $contents, '"thread"')) {
+            $contents->rewind();
+
             return $request;
         }
 
-        $body->user_profile_id ??= $profile;
+        $body = self::jsonBody($request);
+
+        if (isset($body->thread)) {
+            return null;
+        }
+
+        // a `thread: null` is no thread, and the platform takes no key it doesn't know
+        unset($body->thread);
+
+        if ($profile !== '') {
+            $body->user_profile_id ??= $profile;
+        }
 
         return self::withJsonBody($request->withoutHeader('anthropic-user-profile-id'), $body);
     }

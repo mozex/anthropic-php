@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Anthropic\Client;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
 use Anthropic\Platforms\Bedrock;
+use Anthropic\Platforms\EventStream;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
 use GuzzleHttp\Psr7\FnStream;
@@ -127,6 +128,17 @@ test('a stream silent for longer than the timeout goes on, and one silent for tw
         fn (StreamInterface $body): int => count(iterator_to_array(new StreamResponse(CreateStreamedResponse::class, new Response(200, [], $body)), false)),
         "event: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\n",
         "event: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 1}\n\n",
+    ],
+    'Bedrock\'s' => [
+        function (StreamInterface $body): int {
+            $frames = new EventStream($body);
+
+            for ($count = 0; $frames->next() !== null; $count++);
+
+            return $count;
+        },
+        fn () => eventStreamFrame([], '{}'),
+        fn () => eventStreamFrame([], '[]'),
     ],
 ]);
 

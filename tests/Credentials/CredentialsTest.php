@@ -266,6 +266,42 @@ test('a 401 keeps a token that can\'t be replaced, and the API\'s own error is t
         ->and($exchanges)->toHaveCount(2);
 });
 
+test('after a 401 an exchange to try later is thrown as such, and the token stays', function (Response|Throwable $answer, int $status) {
+    $exchanges = [];
+    $history = [];
+    $client = Anthropic::factory()
+        ->withCredentials(Credentials::workloadIdentity(FEDERATION_RULE, ORGANIZATION, SERVICE_ACCOUNT, identityToken: IDENTITY_TOKEN, httpClient: platformHttp($exchanges, tokenAnswer(), $answer)))
+        ->withHttpClient(platformHttp($history, new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}'), platformAnswer()))
+        ->make();
+
+    expect(fn () => $client->messages()->create(platformMessage()))->toThrow(fn (OAuthException $exception) => expect($exception->statusCode)->toBe($status));
+
+    $client->messages()->create(platformMessage());
+
+    expect(sentRequest($history, 1)->getHeaderLine('Authorization'))->toBe('Bearer '.ACCESS_TOKEN)
+        ->and($exchanges)->toHaveCount(2);
+})->with([
+    'no answer' => [fn () => new ConnectException('Connection refused', new Request('POST', 'https://api.anthropic.com/v1/oauth/token')), 0],
+    'a 503' => [fn () => new Response(503), 503],
+    'a 429' => [fn () => new Response(429), 429],
+]);
+
+test('a 401 isn\'t sent again with the token it refused', function () {
+    $history = [];
+    $refused = new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}');
+    $provider = new class implements TokenProviderContract
+    {
+        public function fetchToken(): AccessToken
+        {
+            return new AccessToken(ACCESS_TOKEN);
+        }
+    };
+    $client = Anthropic::factory()->withCredentials(Credentials::token($provider))->withHttpClient(platformHttp($history, $refused))->make();
+
+    expect(fn () => $client->messages()->create(platformMessage()))->toThrow(AuthenticationException::class, 'invalid x-api-key')
+        ->and($history)->toHaveCount(1);
+});
+
 test('a token another request replaced already is sent without asking for one more', function () {
     $exchanges = [];
     $provider = new TokenCache(new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, SERVICE_ACCOUNT, identityToken: IDENTITY_TOKEN, httpClient: platformHttp($exchanges, tokenAnswer(), tokenAnswer('sk-ant-oat01-second'))));
@@ -765,8 +801,8 @@ test('Google Cloud sends once more with another token after a 401, and a token e
 
         public function fetchAuthToken(?callable $httpHandler = null): array
         {
-            // the first fetch can't reach the metadata server
-            if (++$this->fetched === 1) {
+            // the first fetch can't reach the metadata server, nor the one after the 401
+            if (in_array(++$this->fetched, [1, 3], true)) {
                 throw new ConnectException('Connection refused', new Request('GET', 'http://metadata.google.internal'));
             }
 
@@ -786,12 +822,14 @@ test('Google Cloud sends once more with another token after a 401, and a token e
     $history = [];
     $client = platformClient(new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', credentials: $credentials), $history,
         new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}'),
+        new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}'),
         platformAnswer(),
     );
 
     $client->messages()->create(platformMessage());
 
-    expect($history)->toHaveCount(2)
-        ->and(sentRequest($history)->getHeaderLine('Authorization'))->toBe('Bearer adc-token-2')
-        ->and(sentRequest($history, 1)->getHeaderLine('Authorization'))->toBe('Bearer adc-token-3');
+    // the retry sends the kept token, then another
+    expect(array_map(fn (int $index): string => sentRequest($history, $index)->getHeaderLine('Authorization'), [0, 1, 2]))
+        ->toBe(['Bearer adc-token-2', 'Bearer adc-token-2', 'Bearer adc-token-4'])
+        ->and($history)->toHaveCount(3);
 });
