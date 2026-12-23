@@ -13,10 +13,11 @@ use Anthropic\Testing\Responses\Concerns\Organization\Fakeable;
 
 /**
  * An API key: `status` `active`, `inactive`, `archived` or `expired`, `scope` where it belongs (a workspace, or the
- * organization), `principal` the user or service account it acts as (null for a workspace key), `createdBy` who made
- * it (null when that isn't recorded), `expiresAt` null when it never expires. `keyType` is `user` or `service_account`
- * (it acts as its `principal`), `legacy_workspace`, or `legacy_admin` for an Admin API key. `2023-06-01` also sends a top-level
- * `workspace_id`, which `2026-10-21` drops; it stays in `toArray()`, and `workspaceId()` reads `scope` instead.
+ * organization), `principal` the user or service account it acts as (null for a workspace or Admin API key), `createdBy`
+ * who made it (null when that isn't recorded), `expiresAt` null when it never expires. `keyType` is `user` or
+ * `service_account` (it acts as its `principal`), `legacy_workspace`, or `legacy_admin` for an Admin API key.
+ * `2023-06-01` also sends a top-level `workspace_id`, which `2026-10-21` drops; it stays in `toArray()`, and
+ * `workspaceId()` reads `scope` instead.
  *
  * @implements ResponseContract<array{id: string, type: string, created_at: string, created_by?: array{id: string, type: string}|null, expires_at?: string|null, key_type?: string, name: string, partial_key_hint?: string|null, principal?: array{type: string, user_id?: string, service_account_id?: string}|null, scope?: array{type: string, workspace_id?: string}, status: string, workspace_id?: string|null}>
  */

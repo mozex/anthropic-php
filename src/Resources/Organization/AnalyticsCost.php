@@ -20,7 +20,7 @@ class AnalyticsCost implements AnalyticsCostContract
 
     /**
      * Lists cost in USD, one row per combination of the grouped dimensions, a page at a time (`page` takes the last
-     * page's `nextPage`): from `starting_at` (RFC 3339, required, no earlier than 2026-01-01 and within the last 365
+     * page's `nextPage`): from `starting_at` (RFC 3339, required, no earlier than 2026-01-01 and within the last 456
      * days) to `ending_at` (at most 31 days on, required with `time_bucket_width`), split by `time_bucket_width` (`1d`,
      * `1h` or `1m`) when set, broken out by up to five `group_by` dimensions, filtered by `models`, `workspace_ids`,
      * `api_key_ids`, `actor_ids`, `products` and the other lists, and ordered by `order_by` and `order`. It goes out

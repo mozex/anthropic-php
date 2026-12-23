@@ -12,8 +12,9 @@ use Anthropic\Responses\Meta\MetaInformation;
 use Anthropic\Testing\Responses\Concerns\Organization\Fakeable;
 
 /**
- * A page of the Claude Code usage report: `data` one record per actor (and per local or remote use) for the day
- * asked, and `nextPage` the cursor the next call takes as `page`.
+ * A page of the Claude Code usage report: `data` one record per actor, terminal, customer type, subscription and local or
+ * remote use for the day asked, so an actor's records add up to its day, and `nextPage` the cursor the next call takes as
+ * `page`.
  *
  * @implements ResponseContract<array{data: array<int, array{actor: array{type: string, email_address?: string, api_key_name?: string}, core_metrics: array{commits_by_claude_code: int, lines_of_code: array{added: int, removed: int}, num_sessions: int, pull_requests_by_claude_code: int}, customer_type: string, date: string, is_remote?: bool, model_breakdown: array<int, array{estimated_cost: array{amount: int|float, currency: string}, model: string, tokens: array{cache_creation: int, cache_read: int, input: int, output: int}}>, organization_id: string, terminal_type: string, tool_actions: array<string, array{accepted: int, rejected: int}>, subscription_type?: string|null}>, has_more: bool, next_page: ?string}>
  */

@@ -23,6 +23,7 @@ use Anthropic\ValueObjects\Transporter\Response;
 use Closure;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Exception\RequestException;
+use Http\Discovery\Psr17Factory;
 use JsonException;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
@@ -252,6 +253,16 @@ class HttpTransporter implements TransporterContract
                 'duration_ms' => (int) ((hrtime(true) - $started) / 1_000_000),
             ]);
 
+            // A 503's code can say the request was carried out. A streamed request creates nothing, and its body could
+            // take as long as the timeout to read.
+            if ($response->getStatusCode() === 503 && $handler !== $this->streamHandler) {
+                $response = self::rereadable($response);
+
+                if (self::wasCarriedOut($response)) {
+                    return $response;
+                }
+            }
+
             if (! $this->shouldRetry($response) || ! $this->canRetry($attempt, $request)) {
                 return $response;
             }
@@ -305,6 +316,34 @@ class HttpTransporter implements TransporterContract
             'false' => false,
             default => in_array($status, [408, 409, 429], true) || $status >= 500,
         };
+    }
+
+    /**
+     * Whether a 503's error code says the API acted all the same: another `workspace_created_incomplete` create would
+     * make another workspace.
+     */
+    private static function wasCarriedOut(ResponseInterface $response): bool
+    {
+        $data = json_decode((string) $response->getBody(), true);
+        $error = is_array($data) ? $data['error'] ?? null : null;
+        $details = is_array($error) ? $error['details'] ?? null : null;
+
+        return is_array($details) && ($details['error_code'] ?? null) === 'workspace_created_incomplete';
+    }
+
+    /**
+     * The response with its body copied, so it can be read more than once. One that can't be read, such as one a
+     * middleware closed or a connection that drops partway, reads as empty, so the request is retried all the same.
+     */
+    private static function rereadable(ResponseInterface $response): ResponseInterface
+    {
+        try {
+            $contents = self::contents($response);
+        } catch (Throwable) {
+            $contents = '';
+        }
+
+        return $response->withBody((new Psr17Factory)->createStream($contents));
     }
 
     /**

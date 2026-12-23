@@ -99,6 +99,15 @@ test('a service account never archived, with no description or creator, reads as
         ->not->toHaveKeys($nullable);
 });
 
+test('a cleared description reads as the empty string the API sends, never as none', function () {
+    // composed: update()'s null clears a description, which then comes back empty
+    $attributes = [...json_decode(organizationDocsExamples()['service account'], true), 'description' => ''];
+    $serviceAccount = ServiceAccountResponse::from($attributes, meta());
+
+    expect($serviceAccount->description)->toBe('')
+        ->and($serviceAccount->toArray())->toBe($attributes);
+});
+
 test('a service account\'s workspaces are listed, walked page by page, added and removed', function () {
     $history = [];
     $client = historyClient(
@@ -112,7 +121,7 @@ test('a service account\'s workspaces are listed, walked page by page, added and
     $workspaces = $client->organization()->serviceAccounts()->workspaces();
 
     $page = $workspaces->list('svac_01ABCDEFabcdef0123456789XY', ['limit' => 1]);
-    $walked = iterator_to_array($workspaces->iterate('svac_01ABCDEFabcdef0123456789XY'), false);
+    $walked = iterator_to_array($workspaces->iterate('svac_01ABCDEFabcdef0123456789XY', ['limit' => 1]), false);
     // the reference's add
     $added = $workspaces->add('svac_01ABCDEFabcdef0123456789XY', ['workspace_id' => 'workspace_id', 'workspace_role' => 'workspace_admin']);
     $removed = $workspaces->remove('svac_01ABCDEFabcdef0123456789XY', 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ');
@@ -132,8 +141,8 @@ test('a service account\'s workspaces are listed, walked page by page, added and
         ->and($walked)->toHaveCount(2)
         ->each->toBeInstanceOf(ServiceAccountWorkspaceMemberResponse::class)
         ->and(sentRequest($history, 1)->getUri()->getPath())->toBe('/v1/organizations/service_accounts/svac_01ABCDEFabcdef0123456789XY/workspaces')
-        ->and(sentRequest($history, 1)->getUri()->getQuery())->toBe('')
-        ->and(sentRequest($history, 2)->getUri()->getQuery())->toBe('page=next_page')
+        ->and(sentRequest($history, 1)->getUri()->getQuery())->toBe('limit=1')
+        ->and(sentRequest($history, 2)->getUri()->getQuery())->toBe('limit=1&page=next_page')
         ->and(sentRequest($history, 3)->getMethod())->toBe('POST')
         ->and(sentRequest($history, 3)->getUri()->getPath())->toBe('/v1/organizations/service_accounts/svac_01ABCDEFabcdef0123456789XY/workspaces')
         ->and((string) sentRequest($history, 3)->getBody())->toBe('{"workspace_id":"workspace_id","workspace_role":"workspace_admin"}')

@@ -104,7 +104,8 @@ class ServiceAccounts implements ServiceAccountsContract
 
     /**
      * Archives a service account, and its keys stop working. Archiving again answers with the first `archived_at`;
-     * a service account a live federation rule still targets is a 400.
+     * a service account a live federation rule still targets is a 400. A 403 `api_key_requester_unconfirmed` leaves it
+     * archived with some of its keys still working: send it again.
      *
      * @see https://platform.claude.com/docs/en/api/organization/service_accounts/archive
      */

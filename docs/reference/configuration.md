@@ -270,7 +270,7 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-A request is sent again after a connection failure or a timeout, or a response the API marks as worth retrying: 408, 409, 429 and every 5xx, including the 529 overload, unless the response's `x-should-retry` header says otherwise. Between attempts the client waits what the response asks for (`retry-after-ms`, then `retry-after`), or, when it asks for nothing or for no wait at all, backs off: half a second, doubled each attempt up to 8 seconds, less up to a quarter at random. When the retries run out, the last error is thrown as usual (see [Error Handling](./error-handling.md)).
+A request is sent again after a connection failure or a timeout, or a response the API marks as worth retrying: 408, 409, 429 and every 5xx, including the 529 overload, unless the response's `x-should-retry` header says otherwise. A 503 that says the API carried the request out all the same, `workspace_created_incomplete`, is never sent again. Between attempts the client waits what the response asks for (`retry-after-ms`, then `retry-after`), or, when it asks for nothing or for no wait at all, backs off: half a second, doubled each attempt up to 8 seconds, less up to a quarter at random. When the retries run out, the last error is thrown as usual (see [Error Handling](./error-handling.md)).
 
 A stream is retried only before it starts: once events arrive, an error in the middle of the stream reaches your loop.
 

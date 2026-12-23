@@ -38,6 +38,19 @@ function pagingClient(array &$history, array ...$pages): Client
 }
 
 /**
+ * A cursor kept as an object, as a framework's string class would hold it.
+ */
+class PagingCursor implements Stringable
+{
+    public function __construct(private readonly string $cursor) {}
+
+    public function __toString(): string
+    {
+        return $this->cursor;
+    }
+}
+
+/**
  * The fixture's two models as the last page. Composed: the fixture says there's more.
  *
  * @return array<string, mixed>
@@ -113,7 +126,7 @@ test('a page cursor is followed through next_page', function () {
         ->and(pagingQueries($history))->toBe(['limit=1', 'limit=1&page=next_page']);
 });
 
-test('the walk stops on the last page, an empty page or a missing cursor', function (array $page) {
+test('the walk stops on the last page', function (array $page) {
     $history = [];
     $client = pagingClient($history, $page, pagingLastModels());
 
@@ -122,23 +135,62 @@ test('the walk stops on the last page, an empty page or a missing cursor', funct
     expect($history)->toHaveCount(1);
 })->with([
     'has_more false' => [pagingLastModels()],
-    // composed: pages no docs example shows
-    'an empty page that says there is more' => [['data' => [], 'has_more' => true, 'first_id' => 'first_id', 'last_id' => 'last_id']],
-    'no last_id' => [[...json_decode(modelsListDocsExample(), true), 'last_id' => null]],
+    // composed: a last page that hands back a cursor all the same
+    'has_more false beside a last_id' => [[...json_decode(modelsListDocsExample(), true), 'has_more' => false]],
 ]);
 
-test('a cursor equal to the one just sent ends the walk', function (array $parameters, array $page) {
+test('an empty page that says there is more doesn\'t end the walk', function (Closure $walk, array $page, string $query) {
     $history = [];
+    $client = pagingClient($history, $page, [...$page, 'data' => [], 'has_more' => false, 'next_page' => null]);
+
+    expect(iterator_to_array($walk($client)))->toBe([])
+        ->and(pagingQueries($history))->toBe(['', $query]);
+})->with([
+    // composed: pages no docs example shows
+    'on the id cursor' => [fn (Client $client) => $client->models()->iterate(), ['data' => [], 'has_more' => true, 'first_id' => 'first_id', 'last_id' => 'last_id'], 'after_id=last_id'],
+    'on next_page' => [fn (Client $client) => $client->files()->iterate(), ['data' => [], 'next_page' => 'next_page'], 'page=next_page'],
+]);
+
+test('a page that says there is more without a new cursor gives its items, then throws', function (Closure $walk, array $page) {
+    $history = $items = [];
     $client = pagingClient($history, $page, pagingLastModels());
 
-    iterator_to_array($client->files()->iterate($parameters));
+    expect(function () use ($walk, $client, &$items) {
+        foreach ($walk($client) as $item) {
+            $items[] = $item;
+        }
+    })->toThrow(RuntimeException::class, 'gives no new cursor');
 
-    expect($history)->toHaveCount(1);
+    expect($items)->toHaveCount(count($page['data']))
+        ->and($history)->toHaveCount(1);
 })->with([
-    // composed: an answer that hands back the cursor it was given
-    'after_id' => [['after_id' => 'file_011CNha8iCJcU1wXNR6q4V8w'], [...fileListResponse(), 'has_more' => true]],
-    'page' => [['page' => 'next_page'], fileListGaDocsExample()],
+    // composed: pages no docs example shows
+    'no last_id' => [fn (Client $client) => $client->models()->iterate(), [...json_decode(modelsListDocsExample(), true), 'last_id' => null]],
+    'an empty page without cursors' => [fn (Client $client) => $client->models()->iterate(), ['data' => [], 'has_more' => true, 'first_id' => null, 'last_id' => null]],
+    'the after_id just sent' => [fn (Client $client) => $client->files()->iterate(['after_id' => 'file_011CNha8iCJcU1wXNR6q4V8w']), [...fileListResponse(), 'has_more' => true]],
+    'the page just sent' => [fn (Client $client) => $client->files()->iterate(['page' => 'next_page']), fileListGaDocsExample()],
+    'the page just sent, given as a Stringable' => [fn (Client $client) => $client->files()->iterate(['page' => new PagingCursor('next_page')]), fileListGaDocsExample()],
+    'the page just sent, on a list without has_more' => [fn (Client $client) => $client->organization()->serviceAccounts()->iterate(['page' => 'next_page']), json_decode(organizationDocsExamples()['service account list'], true)],
+    'a null next_page beside has_more' => [fn (Client $client) => $client->organization()->analytics()->cost()->iterate(['starting_at' => '2026-09-01T00:00:00Z']), [...json_decode(usageCostDocsExamples()['analytics cost'], true), 'next_page' => null]],
 ]);
+
+test('a page that hands back the cursor it was sent for but says it is the last ends the walk', function () {
+    $history = [];
+    // composed: an answer that hands back the cursor it was given
+    $client = pagingClient($history, [...json_decode(usageCostDocsExamples()['analytics cost'], true), 'has_more' => false], pagingLastModels());
+
+    expect(iterator_to_array($client->organization()->analytics()->cost()->iterate(['starting_at' => '2026-09-01T00:00:00Z', 'page' => 'next_page'])))->toHaveCount(1)
+        ->and($history)->toHaveCount(1);
+});
+
+test('a before_id given as a Stringable walks backwards too', function () {
+    $history = [];
+    $client = pagingClient($history, json_decode(modelsListDocsExample(), true), pagingLastModels());
+
+    iterator_to_array($client->models()->iterate(['before_id' => new PagingCursor('claude-haiku-4-5')]));
+
+    expect(pagingQueries($history))->toBe(['before_id=claude-haiku-4-5', 'before_id=first_id']);
+});
 
 test('a walk that starts with after_id keeps to it on a page that also sends next_page', function () {
     $history = [];
@@ -149,6 +201,14 @@ test('a walk that starts with after_id keeps to it on a page that also sends nex
 
     expect(pagingQueries($history))->toBe(['after_id=file_011CPMxVD3fHLUhvTqtsQA5w', 'after_id=file_011CNha8iCJcU1wXNR6q4V8w']);
 });
+
+test('a null after_id or before_id, which isn\'t sent, leaves the walk on next_page', function (string $name) {
+    $history = [];
+    $client = pagingClient($history, json_decode(organizationDocsExamples()['service account list'], true), json_decode(organizationLastCursorPage('service account list'), true));
+
+    expect(iterator_to_array($client->organization()->serviceAccounts()->iterate([$name => null])))->toHaveCount(2)
+        ->and(pagingQueries($history))->toBe(['', 'page=next_page']);
+})->with(['after_id', 'before_id']);
 
 test('an empty before_id walks forwards', function () {
     $history = [];

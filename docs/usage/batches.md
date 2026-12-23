@@ -130,7 +130,7 @@ foreach ($response as $individual) {
 $response->meta(); // [rate limit headers](../reference/meta-information.md)
 ```
 
-Results are streamed as JSONL, so you can process them one at a time without loading everything into memory.
+Results are streamed as JSONL, so you can process them one at a time without loading everything into memory. The API sends no length with them, so a connection that closes at the end of a line looks like the end of the file. If a missing result matters, count what you read against the batch: every request has a result line, so the total is `succeeded`, `errored`, `canceled` and `expired` of `$batch->requestCounts` added up.
 
 `succeeded()`, `errored()`, `canceled()` and `expired()` yield only the results of that type:
 

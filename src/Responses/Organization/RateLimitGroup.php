@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Anthropic\Responses\Organization;
 
 /**
- * The group a rate-limit entry applies to: `type` `model_group` (a model family, with its `displayName`), `batch`,
- * `token_count`, `files`, `skills` or `web_search`, and `id`, the group's own ID, the same in every organization.
- * `displayName` is null for every type but `model_group`.
+ * The group a rate-limit entry applies to: `type` `model_group` (a model family, with its `displayName`), `batch` or
+ * `web_search` (the API also names `token_count`, `files` and `skills`, and lists no limits for them), and `id`, the
+ * group's own ID, the same in every organization. `displayName` is null for every type but `model_group`.
  */
 class RateLimitGroup
 {

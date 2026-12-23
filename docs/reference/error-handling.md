@@ -109,6 +109,7 @@ A few worth an arm of their own:
 | `schema_compilation_rate_limit_exceeded` | 429 | Too many different output schemas on a model later than Claude 5.5: retry later, or send fewer |
 | `image_dimensions_too_large` | 400 | Scale the images in `paths` down to `max_side_length_pixels`, both in `getErrorDetails()` |
 | `media_download_failed` | 400 | The URLs of the blocks in `paths` can't be downloaded: send the content another way |
+| `workspace_created_incomplete` | 503 | The workspace was made, though not all as you asked: don't create it again, its ID is `getErrorDetails()['workspace_id']` (see [Workspaces](../usage/organization.md#workspaces)) |
 | `already_member`, `invite_already_exists` | 400 | The person you [invited](../usage/organization.md) is in the organization, or has an invite |
 
 Most errors have no code, and new ones appear over time, so keep a default that goes by the exception's class or the status. The API reference lists [every code](https://platform.claude.com/docs/en/api/$shared#error_details).
@@ -127,7 +128,7 @@ Laravel's exception handler adds it to the log entry of every reported exception
 
 ### Retrying
 
-With `withMaxRetries()` on the factory (see [Configuration](./configuration.md#retries)), the client retries connection failures, timeouts, 408, 409, 429 and 5xx responses itself, waiting what the API asks, so these exceptions reach you only once the retries run out.
+With `withMaxRetries()` on the factory (see [Configuration](./configuration.md#retries)), the client retries connection failures, timeouts, 408, 409, 429 and 5xx responses itself, waiting what the API asks, so these exceptions reach you only once the retries run out. One 5xx reaches you at once: a 503 `workspace_created_incomplete`, whose request was carried out.
 
 ## Rate limit errors
 

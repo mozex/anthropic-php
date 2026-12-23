@@ -158,7 +158,7 @@ test('workspace members are added, listed, walked page by page, retrieved, updat
     // the guide's add, list and update
     $added = $members->add('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', ['user_id' => 'user_01WxYzAbCdEfGhJkMnPqRsTu', 'workspace_role' => 'workspace_developer']);
     $page = $members->list('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', ['limit' => 10]);
-    $walked = iterator_to_array($members->iterate('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ'), false);
+    $walked = iterator_to_array($members->iterate('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', ['limit' => 1]), false);
     $member = $members->retrieve('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', 'user_01WxYzAbCdEfGhJkMnPqRsTu');
     $updated = $members->update('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', 'user_01WxYzAbCdEfGhJkMnPqRsTu', ['workspace_role' => 'workspace_admin']);
     $removed = $members->remove('wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', 'user_01WxYzAbCdEfGhJkMnPqRsTu');
@@ -182,8 +182,8 @@ test('workspace members are added, listed, walked page by page, retrieved, updat
         ->and($walked)->toHaveCount(2)
         ->each->toBeInstanceOf(WorkspaceMemberResponse::class)
         ->and(sentRequest($history, 2)->getUri()->getPath())->toBe('/v1/organizations/workspaces/wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ/members')
-        ->and(sentRequest($history, 2)->getUri()->getQuery())->toBe('')
-        ->and(sentRequest($history, 3)->getUri()->getQuery())->toBe('after_id=last_id')
+        ->and(sentRequest($history, 2)->getUri()->getQuery())->toBe('limit=1')
+        ->and(sentRequest($history, 3)->getUri()->getQuery())->toBe('limit=1&after_id=last_id')
         ->and(sentRequest($history, 4)->getMethod())->toBe('GET')
         ->and(sentRequest($history, 4)->getUri()->getPath())->toBe('/v1/organizations/workspaces/wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ/members/user_01WxYzAbCdEfGhJkMnPqRsTu')
         ->and($member->userId)->toBe('user_01WxYzAbCdEfGhJkMnPqRsTu')

@@ -16,7 +16,9 @@ $organization->id;   // '12345678-1234-5678-1234-567812345678'
 $organization->name; // 'Organization Name'
 ```
 
-An OAuth token with the `org:admin` scope works too, through `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), and so does a personal or service account key that isn't scoped to one workspace. The service account and federation calls take only that `org:admin` token (see [Service accounts](#service-accounts) and [Workload identity federation](#workload-identity-federation)). Individual accounts have no Admin API: it needs an organization. A Claude Enterprise organization calls it with a scoped key created in claude.ai, and can use only the members and invites endpoints here, plus the usage and cost analytics with a key that has the `read:analytics` scope. Claude Platform on AWS serves only the workspace calls (`create()`, `list()`, `retrieve()`, `update()` and `archive()`), the external key calls but `validate()` (see [External keys on Claude Platform on AWS](#on-claude-platform-on-aws)) and the usage and cost analytics. A workspace's members, service accounts and rate limits aren't available there, and neither is anything else on this page.
+An OAuth token with the `org:admin` scope works too, through `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), and so does a personal or service account key that isn't scoped to one workspace. The service account and federation calls take only that `org:admin` token (see [Service accounts](#service-accounts) and [Workload identity federation](#workload-identity-federation)). Individual accounts have no Admin API: it needs an organization. A Claude Enterprise organization calls it with a scoped key created in claude.ai, and can use only `retrieve()` and the members and invites endpoints here, plus the usage and cost analytics with a key that has the `read:analytics` scope.
+
+Two cloud platforms serve part of it, with their own credentials instead of an Admin API key (see [Platforms](../reference/platforms.md)). Both have the workspace calls (`create()`, `list()`, `retrieve()`, `update()` and `archive()`), the external key calls but `validate()`, and the usage and cost analytics. Claude Platform on AWS adds the [compliance settings](#compliance-settings). Google Cloud (Anthropic managed) adds the calls that read rate limits, the organization's and a workspace's, and `usageReport()->retrieveMessages()`. Nothing else on this page works there.
 
 ## Members
 
@@ -32,7 +34,7 @@ foreach ($page->data as $user) {
 }
 ```
 
-`roles` (`['developer', 'billing']`) keeps those whose role is in the list, and `email` looks someone up. That match ignores case and takes variants of an address, so `jane@example.com` also finds `jane+ops@example.com`: compare `$user->email` with the address you meant before you change or remove anyone. A filter that's `null` or an empty list isn't sent, and the list then holds every member. The same goes for every list on this page.
+`roles` (`['developer', 'billing']`) keeps those whose role is in the list, and `email` looks someone up. That match ignores case and takes variants of an address, so `jane@example.com` also finds `jane+ops@example.com`: compare `$user->email` with the address you meant before you change or remove anyone. A filter that's `null` or an empty list isn't sent, and the list then holds every member. The same goes for every list on this page. Give `roles` a list even for one role: the API ignores `'roles' => 'billing'` and answers with everyone.
 
 To change a member's role or remove them:
 
@@ -49,6 +51,8 @@ $removed->userId; // 'user_01WxYzAbCdEfGhJkMnPqRsTu'
 A Console organization takes `user`, `developer`, `billing` or `claude_code_user` as the new role. `admin` can't be given through the API. A Claude Enterprise organization takes `user` or `managed`.
 
 The API can't remove a member with the admin role either. A removed member's personal keys stop working. Workspace keys keep working, whoever created them, and so does an Admin API key, since those belong to the organization. Someone who hasn't accepted their invite isn't a member yet, so delete the invite instead.
+
+If your identity provider manages membership (SCIM), removing a member here is a 400: remove them there. A 403 whose `getErrorCode()` is `api_key_requester_unconfirmed` leaves them a member, though they may be signed out with some of their API keys off. It's safe to send the same call again.
 
 ## Invites
 
@@ -90,7 +94,7 @@ $key->status;           // 'active', 'inactive', 'archived' or 'expired'
 $key->partialKeyHint;   // 'sk-ant-api03-R2D...igAA'
 $key->expiresAt;        // null when it never expires
 $key->createdBy?->id;   // 'user_01WxYzAbCdEfGhJkMnPqRsTu', null when the creator isn't recorded
-$key->principal?->type; // 'user_actor' or 'service_account_actor', null for a workspace key
+$key->principal?->type; // 'user_actor' or 'service_account_actor', null for a workspace or Admin API key
 $key->scope?->type;     // 'workspace' or 'organization'
 $key->workspaceId();    // 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ'
 $key->keyType;          // 'user', 'service_account', 'legacy_workspace' or 'legacy_admin'
@@ -107,7 +111,7 @@ $key = $admin->organization()->apiKeys()->update('apikey_01Rj2N8SVvo6BePZj99Nhmi
 
 ### The key's workspace
 
-`scope` says where a key belongs: `['type' => 'workspace', 'workspace_id' => ...]` for a key bound to one workspace, or `['type' => 'organization']` for a personal or service account key that works across workspaces. `workspaceId()` reads it, so it gives the Default Workspace's real ID too, and `null` for a key scoped to the organization. A `workspace_id` filter never returns an organization-scoped key.
+`scope` says where a key belongs: `['type' => 'workspace', 'workspace_id' => ...]` for a key bound to one workspace, or `['type' => 'organization']` for an Admin API key, and for a personal or service account key that works across workspaces. `workspaceId()` reads it, so it gives the Default Workspace's real ID too, and `null` for a key scoped to the organization. A `workspace_id` filter never returns an organization-scoped key.
 
 Under the default API version, `2023-06-01`, a key also has a top-level `workspace_id`, which is `null` for a key in the Default Workspace. Version `2026-10-21` drops it. `$key['workspace_id']` and `toArray()` still have it when the API sends it, but no typed field reads it, so code that uses `workspaceId()` works the same under both versions. To read keys under the newer version:
 
@@ -123,7 +127,7 @@ Or set it for every request with the factory's `withApiVersion('2026-10-21')`. T
 $limits = $admin->organization()->rateLimits()->list();
 
 foreach ($limits->data as $entry) {
-    $entry->group->type;        // 'model_group', 'batch', 'token_count', 'files', 'skills' or 'web_search'
+    $entry->group->type;        // 'model_group', 'batch' or 'web_search'
     $entry->group->displayName; // 'Claude Opus 5.5', null for any other group type
     $entry->models;             // ['claude-opus-5-5'], null for any other group type
 
@@ -134,7 +138,9 @@ foreach ($limits->data as $entry) {
 }
 ```
 
-Each entry covers one group: a family of models, or an API surface such as the Message Batches API or the web search tool. Pass `model` (a name or an alias) to get only the entry that holds it, which is a 404 when the model has no limits, or `group_type` to keep one kind of group. Without `limit`, every entry comes back in one page.
+Each entry covers one group: a family of models, or an API surface such as the Message Batches API or the web search tool. Pass `model` (a name or an alias) to get only the entry that holds it, which is a 404 when the model has no limits, or `group_type` to keep one kind of group. The API also names the group types `token_count`, `files` and `skills`, but lists no limits for them, so filtering by one gives an empty list. Without `limit`, every entry comes back in one page.
+
+A `model_group` can list `input_tokens_per_minute_cache_aware`, which leaves cache reads out, in place of `input_tokens_per_minute`. If your organization has fast mode limits, it also lists `fast_itpmca` and `fast_otpm`, for fast mode's input and output tokens.
 
 `2023-06-01` also sends `group_type` beside `group`, and `2026-10-21` drops it. Read `$entry->group->type`, which both versions send; `$entry['group_type']` is there only when the API sent it.
 
@@ -161,7 +167,26 @@ $workspace = $admin->organization()->workspaces()->update('wrkspc_01JwQvzr7rXLA5
 ]);
 ```
 
-An organization has at most 100 workspaces by default, archived ones not counted; ask your account team for more. An empty `tags` (or `data_residency`) goes out as `{}`, the object the API takes for a map, never as a JSON list.
+An organization has at most 1,000 workspaces by default, not counting the Default Workspace and archived ones; ask your account team for more. An empty `tags` (or `data_residency`) goes out as `{}`, the object the API takes for a map, never as a JSON list.
+
+Think before you repeat a `create()`: nothing ties the second call to the first, so you can end up with two workspaces. A 503 with the error code `workspace_created_incomplete` means the workspace exists, but some of what you asked for may not have taken effect. The client never retries that one, whatever `withMaxRetries()` says, and the error holds the workspace's ID:
+
+```php
+use Anthropic\Exceptions\InternalServerException;
+
+try {
+    $workspaceId = $admin->organization()->workspaces()->create(['name' => 'Production'])->id;
+} catch (InternalServerException $e) {
+    if ($e->getErrorCode() !== 'workspace_created_incomplete') {
+        throw $e;
+    }
+
+    $workspaceId = $e->getErrorDetails()['workspace_id'];
+    $e->getErrorMessage(); // what to do with it
+}
+```
+
+A create that timed out can have made its workspace too, and with retries on the client sends it again. Turn them off for this call with `withOptions(['max_retries' => 0])`, and look for the workspace before you try again: a tag of your own (`'tags' => ['team' => 'production-42']`) finds it in `iterate()`.
 
 `list()` leaves out archived workspaces unless you pass `include_archived`, and the Default Workspace unless you pass `include_default`. The Default Workspace has a `wrkspc_` ID like any other, and `retrieve()` returns it with the name `Default`. It can't be renamed or archived. Two more filters pick workspaces out: `ids`, at most 100, and `user_profile_ids`, at most 10, which doesn't go with `before_id`.
 
@@ -301,11 +326,11 @@ $entry = $admin->organization()->workspaces()->rateLimits()->update('wrkspc_01Jw
 $entry->limits; // the overrides left on the group: requests_per_minute at 2000
 ```
 
-Changes take effect within about an hour. A value above the organization's limit is stored, but the lower of the two is enforced. A `model_group` takes every limiter type except `tool_uses_per_second`, `web_search` takes only that one, and `batch` takes only `requests_per_minute`. A type the list shows but you can't set, such as `enqueued_batch_requests`, is a 400. To find the ID of a group the workspace doesn't override yet, list with `include_inherited`.
+Changes take effect within about an hour. A value above the organization's limit is stored, but the lower of the two is enforced. A `model_group` takes `requests_per_minute`, `input_tokens_per_minute`, `input_tokens_per_minute_cache_aware`, `output_tokens_per_minute`, `tokens_per_minute` and `tokens_per_day`, plus `fast_itpmca` and `fast_otpm` if your organization has fast mode limits. `web_search` takes only `tool_uses_per_second`, and `batch` only `requests_per_minute`. A type the list shows but you can't set, such as `enqueued_batch_requests`, is a 400. To find the ID of a group the workspace doesn't override yet, list with `include_inherited`.
 
 ## Service accounts
 
-A service account (`svac_...`) is the identity that service account keys and workload identity federation tokens act as. These calls don't take an Admin API key, for reads or writes. They need an OAuth token with the `org:admin` scope, which only a member with the admin, owner or primary owner role can get. Log in with the `ant` CLI (`ant auth login --profile admin --scope org:admin`) and pass its access token to `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), or let a workload mint one through a federation rule that grants `org:admin`, with [`withCredentials()`](../reference/credentials.md):
+A service account (`svac_...`) is the identity that service account keys and workload identity federation tokens act as. These calls don't take an Admin API key, for reads or writes. They need an OAuth token with the `org:admin` scope, which only a member with the admin role can get. Log in with the `ant` CLI (`ant auth login --profile admin --scope org:admin`) and pass its access token to `withAuthToken()` (see [Configuration](../reference/configuration.md#auth-token)), or let a workload mint one through a federation rule that grants `org:admin`, with [`withCredentials()`](../reference/credentials.md):
 
 ```php
 $admin = Anthropic::factory()
@@ -345,7 +370,7 @@ $serviceAccount = $admin->organization()->serviceAccounts()->archive('svac_01ABC
 $serviceAccount->archivedAt; // '2019-12-27T18:11:19.117Z'
 ```
 
-The service account's keys stop working, and it drops out of `list()`. While a live federation rule still targets it, archiving fails with a 400, so archive those rules first or point them at another service account. Archiving it again succeeds and keeps the first `archivedAt`. An archived service account can't be added to a workspace or have its role there changed, its list of workspaces comes back empty, and `retrieve()` on one of its memberships is a 404.
+The service account's keys stop working, and it drops out of `list()`. While a live federation rule still targets it, archiving fails with a 400, so archive those rules first or point them at another service account. Archiving it again succeeds and keeps the first `archivedAt`. If the call answers a 403 whose `getErrorCode()` is `api_key_requester_unconfirmed`, the account is archived but some of its keys still work, so send it again. An archived service account can't be added to a workspace or have its role there changed, its list of workspaces comes back empty, and `retrieve()` on one of its memberships is a 404.
 
 ### A service account's workspaces
 
@@ -450,7 +475,7 @@ $rule->workspaceIds;             // the workspaces it mints tokens in
 $rule->appliesToAllWorkspaces;   // true when it mints in every workspace
 ```
 
-`match` needs at least one of `subject_prefix` (a `*` alone doesn't count), `claims` and `condition`; `audience` alone isn't enough. `subject_prefix` matches the `sub` claim exactly, unless it ends in `*`, which makes it a prefix. `claims` matches top-level string claims exactly, and `condition` is a CEL expression over `claims` for anything else. On a well-known shared issuer (GitHub Actions, GitLab, Buildkite, Terraform Cloud, Google) the rule has to pin your tenant, through an identity claim such as `repository_owner`, a subject prefix such as `repo:my-org/...`, or a condition on one of those.
+`match` needs at least one of `subject_prefix` (a `*` alone doesn't count), `claims` and `condition`; `audience` alone isn't enough, and neither is an `iss` claim equal to the issuer's own URL. `subject_prefix` matches the `sub` claim exactly, unless it ends in `*`, which makes it a prefix. `claims` matches top-level string claims exactly, and `condition` is a CEL expression over `claims` for anything else. On a well-known shared issuer (GitHub Actions, GitLab, Buildkite, Terraform Cloud, Google) the rule has to pin your tenant, through an identity claim such as `repository_owner`, a subject prefix such as `repo:my-org/...`, or a condition on one of those.
 
 Pin the subject to one exact workload. For GitHub Actions, `repo:my-org/my-repo:*` also matches pull request runs, those from forks included, so anyone who can open a pull request against the repository could mint a token through the rule.
 
@@ -572,7 +597,7 @@ $settings = $admin->organization()->complianceSettings()->update([
 ]);
 ```
 
-An organization has one set of compliance settings, and `state` says whether the Compliance API is on. Turning it on starts capturing organization activity events, and `disabled` turns both off. Access Transparency events are the exception: they're captured while the Compliance API is off, and its activity feed returns them once it's on again. `update()` also takes the shorthand `['state' => 'enabled']`, and the answer always has the object form. Sending the current state changes nothing. An organization with a parent organization reads the state the parent sets, and provisioning that enables Access Transparency turns the Compliance API back on, even after a `disabled` request.
+An organization has one set of compliance settings, and `state` says whether the Compliance API is on. Turning it on starts capturing organization activity events, and `disabled` turns both off. Access Transparency events are the exception: they're captured while the Compliance API is off, and its activity feed returns them once it's on again. `update()` also takes the shorthand `['state' => 'enabled']`, and the answer always has the object form. Sending the current state changes nothing. An organization with a parent organization reads the state the parent sets. A `disabled` request is a 400 with the error code `compliance_api_in_use` when the organization has a feature that needs the Compliance API, and the message names the feature.
 
 The reference names no credential for these two calls; an Admin API key reads the settings. The Compliance API's own data, its activity feed and audit records, takes the keys its [setup guide](https://platform.claude.com/docs/en/manage-claude/compliance-api-access) describes.
 
@@ -580,7 +605,7 @@ The reference names no credential for these two calls; an Admin API key reads th
 
 Two APIs report what your organization used and spent. The Usage and Cost Analytics API, under `analytics()`, is the current one: `usage()` lists token counts and `cost()` lists cost in USD, broken out by the dimensions you pick. The older usage and cost reports, `usageReport()->retrieveMessages()` and `costReport()->retrieve()`, still work. The Claude Code usage report sits on `usageReport()` beside them.
 
-Claude Platform on AWS serves both analytics lists and none of the reports. Through Google Cloud (Anthropic managed), both analytics lists and the Messages usage report work with Google Cloud credentials, since the `GoogleCloud` platform sends every `organizations/` path to the organization's route (see [Platforms](../reference/platforms.md)), but the cost report doesn't.
+Claude Platform on AWS serves both analytics lists and none of the reports, and each request there covers only the workspaces in the AWS region you call, so call every region you use. Through Google Cloud (Anthropic managed), both analytics lists and the Messages usage report work with Google Cloud credentials, since the `GoogleCloud` platform sends every `organizations/` path to the organization's route (see [Platforms](../reference/platforms.md)), but the cost report doesn't.
 
 ### Usage and cost analytics
 
@@ -609,11 +634,13 @@ foreach ($page->data as $row) {
 $page->dataRefreshedAt; // '2026-09-18T16:02:11Z'
 ```
 
-The API is in beta, so every call goes out with the `analytics-usage-cost-2026-08-24` beta. You don't pass it: the client adds it to any betas you send, and never sends it twice.
+The API is in beta, so every call goes out with the `analytics-usage-cost-2026-08-24` beta. You don't pass it: the client adds it to any betas you send, and never sends it twice. An organization with HIPAA readiness gets a 400 from both lists.
+
+`list()` answers with the 20 largest rows unless you set `limit` (1,000 at most), so a total added up from one page can fall short. `iterate()` reads every row.
 
 Each row is one combination of the `group_by` dimensions, up to five of them, such as `model`, `workspace_id`, `api_key_id`, `actor`, `product`, `service_tier`, `context_window`, `inference_geo` and `speed`. `$row->group` holds them all. A dimension you don't group by is `null`, and so is a grouped one on a row that has no value for it, like `model` on code execution. `product` says where the usage came from: `chat`, `claude_code`, `cowork`, `claude_meetings`, `science` (Claude Science) or `cc_security_autopatch` (work Claude Security ran), for example. A Claude Enterprise organization can also group by `claude_project_id`, read as `$row->group->claudeProjectId`, and by its tags: `tags.claude_project[cost_code]` comes back as `$row->group->tags['claude_project']['cost_code']`, and `'tags' => ['claude_project' => ['cost_code' => ['CC4410']]]` filters by it. With no `group_by` and no `time_bucket_width`, you get a single row that totals the whole range.
 
-`time_bucket_width` (`1d`, `1h` or `1m`) splits each combination into UTC buckets, and `ending_at` is then required. `starting_at` can't be earlier than January 1, 2026 or more than 365 days ago, and one request covers at most 31 days, or 24 hours with `1m` buckets. Rows come back ranked by `order_by`, largest first: `total_tokens` by default, or `output_tokens`, `uncached_input_tokens` or `requests`. For a time series, set a bucket width and `'order_by' => 'time'`. A combination with no usage has no row, so fill the gaps with zeros.
+`time_bucket_width` (`1d`, `1h` or `1m`) splits each combination into UTC buckets, and `ending_at` is then required. `starting_at` can't be earlier than January 1, 2026 or, on the first page, more than 456 days ago by the reference (Anthropic's guide still says 365), and one request covers at most 31 days, or 24 hours with `1m` buckets. Rows come back ranked by `order_by`, largest first: `total_tokens` by default, or `output_tokens`, `uncached_input_tokens` or `requests`. For a time series, set a bucket width and `'order_by' => 'time'`. A combination with no usage has no row, so fill the gaps with zeros.
 
 Most dimensions have a matching list filter: `models`, `workspace_ids`, `api_key_ids`, `actor_ids`, `actor_types`, `products`, `service_tiers` and more. Each takes up to 100 values, but `tags`, which takes 20 across all its keys. Values of one filter match any of them, and different filters must all match. A few belong to one kind of organization, and get a 400 elsewhere: `claude_project_ids` and `tags` are for Claude Enterprise, and `organization_ids` for a parent organization's own key, which can also group by `organization_id`. An empty string in `api_key_ids` adds the usage no API key authenticated, such as the Console's:
 
@@ -678,7 +705,7 @@ foreach ($page->data as $row) {
 }
 ```
 
-Amounts are in cents, with six decimal places: `'41280.000000'` is $412.80. They stay strings, never floats, so nothing is rounded on the way in.
+Amounts are in cents, with six decimal places: `'41280.000000'` is $412.80. They stay strings, never floats, so nothing is rounded on the way in. Requests a Priority Tier commitment covers show up in the usage, under `service_tier` `priority`, but add no token cost to `amount` or `listAmount` (web search on them is still billed), and the commitment's own fee isn't in this data.
 
 The cost endpoint takes the same filters and time buckets. Its two extra dimensions, `cost_type` and `token_type`, split each row into one row per cost component or token type. They don't count toward the five dimensions or toward `limit`, so a page can hold more rows than `limit`. `order_by` takes `amount` (the default), `list_amount` or `time`.
 
@@ -715,7 +742,7 @@ foreach ($report->data as $bucket) {
 }
 ```
 
-The answer is a list of time buckets, oldest first, one per `bucket_width` (`1d` by default, `1h` or `1m`). A bucket with no usage is still there, with no results. `limit` counts buckets: by default 7 a page for days, 24 for hours and 60 for minutes, and at most 31, 168 and 1,440. A result's dimensions are `accountId`, `apiKeyId`, `serviceAccountId`, `workspaceId`, `model`, `serviceTier`, `contextWindow`, `inferenceGeo` and `speed`, each `null` unless you group by it. The filters are `models`, `workspace_ids`, `api_key_ids`, `account_ids`, `service_account_ids`, `service_tiers`, `context_window`, `inference_geos` and `speeds`. The Default Workspace's usage has a `null` `workspaceId` here, where the analytics API gives its real `wrkspc_` ID.
+The answer is a list of time buckets, oldest first, one per `bucket_width` (`1d` by default, `1h` or `1m`). A bucket with no usage is still there, with no results, but the current minute, hour or day is left out until it ends. Usage takes about 30 minutes to show up, so the newest bucket can still be short. `limit` counts buckets: by default 7 a page for days, 24 for hours and 60 for minutes, and at most 31, 168 and 1,440. A result's dimensions are `accountId`, `apiKeyId`, `serviceAccountId`, `workspaceId`, `model`, `serviceTier`, `contextWindow`, `inferenceGeo` and `speed`, each `null` unless you group by it. `contextWindow` is a label, not a literal size: `200k-1M` means the prompt crossed its model's own long-context boundary, which can be below 200k. The filters are `models`, `workspace_ids`, `api_key_ids`, `account_ids`, `service_account_ids`, `service_tiers`, `context_window`, `inference_geos` and `speeds`. The Default Workspace's usage has a `null` `workspaceId` here, where the analytics API gives its real `wrkspc_` ID.
 
 ```php
 $report = $admin->organization()->costReport()->retrieve([
@@ -767,13 +794,13 @@ foreach ($report->data as $record) {
 }
 ```
 
-`starting_at` is one UTC day as `YYYY-MM-DD`, and each record is one actor's activity on that day, with local and remote use in separate records. `toolActions` is keyed by tool (`edit_tool`, `multi_edit_tool`, `write_tool`, `notebook_edit_tool`), and a tool's acceptance rate is `accepted / (accepted + rejected)`. `limit` is 20 records by default, up to 1000. Data shows up within about an hour, and only Claude Code used against your Console organization is in it: someone signed in with a Pro, Max, Team or Enterprise plan uses their claude.ai organization instead.
+`starting_at` is one UTC day as `YYYY-MM-DD`, and each record is one actor's activity on that day for one mix of `terminalType`, `customerType`, `subscriptionType` and `isRemote`. Someone who used two terminals has two records, so add up an actor's records for a daily total. `toolActions` is keyed by tool (`edit_tool`, `multi_edit_tool`, `write_tool`, `notebook_edit_tool`), and a tool's acceptance rate is `accepted / (accepted + rejected)`. `limit` is 20 records by default, up to 1000. Data shows up within about an hour, and only Claude Code used against your Console organization is in it: someone signed in with a Pro, Max, Team or Enterprise plan uses their claude.ai organization instead.
 
 ## Every page with iterate()
 
 `list()` returns one page. For members, invites, keys, workspaces and workspace members, `limit` sets its size (1 to 1000, 20 by default), `hasMore` says whether another page follows, and `after_id` or `before_id` take a page's `lastId` or `firstId`. Service accounts and their workspace memberships, from either side, federation issuers and rules, and external keys page with `nextPage` instead, which the next call takes as `page`, and their `limit` runs from 1 to 100 (20 by default). A federation rule's workspaces come in one answer, so `iterate()` on them makes one request. Rate limits, the organization's and a workspace's, page with `nextPage` too, and so do the usage and cost calls.
 
-`iterate()` takes the same filters, follows the cursor for you and yields one item at a time. It requests the next page only when your loop gets there:
+`iterate()` takes the same filters, follows the cursor for you and yields one item at a time. It requests the next page only when your loop gets there, goes on past a page without items, and throws a `RuntimeException` if a page says more items follow but gives no way to ask for them, rather than end with some missing:
 
 ```php
 foreach ($admin->organization()->users()->iterate(['roles' => ['developer']]) as $user) {
@@ -805,7 +832,7 @@ $client->organization()->users()->list()->data[0]->role; // 'developer'
 $client->assertSent(Users::class, fn (string $method) => $method === 'list');
 ```
 
-Some of those examples aren't the happy path: a faked `validate()` answers `status` `failure`, and the issuer and rule fakes are archived. Queue your own, such as `ExternalKeyValidationResponse::fake(['status' => 'success', 'error' => null])`, when a test needs one.
+Some of those examples aren't the happy path: a faked `validate()` answers `status` `failure`, the issuer, rule and service account fakes are archived, and the service account's role is `admin`. Queue your own, such as `ExternalKeyValidationResponse::fake(['status' => 'success', 'error' => null])`, when a test needs one.
 
 A call on a workspace's members, service accounts or rate limits is recorded with the workspace's ID as its first argument, a call on a service account's workspaces with the service account's ID, and a call on a federation rule's workspaces with the rule's ID:
 

@@ -54,9 +54,9 @@ class UsageReport implements UsageReportContract
     }
 
     /**
-     * Retrieves the organization's Claude Code usage for one UTC day, one record per actor, a page at a time (`page`
-     * takes the last page's `nextPage`): `starting_at` the day as `YYYY-MM-DD` (required), `limit` the records per
-     * page (20 by default, up to 1000).
+     * Retrieves the organization's Claude Code usage for one UTC day, one record per actor, terminal, customer type,
+     * subscription and local or remote use, a page at a time (`page` takes the last page's `nextPage`): `starting_at`
+     * the day as `YYYY-MM-DD` (required), `limit` the records per page (20 by default, up to 1000).
      *
      * @see https://platform.claude.com/docs/en/api/beta/organization/usage_report/retrieve_claude_code
      *

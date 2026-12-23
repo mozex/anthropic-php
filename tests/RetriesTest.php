@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Anthropic\Exceptions\BadRequestException;
 use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\ErrorException;
+use Anthropic\Exceptions\InternalServerException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Exceptions\RetryableException;
@@ -16,6 +17,7 @@ use GuzzleHttp\Exception\TransferException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\NoSeekStream;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
@@ -23,6 +25,7 @@ use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamInterface;
 use Psr\Log\AbstractLogger;
 
 /**
@@ -169,6 +172,108 @@ test('x-should-retry overrides the status', function () {
         ->and(fn () => $client->models()->retrieve('claude-sonnet-5-5'))->toThrow(OverloadedException::class)
         ->and($history)->toHaveCount(3);
 });
+
+test('a create the API carried out isn\'t sent again, though its 503 is one worth retrying', function (array $headers, bool $seekable = true) {
+    $history = $sleeps = [];
+    // composed from the workspace create reference's error code and its description, and the errors page's shape
+    $incomplete = new Response(503, ['Content-Type' => 'application/json', ...$headers], json_encode([
+        'type' => 'error',
+        'error' => [
+            'type' => 'api_error',
+            'message' => "The Workspace was created, but some of what the request asked for did not take effect, or may not have. Don't send the create again.",
+            'details' => ['error_code' => 'workspace_created_incomplete', 'workspace_id' => 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ'],
+        ],
+        'request_id' => 'req_011CSHoEeqs5C35K2UUqR7Fy',
+    ]));
+    $incomplete = $seekable ? $incomplete : $incomplete->withBody(new NoSeekStream($incomplete->getBody()));
+    $client = retriesFactory($history, $sleeps, $incomplete, new Response(200, ['Content-Type' => 'application/json'], organizationDocsExamples()['workspace']))->withMaxRetries(2)->make();
+
+    try {
+        $client->organization()->workspaces()->create(['name' => 'Production']);
+        $this->fail('The 503 was not thrown.');
+    } catch (InternalServerException $e) {
+        expect($e->getErrorCode())->toBe('workspace_created_incomplete')
+            ->and($e->getErrorDetails())->toBe(['error_code' => 'workspace_created_incomplete', 'workspace_id' => 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ']);
+    }
+
+    expect($history)->toHaveCount(1)
+        ->and($sleeps)->toBe([]);
+})->with([
+    'as it comes' => [[]],
+    'whatever x-should-retry says' => [['x-should-retry' => 'true']],
+    'with a body that can be read once' => [[], false],
+]);
+
+test('a 503 whose body can be read once still throws with the API\'s message', function () {
+    $history = $sleeps = [];
+    $body = new NoSeekStream(Utils::streamFor('{"type":"error","error":{"type":"api_error","message":"Internal server error"}}'));
+    $client = retriesFactory($history, $sleeps, new Response(503, ['Content-Type' => 'application/json'], $body))->make();
+
+    expect(fn () => $client->models()->retrieve('claude-sonnet-5-5'))->toThrow(InternalServerException::class, 'Internal server error');
+});
+
+test('a 503 whose body can\'t be read is sent again, and throws as a server error once the retries run out', function (Closure $break) {
+    $history = $sleeps = [];
+    $error = fn (): Response => new Response(503, ['Content-Type' => 'application/json'], $break(Utils::streamFor('{"type":"error"}')));
+    // what a middleware that reads and closes the body leaves behind
+    $closes = function (RequestInterface $request, Closure $next): ResponseInterface {
+        $response = $next($request);
+        $response->getStatusCode() === 503 && $response->getBody()->close();
+
+        return $response;
+    };
+
+    $client = retriesFactory($history, $sleeps, $error(), retriesModel(), $error(), $error())->withMiddleware($closes)->withMaxRetries(1)->make();
+
+    expect($client->models()->retrieve('claude-sonnet-5-5')->id)->toBe('claude-sonnet-4-6')
+        ->and($history)->toHaveCount(2)
+        ->and(fn () => $client->models()->retrieve('claude-sonnet-5-5'))->toThrow(InternalServerException::class, 'Service Unavailable')
+        ->and($history)->toHaveCount(4);
+})->with([
+    'closed' => [fn (StreamInterface $body) => $body],
+    // Symfony's client gives a body that can be rewound while it still downloads
+    'seekable, and failing as it is read' => [fn (StreamInterface $body) => FnStream::decorate($body, ['close' => fn () => null, '__toString' => fn () => throw new RuntimeException('Recv failure: Connection was reset')])],
+    'failing as it is read' => [fn (StreamInterface $body) => FnStream::decorate($body, ['isSeekable' => fn () => false, 'close' => fn () => null, 'getContents' => fn () => throw new RuntimeException('Unable to read stream contents')])],
+]);
+
+test('a streamed request\'s 503 is sent again without its body being read', function (bool $seekable) {
+    $reads = 0;
+    $count = function () use (&$reads): string {
+        $reads++;
+
+        return '';
+    };
+    $body = FnStream::decorate(Utils::streamFor('{"type":"error"}'), ['isSeekable' => fn () => $seekable, 'read' => $count, 'getContents' => $count, '__toString' => $count]);
+    $responses = [new Response(503, ['Content-Type' => 'application/json'], $body), new Response(200, ['Content-Type' => 'text/event-stream'], "data: {\"type\":\"message_stop\"}\n\n")];
+    // a handler of its own: Guzzle's would read a seekable error body for its exception's message
+    $client = retriesRecordingFactory(new RetriesRecordingClient)
+        ->withStreamHandler(function () use (&$responses): ResponseInterface {
+            return array_shift($responses);
+        })
+        ->withMaxRetries(1)
+        ->make();
+
+    iterator_to_array($client->messages()->createStreamed(['model' => 'claude-sonnet-5-5', 'max_tokens' => 10, 'messages' => [['role' => 'user', 'content' => 'Hello']]]));
+
+    expect($responses)->toBe([])
+        ->and($reads)->toBe(0);
+})->with(['read once' => false, 'seekable' => true]);
+
+test('another 503 is sent again, whatever its body, a stream\'s that can\'t be read twice included', function (string $body, bool $seekable) {
+    $history = $sleeps = [];
+    $stream = Utils::streamFor($body);
+    $client = retriesFactory($history, $sleeps, new Response(503, ['Content-Type' => 'application/json'], $seekable ? $stream : new NoSeekStream($stream)), retriesModel())->withMaxRetries(1)->make();
+
+    expect($client->models()->retrieve('claude-sonnet-5-5')->id)->toBe('claude-sonnet-4-6')
+        ->and($history)->toHaveCount(2);
+})->with([
+    // the workspace update reference's code, whose request is safe to send again
+    'another code' => ['{"type":"error","error":{"type":"api_error","message":"Send the same request again to finish it.","details":{"error_code":"change_outcome_unknown"}}}', true],
+    'no details' => ['{"type":"error","error":{"type":"api_error","message":"Internal server error"}}', true],
+    'an error that is text' => ['{"error":"no healthy upstream"}', true],
+    'HTML' => ['<h1>503 Service Temporarily Unavailable</h1>', true],
+    'a body read once' => ['{"type":"error"}', false],
+]);
 
 test('a success is never sent again, whatever x-should-retry says', function () {
     $history = $sleeps = [];

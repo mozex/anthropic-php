@@ -172,6 +172,12 @@ An error answered as `{"message": "..."}` or `{"Message": "..."}`, as the gatewa
 
 `RefusalFallbackMiddleware` continues a refused stream unless `fallback_has_prefill_claim` is `false`, where it needed `true`: cloud platforms can leave the field out. Once a server tool or an MCP tool has run, a retry the API rejects is sent again from the start only where the platform redeems the token no other way, so you may get the refusal, or the API's error, where the tool used to run twice. A turn with a `fallback` block also goes back without the refused model's thinking and its unfinished server tool calls.
 
+### iterate() Goes On Past An Empty Page, And Throws When It's Stuck
+
+**Likelihood Of Impact: Low**
+
+A walk used to end at a page without items, or at one whose cursor was missing or the same as the last, even when `has_more` said there was more, and the rest was left out without a word. It now goes on past an empty page while there's a new cursor, and throws a `RuntimeException` when a page says there's more without one, after giving you that page's items. A test that queues a list fake with `'has_more' => true` needs a cursor and a next page: `ListResponse::fake(['has_more' => true, 'last_id' => 'claude-sonnet-4-6'])`, then `ListResponse::fake()`.
+
 ### A Stream Reports When Its Body Runs Out Or Fails
 
 **Likelihood Of Impact: Low**

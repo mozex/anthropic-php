@@ -66,7 +66,7 @@ foreach ($client->models()->iterate(['limit' => 100]) as $model) {
 }
 ```
 
-`iterate()` returns a generator, so nothing is requested until you loop, and each page is fetched when the loop reaches it: breaking out early saves the remaining requests. `iterator_to_array()` collects every model into one array.
+`iterate()` returns a generator, so nothing is requested until you loop, and each page is fetched when the loop reaches it: breaking out early saves the remaining requests. On this and every other list, a page that says more items follow but gives no new cursor throws a `RuntimeException`, so a walk never ends short without telling you. `iterator_to_array()` collects every model into one array.
 
 ## Retrieving a single model
 

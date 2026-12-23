@@ -31,7 +31,8 @@ interface UsageReportContract
     public function iterateMessages(array $parameters): Generator;
 
     /**
-     * Retrieves the organization's Claude Code usage for one day, one record per actor.
+     * Retrieves the organization's Claude Code usage for one day, one record per actor, terminal, customer type,
+     * subscription and local or remote use.
      *
      * @see https://platform.claude.com/docs/en/api/beta/organization/usage_report/retrieve_claude_code
      *

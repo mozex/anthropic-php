@@ -233,8 +233,8 @@ class Factory
 
     /**
      * Sets how many times a failed request is sent again: connection failures and timeouts, a RetryableException
-     * from a middleware, and the statuses worth retrying (408, 409, 429, 5xx, or what `x-should-retry` says).
-     * Defaults to 0; 2 is what the official SDKs use.
+     * from a middleware, and the statuses worth retrying (408, 409, 429, 5xx, or what `x-should-retry` says), but
+     * never an error that says the request was carried out (`workspace_created_incomplete`). Defaults to 0; 2 is what the official SDKs use.
      */
     public function withMaxRetries(int $retries): self
     {

@@ -6,7 +6,8 @@ namespace Anthropic\Responses\Organization;
 
 /**
  * Where an API key belongs: `type` `workspace` with its `workspaceId` (the workspace's own ID, the Default
- * Workspace's included), or `organization` for a key with no workspace, whose `workspaceId` is null.
+ * Workspace's included), or `organization` for a key with no workspace (an Admin API key, or a personal or service account
+ * key that works across workspaces), whose `workspaceId` is null.
  */
 class ApiKeyScope
 {

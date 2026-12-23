@@ -239,6 +239,25 @@ test('the cost report is retrieved with no beta, its amounts kept as decimal str
         ->and(sentRequest($history, 2)->getUri()->getQuery())->toBe('starting_at=2025-01-01T00%3A00%3A00Z&limit=7&page=page_MjAyNS0wNS0xNFQwMDowMDowMFo%3D');
 });
 
+test('a cost keeps every digit the API sent, and a data_refreshed_at of null stays null', function () {
+    // composed: a padded amount, a fraction of a cent and a page no export covers yet
+    $cost = json_decode(usageCostDocsExamples()['cost report'], true);
+    $cost['data'][0]['results'][0]['amount'] = '41280.000000';
+    $claudeCode = json_decode(usageCostDocsExamples()['Claude Code usage report'], true);
+    $claudeCode['data'][0]['model_breakdown'][0]['estimated_cost']['amount'] = 186.25;
+    $empty = ['data' => [], 'data_refreshed_at' => null, 'has_more' => false, 'next_page' => null];
+
+    expect(CostReportResponse::from($cost, meta())->data[0]->results[0]->amount)->toBe('41280.000000')
+        ->and(ClaudeCodeUsageReportResponse::from($claudeCode, meta())->data[0]->modelBreakdown[0]->estimatedCost->amount)->toBe(186.25)
+        ->and(ClaudeCodeUsageReportResponse::from($claudeCode, meta())->toArray())->toBe($claudeCode)
+        ->and(AnalyticsUsageListResponse::from($empty, meta()))
+        ->dataRefreshedAt->toBeNull()
+        ->toArray()->toBe($empty)
+        ->and(AnalyticsCostListResponse::from($empty, meta()))
+        ->dataRefreshedAt->toBeNull()
+        ->toArray()->toBe($empty);
+});
+
 test('an ungrouped cost report reads every dimension as null and gains no key', function () {
     $attributes = usageCostComposedShapes()['ungrouped cost'];
     $report = CostReportResponse::from($attributes, meta());
