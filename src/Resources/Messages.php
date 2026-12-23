@@ -9,10 +9,12 @@ use Anthropic\Responses\Messages\CountTokensResponse;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
+use Anthropic\Resumption\AutoResume;
+use Anthropic\Resumption\AutoResumes;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
 
-class Messages implements MessagesContract
+class Messages implements AutoResumes, MessagesContract
 {
     use Concerns\CountsToFit;
     use Concerns\RunsTools;
@@ -73,5 +75,15 @@ class Messages implements MessagesContract
         $response = $this->transporter->requestObject($payload);
 
         return CountTokensResponse::from($response->data(), $response->meta());
+    }
+
+    /**
+     * What finishes this client's turns by itself, for the threads and tool runners over it.
+     *
+     * @internal
+     */
+    public function autoResume(): ?AutoResume
+    {
+        return $this->transporter instanceof AutoResumes ? $this->transporter->autoResume() : null;
     }
 }

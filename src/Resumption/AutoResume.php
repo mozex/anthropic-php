@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Anthropic\Resumption;
 
+use Anthropic\Exceptions\ErrorException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Meta\MetaInformation;
 use Anthropic\Schema\EmptyObjects;
+use Anthropic\ValueObjects\Transporter\Payload;
 use Closure;
 use Http\Discovery\Psr17Factory;
 use Psr\Http\Message\RequestInterface;
@@ -22,11 +24,20 @@ use stdClass;
  * It runs around the client's retries, unlike a middleware, which runs inside them: each resuming request is retried by
  * itself, and one that fails for good is the caller's error, never a new start of a turn already paid for.
  *
+ * A message thread's turn goes on as the thread says (`onThread()`), since the API holds its blocks, or has lost them.
+ *
  * @internal
  */
 class AutoResume
 {
     public const BETA = 'resumption-2026-10-08';
+
+    /**
+     * What the thread whose request goes out next has to say about its turn, until `send()` takes it.
+     *
+     * @var array{goesOn: Closure(Turn, bool): array<string, mixed>, recovers: Closure(ErrorException): bool}|null
+     */
+    private ?array $thread = null;
 
     /**
      * @param  int|null  $maxResumes  the most times one turn is resumed, null for as often as the check says
@@ -46,6 +57,29 @@ class AutoResume
     }
 
     /**
+     * Makes a message thread's request, whose turn then goes on as the thread says. A request with a `thread` that wasn't
+     * made in here is left alone.
+     *
+     * @template T
+     *
+     * @param  Closure(Turn, bool): array<string, mixed>  $goesOn  the fields of the request that carries the turn on from where it stands (null for one it goes without), or, when the second argument is false, of one that would without the thread
+     * @param  Closure(ErrorException): bool  $recovers  whether to ask for those fields again, after the API refused the request
+     * @param  Closure(): T  $request
+     * @return T
+     */
+    public function onThread(Closure $goesOn, Closure $recovers, Closure $request): mixed
+    {
+        $before = $this->thread;
+        $this->thread = ['goesOn' => $goesOn, 'recovers' => $recovers];
+
+        try {
+            return $request();
+        } finally {
+            $this->thread = $before;
+        }
+    }
+
+    /**
      * @param  Closure(RequestInterface): ResponseInterface  $send  one request, with its retries
      * @param  Closure(ResponseInterface): void  $check  throws the error of a resuming request that a stream's reader is waiting on
      */
@@ -53,9 +87,17 @@ class AutoResume
     {
         $body = $request->getMethod() === 'POST' && str_ends_with($request->getUri()->getPath(), '/messages') ? self::body($request) : null;
 
-        // A thread's request resumes another way: the API holds the blocks. A refusal's credit token comes from a turn
-        // without resumption, and the API takes it from one only.
-        if ($body === null || isset($body->thread) || isset($body->fallback_credit_token)) {
+        $thread = null;
+
+        // taken by the first request made in there, so that nothing the check or a middleware sends meanwhile finds it; a
+        // thread that goes on without one needs none of it
+        if ($body !== null) {
+            [$thread, $this->thread] = [isset($body->thread) ? $this->thread : null, null];
+        }
+
+        // Only a thread knows how its turn goes on, where the caller sets `thread` alone. A refusal's credit token comes
+        // from a turn without resumption, and the API takes it from one only.
+        if ($body === null || (isset($body->thread) && $thread === null) || isset($body->fallback_credit_token)) {
             return $send($request);
         }
 
@@ -82,10 +124,11 @@ class AutoResume
         }
 
         $turn = new Turn;
-        $resume = fn (): ResponseInterface => $send($this->resuming($request, $turn));
+        $wants = fn (): bool => $this->wants($turn, $request, $thread);
+        $resume = fn (): ResponseInterface => self::resume($turn, $request, $thread, $send, $check);
 
         if ($streamed) {
-            $stream = new ResumedStream($response, $turn, fn (): bool => $this->wants($turn, $request), function () use ($resume, $check): ResponseInterface {
+            $stream = new ResumedStream($response, $turn, $wants, function () use ($resume, $check): ResponseInterface {
                 $response = $resume();
                 $check($response);
 
@@ -95,15 +138,45 @@ class AutoResume
             return $response->withBody($stream)->withoutHeader('Content-Length');
         }
 
-        return $this->whole($response, $turn, $request, $resume);
+        return $this->whole($response, $turn, $wants, $resume);
+    }
+
+    /**
+     * Sends the request that carries the turn on, a thread's again for as long as the thread recovers from what the API
+     * refused it for.
+     *
+     * @param  array{goesOn: Closure(Turn, bool): array<string, mixed>, recovers: Closure(ErrorException): bool}|null  $thread
+     * @param  Closure(RequestInterface): ResponseInterface  $send
+     * @param  Closure(ResponseInterface): void  $check
+     */
+    private static function resume(Turn $turn, RequestInterface $request, ?array $thread, Closure $send, Closure $check): ResponseInterface
+    {
+        while (true) {
+            $response = $send(self::resuming($request, $turn, $thread));
+
+            if ($thread === null) {
+                return $response;
+            }
+
+            try {
+                $check($response);
+
+                return $response;
+            } catch (ErrorException $exception) {
+                if (! $thread['recovers']($exception)) {
+                    throw $exception;
+                }
+            }
+        }
     }
 
     /**
      * The turn as one response, without a stream.
      *
+     * @param  Closure(): bool  $wants
      * @param  Closure(): ResponseInterface  $resume
      */
-    private function whole(ResponseInterface $response, Turn $turn, RequestInterface $request, Closure $resume): ResponseInterface
+    private function whole(ResponseInterface $response, Turn $turn, Closure $wants, Closure $resume): ResponseInterface
     {
         while (true) {
             $body = $response->getBody();
@@ -117,7 +190,7 @@ class AutoResume
 
             $turn->join($message, $response);
 
-            if (! $this->wants($turn, $request)) {
+            if (! $wants()) {
                 break;
             }
 
@@ -136,14 +209,16 @@ class AutoResume
 
     /**
      * Whether to resume the turn from where it stopped, which then counts as a resume.
+     *
+     * @param  array{goesOn: Closure(Turn, bool): array<string, mixed>, recovers: Closure(ErrorException): bool}|null  $thread
      */
-    private function wants(Turn $turn, RequestInterface $request): bool
+    private function wants(Turn $turn, RequestInterface $request, ?array $thread): bool
     {
         if ($turn->token() === null || ($this->maxResumes !== null && array_sum($turn->resumes()) >= $this->maxResumes)) {
             return false;
         }
 
-        if ($this->shouldResume !== null && ! ($this->shouldResume)($this->paused($turn, $request))) {
+        if ($this->shouldResume !== null && ! ($this->shouldResume)($this->paused($turn, $request, $thread))) {
             return false;
         }
 
@@ -152,7 +227,10 @@ class AutoResume
         return true;
     }
 
-    private function paused(Turn $turn, RequestInterface $request): PausedTurn
+    /**
+     * @param  array{goesOn: Closure(Turn, bool): array<string, mixed>, recovers: Closure(ErrorException): bool}|null  $thread
+     */
+    private function paused(Turn $turn, RequestInterface $request, ?array $thread): PausedTurn
     {
         $json = self::encode($turn->message);
 
@@ -160,7 +238,8 @@ class AutoResume
         $message = json_decode($json, true);
         $message['content'] = EmptyObjects::inputs(is_array($message['content'] ?? null) ? $message['content'] : [], $json);
 
-        $resuming = $this->resuming($request, $turn);
+        // a thread's as a request without it: the API keeps a thread for an hour, a token for a day
+        $resuming = self::resuming($request, $turn, $thread, alone: true);
 
         /** @var array<string, mixed> $parameters */
         $parameters = EmptyObjects::decode((string) $resuming->getBody());
@@ -178,11 +257,30 @@ class AutoResume
     }
 
     /**
-     * The request that carries the turn on. It's made from the first one each time, so only the turn's blocks are held.
+     * The request that carries the turn on. It's made from the first one each time, so only the turn's blocks are held, and
+     * its headers, the betas among them, stay.
+     *
+     * @param  array{goesOn: Closure(Turn, bool): array<string, mixed>, recovers: Closure(ErrorException): bool}|null  $thread
+     * @param  bool  $alone  whether a thread's request goes without the thread
      */
-    private function resuming(RequestInterface $request, Turn $turn): RequestInterface
+    private static function resuming(RequestInterface $request, Turn $turn, ?array $thread, bool $alone = false): RequestInterface
     {
-        return self::withBody($request, $turn->continued(self::body($request) ?? new stdClass));
+        $body = self::body($request) ?? new stdClass;
+
+        if ($thread === null) {
+            return self::withBody($request, $turn->continued($body));
+        }
+
+        foreach ($thread['goesOn']($turn, ! $alone) as $field => $value) {
+            unset($body->{$field});
+
+            if ($value !== null) {
+                // as the client encodes a request: a float stays one in the messages alone
+                $body->{$field} = $field === 'messages' ? $value : json_decode(Payload::json([$field => $value]), flags: JSON_THROW_ON_ERROR)->{$field};
+            }
+        }
+
+        return self::withBody($request, $body);
     }
 
     /**

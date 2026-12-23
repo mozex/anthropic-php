@@ -14,6 +14,8 @@ A float without a fraction inside `messages`, such as one in a tool input you se
 
 If you already send `resumption` yourself, `finalMessage()`, `currentMessage()` and `MessageAccumulator` now put a block that was cut in `incomplete_content`, as the API does without streaming. It used to stay in `content`, where sending it back was an error. `stop_details` is set on every reply then, so check its `type` or the `stop_reason` before you treat one as a refusal.
 
+A message thread with `resumption` enabled now resumes a paused turn itself: `send()` without a message sends the token, so drop yours. A message after a reply that was cut short goes with the text it was cut in and an answer to each call it left, which you may have been adding.
+
 A request with `resumption` enabled throws on a client with `RefusalFallbackMiddleware`, whose retries need a token the API doesn't give then. Send the `fallbacks` parameter for refusals where the API takes it, or leave `resumption` out.
 
 `parse()` on a reply that stopped with `server_timeout` throws a `StructuredOutputException` whose `reason` is `server_timeout`, where it was `no_json` or `invalid`.

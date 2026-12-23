@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Resumption;
 
+use Anthropic\Schema\EmptyObjects;
 use Psr\Http\Message\ResponseInterface;
 use stdClass;
 
@@ -88,6 +89,36 @@ class Turn
     public function container(): ?stdClass
     {
         return $this->container;
+    }
+
+    /**
+     * The last response's ID, which a thread goes on from; a resumed stream's `message_start` has the first one's.
+     */
+    public function id(): ?string
+    {
+        $id = $this->message->id ?? null;
+
+        return is_string($id) ? $id : null;
+    }
+
+    /**
+     * The complete blocks so far as a request's `messages` takes them, every empty object kept.
+     *
+     * @return list<mixed>
+     */
+    public function content(): array
+    {
+        $content = EmptyObjects::decode(json_encode($this->content, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+
+        return is_array($content) ? array_values($content) : [];
+    }
+
+    /**
+     * Whether a fallback model wrote any of it, which a thread doesn't keep.
+     */
+    public function isFromAFallbackModel(): bool
+    {
+        return array_filter($this->iterations, fn (stdClass $iteration): bool => ($iteration->type ?? null) === 'fallback_message') !== [];
     }
 
     /**

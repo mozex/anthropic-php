@@ -14,6 +14,7 @@ use Anthropic\Exceptions\TransporterException;
 use Anthropic\Exceptions\UnserializableResponse;
 use Anthropic\Responses\Concerns\ReadsReadyBytes;
 use Anthropic\Resumption\AutoResume;
+use Anthropic\Resumption\AutoResumes;
 use Anthropic\Schema\EmptyObjects;
 use Anthropic\ValueObjects\ClientSettings;
 use Anthropic\ValueObjects\Transporter\BaseUri;
@@ -40,7 +41,7 @@ use Throwable;
 /**
  * @internal
  */
-class HttpTransporter implements TransporterContract
+class HttpTransporter implements AutoResumes, TransporterContract
 {
     use ReadsReadyBytes;
 
@@ -216,6 +217,14 @@ class HttpTransporter implements TransporterContract
             $this->connectTimeout,
             $this->autoResume?->maxResumes,
         );
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function autoResume(): ?AutoResume
+    {
+        return $this->autoResume;
     }
 
     /**

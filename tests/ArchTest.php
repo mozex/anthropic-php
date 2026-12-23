@@ -45,6 +45,9 @@ arch('resources')->expect('Anthropic\Resources')->toOnlyUse([
     'Anthropic\Threads\MessageThread',
     'Anthropic\Tools\StreamingToolRunner',
     'Anthropic\Tools\ToolRunner',
+    // Messages alone: what its threads and runners know a client that resumes turns by itself by
+    'Anthropic\Resumption\AutoResume',
+    'Anthropic\Resumption\AutoResumes',
 ]);
 
 arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
@@ -131,6 +134,10 @@ arch('threads')->expect('Anthropic\Threads')->toOnlyUse([
     'Anthropic\Contracts\ToolContract',
     'Anthropic\Schema\EmptyObjects',
     'Anthropic\Responses\Meta\MetaInformation',
+    // a turn the client resumes by itself goes on as the thread says
+    'Anthropic\Resumption\AutoResume',
+    'Anthropic\Resumption\AutoResumes',
+    'Anthropic\Resumption\Turn',
 ]);
 
 arch('tools')->expect('Anthropic\Tools')->toOnlyUse([
@@ -203,6 +210,8 @@ arch('resumption')->expect('Anthropic\Resumption')->toOnlyUse([
     'Anthropic\Responses\Messages\CreateResponseIncompleteContent',
     'Anthropic\Responses\Meta\MetaInformation',
     'Anthropic\Schema\EmptyObjects',
+    // a thread's fields, as the client itself encodes them
+    'Anthropic\ValueObjects\Transporter\Payload',
     'Http\Discovery\Psr17Factory',
     'Psr\Http\Message\RequestInterface',
     'Psr\Http\Message\ResponseInterface',

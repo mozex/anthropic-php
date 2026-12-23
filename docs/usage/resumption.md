@@ -86,13 +86,15 @@ $response = $client->messages()->create(
 );
 ```
 
+On a [message thread](./threads.md) the parameters hold the whole conversation and no `thread`, since the API forgets a thread long before a token expires.
+
 That reply holds what came after the pause. Decode the JSON into objects, as above, and not into arrays: an array turns an empty `{}`, such as the `properties` of a tool without arguments, into `[]`, and the API refuses a request that changed. The file holds everything your request did, so keep it where you keep prompts, and remember the tokens of any `mcp_servers`.
 
 ### What it leaves alone
 
 - A call with `'resumption' => ['type' => 'disabled']`, which turns it off once.
 - Token counts and Message Batches. A batch never gets a token.
-- A request with a `thread`.
+- A request where you set `thread` yourself. A [message thread](#on-a-thread) and the [tool runner](./tool-use.md#the-tool-runner) resume their turns.
 - A request that redeems a [fallback credit](./messages.md#falling-back-to-another-model), which the API doesn't take together with resuming.
 
 `RefusalFallbackMiddleware` can't be combined with it: `make()` throws. Send the `fallbacks` parameter instead where the API supports it. Only the first request of a turn can fall back, and a fallback model starts its text again after the `fallback` block, so take the earlier text off the screen when that block arrives, but leave it in the history.
@@ -139,6 +141,12 @@ The blocks of the whole turn go on one assistant message, as they came. The cut 
 Leave a complete `tool_use` block without a result while the turn is paused. When `stop_reason` is `tool_use`, run the calls from every response of the turn, not only the last one's.
 
 A token expires after 24 hours and works only in the organization and workspace that got it. It grows with the cut block, so don't keep it in a short database column.
+
+### On a thread
+
+A [message thread](./threads.md#replies-that-stop-early) does all of this for you: give it `'resumption' => ['type' => 'enabled']` among its fields, and when `isPaused()` is true, `send()` without a message resumes the turn. It keeps the token, the blocks and the fields the turn was given, in its stored state too.
+
+A [tool run](./tool-use.md#the-tool-runner) over a paused thread resumes its turn first, then answers the calls of every part.
 
 ### In a stream
 
@@ -190,7 +198,7 @@ Read the code with [`getErrorCode()`](../reference/error-handling.md#error-codes
 
 ## Testing
 
-The [fake client](../reference/testing.md) answers with what you queue and resumes nothing, so a test of your handling queues the unfinished reply:
+The [fake client](../reference/testing.md) answers with what you queue and resumes nothing by itself, so a test of your handling queues the unfinished reply:
 
 ```php
 use Anthropic\Testing\Enums\OverrideStrategy;
@@ -205,4 +213,4 @@ $client = new ClientFake([
 ]);
 ```
 
-`Replace` takes your empty `content` as it is, where the default merge would keep the fixture's text.
+`Replace` takes your empty `content` as it is, where the default merge would keep the fixture's text. On a thread, queue the reply that finishes the turn after it and call `send()` without a message.

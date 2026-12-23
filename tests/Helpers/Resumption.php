@@ -6,6 +6,7 @@ use Anthropic\Client;
 use Anthropic\Factory;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
+use Anthropic\Threads\MessageThread;
 use GuzzleHttp\Psr7\Response;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
@@ -290,4 +291,85 @@ function resumableEvents(int $number, array $reply): string
     $events[] = ['type' => 'message_stop'];
 
     return implode('', array_map(fn (array $event): string => "event: {$event['type']}\ndata: ".json_encode($event)."\n\n", $events));
+}
+
+const RESUMED_ASK = ['role' => 'user', 'content' => 'Write a 30,000-word guide to SQL indexes.'];
+const RESUMED_THINKING = ['type' => 'thinking', 'thinking' => 'Plan it.', 'signature' => 'EqQBCgIYAhIM'];
+const RESUMED_TEXT = ['type' => 'text', 'text' => 'An index speeds up reads.'];
+
+/**
+ * A thread over a client that answers with this script and doesn't resume by itself, resumption enabled.
+ *
+ * @param  array<string, mixed>  $parameters
+ */
+function pausableThread(ResumableClient $http, array $parameters = [], ?Closure $configure = null, bool $continueUnthreaded = false): MessageThread
+{
+    return $http->client($configure ?? fn (Factory $factory): Factory => $factory)->messages()->thread(resumableFields(['resumption' => ['type' => 'enabled'], ...$parameters]), $continueUnthreaded);
+}
+
+/**
+ * A thread over a client that resumes turns by itself.
+ *
+ * @param  array<string, mixed>  $parameters
+ */
+function resumingThread(ResumableClient $http, array $parameters = [], int $maxResumes = 3, bool $continueUnthreaded = false): MessageThread
+{
+    return $http->client(fn (Factory $factory): Factory => $factory->withAutoResume($maxResumes))->messages()->thread(resumableFields($parameters), $continueUnthreaded);
+}
+
+/**
+ * @param  array<string, mixed>  $parameters
+ * @return array<string, mixed>
+ */
+function resumableFields(array $parameters): array
+{
+    return [
+        'model' => 'claude-opus-5-6', 'max_tokens' => 32768, 'system' => 'You write guides.',
+        'tools' => [['name' => 'publish', 'input_schema' => ['type' => 'object', 'properties' => new ArrayObject]]],
+        ...$parameters,
+    ];
+}
+
+/**
+ * A turn, streamed or not, its reply whole.
+ *
+ * @param  array<string, mixed>|null  $message
+ * @param  array<string, mixed>  $parameters
+ */
+function threadTurn(MessageThread $thread, bool $streamed, ?array $message = RESUMED_ASK, array $parameters = []): CreateResponse
+{
+    return $streamed ? $thread->sendStream($message, $parameters)->finalMessage() : $thread->send($message, $parameters);
+}
+
+/**
+ * The docs' paused reply: a complete thinking block, the text cut after "An ind".
+ *
+ * @param  array<string, mixed>  $more
+ * @return array<string, mixed>
+ */
+function pausedGuide(string $token = 'token-1', string $stop = 'max_tokens', array $more = []): array
+{
+    return resumable($stop, [RESUMED_THINKING, RESUMED_TEXT], $token, cut: 6, more: $more);
+}
+
+/**
+ * The reply that goes on with it.
+ *
+ * @return array<string, mixed>
+ */
+function restOfGuide(): array
+{
+    return resumable('end_turn', [RESUMED_TEXT], replayed: 6);
+}
+
+function threadLost(string $code = 'thread_not_found', int $status = 404): Response
+{
+    return new Response($status, ['Content-Type' => 'application/json'], json_encode(['type' => 'error', 'error' => [
+        'type' => $status === 404 ? 'not_found_error' : 'invalid_request_error', 'message' => 'No thread.', 'details' => ['error_code' => $code],
+    ]]));
+}
+
+function overloaded(): Response
+{
+    return new Response(529, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}');
 }

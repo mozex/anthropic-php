@@ -13,6 +13,9 @@ use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
 use Anthropic\Responses\Meta\MetaInformation;
+use Anthropic\Resumption\AutoResume;
+use Anthropic\Resumption\AutoResumes;
+use Anthropic\Resumption\Turn;
 use Anthropic\Schema\EmptyObjects;
 use ArrayObject;
 use Closure;
@@ -29,6 +32,9 @@ use TypeError;
  * When the API has lost the thread, or it was continued elsewhere, a turn is sent again with the whole history as a new
  * thread. A refused reply isn't recorded, and the next turn starts a new thread; so does a reply a fallback model wrote,
  * since a thread keeps one model. `system` and `tools` can't change once a thread is created.
+ *
+ * With Resumable Messages (the `resumption` field, or `Factory::withAutoResume()`), a reply that stopped early can hold a
+ * token: `send()` without a message then goes on with it where it stopped, and a message ends that turn there.
  */
 class MessageThread
 {
@@ -51,7 +57,12 @@ class MessageThread
      * What can differ between a request and its replay without explaining a thread the API lost: what the threads page lets
      * change from turn to turn, and what isn't a field of the conversation's own.
      */
-    private const FREE = ['messages', 'thread', 'container', 'max_tokens', 'stop_sequences', 'stream', 'metadata', 'service_tier'];
+    private const FREE = ['messages', 'thread', 'container', 'max_tokens', 'stop_sequences', 'stream', 'metadata', 'service_tier', 'resumption', 'server_timeout_minutes'];
+
+    /**
+     * The stops that can cut a reply short, or leave a call in it that nobody will answer.
+     */
+    private const CUT = ['max_tokens', 'server_timeout', 'model_context_window_exceeded', 'stop_sequence'];
 
     /**
      * Every field of `create()` but `messages` and `thread`.
@@ -83,12 +94,29 @@ class MessageThread
     private string $next = 'create';
 
     /**
-     * The reply the next turn continues from, the `system` and `tools` (as JSON) its thread was created with, and the
-     * fingerprint of the request that created it, when that thread replaced one the API didn't find.
+     * The reply the next turn continues from, the `system` and `tools` (as JSON) its thread was created with, the
+     * fingerprint of the request that created it, when that thread replaced one the API didn't find, and whether its
+     * requests carry the resumption beta, since the API refuses a thread a turn with another set of betas.
      *
-     * @var array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null}|null
+     * @var array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null, resumption?: true}|null
      */
     private ?array $anchor = null;
+
+    /**
+     * What a request that goes on with a paused reply needs besides the thread's own, by the reply's ID: the fields its
+     * turn alone was given, its betas among them, and how many messages it was given.
+     *
+     * @var array<string, array{parameters: array<string, mixed>, given: int}>
+     */
+    private array $resumes = [];
+
+    /**
+     * The calls of the last turn that ran before it was done, by `tool_use` id, with their results and what they pushed: a
+     * tool that ran isn't run again when the turn goes on, and its result answers its call when a message ends the turn.
+     *
+     * @var array<string, array{result: array<string, mixed>, pushed: list<array<array-key, mixed>>}>
+     */
+    private array $ran = [];
 
     /**
      * Which of `system` and `tools` the turn in progress has seen updated.
@@ -96,6 +124,24 @@ class MessageThread
      * @var array<string, true>
      */
     private array $updatedDuringTurn = [];
+
+    /**
+     * The fields updated while the turn in progress runs, whatever to: they win over the turn's own when it's resumed.
+     *
+     * @var array<string, true>
+     */
+    private array $updatedMeanwhile = [];
+
+    /**
+     * How many messages at the start of `$staged` the turn in progress added itself, to answer calls a cut turn left.
+     */
+    private int $answeredByTurn = 0;
+
+    /**
+     * Whether a refusal of the last turn leaves the reply before it alone: the paused turn it went on with is off the
+     * history already, or it was a compaction, which goes on with none.
+     */
+    private bool $tookBack = false;
 
     /**
      * The messages appended during the turn in progress, or null when no turn is in progress.
@@ -159,13 +205,14 @@ class MessageThread
      * answered messages without their cache breakpoints, as a request that sends the history again carries them, and
      * plain arrays only (an empty tool input as `[]`, which a request sends as `{}`), so it survives a cache that
      * unserializes no classes, or JSON. An empty object inside a tool input stays `[]`, and a model with preserved thinking
-     * can refuse the thinking after it: keep a conversation with `toArray()` and `restore()`.
+     * can refuse the thinking after it: keep a conversation with `toArray()` and `restore()`. They hold no resumption
+     * token, so a paused turn ends in them where it stopped.
      *
      * @return array<string, mixed>
      */
     public function parameters(): array
     {
-        return [...$this->fields, 'messages' => array_map(EmptyObjects::plain(...), $this->wholeHistory([...$this->staged, ...($this->deferred ?? [])]))];
+        return [...$this->fields, 'messages' => array_map(EmptyObjects::plain(...), $this->wholeHistory([...$this->answersToCutTurn(), ...$this->staged, ...($this->deferred ?? [])]))];
     }
 
     /**
@@ -177,16 +224,14 @@ class MessageThread
     }
 
     /**
-     * Whether the history ends in a turn the API handed back unfinished (`pause_turn`, or a threshold compaction that
-     * pauses), nothing staged after it: a turn with no messages goes on with it.
-     *
-     * @internal for the tool runner
+     * Whether the history ends in a turn that can go on where it stopped, nothing staged after it: one that holds a
+     * resumption token, or that the API handed back unfinished (`pause_turn`, or a threshold compaction that pauses).
+     * `send()` and `sendStream()` without a message go on with it. A stream that was resuming it and ended early changes
+     * nothing: the turn goes on from the same place.
      */
     public function isPaused(): bool
     {
-        $last = $this->staged === [] ? $this->stored[count($this->stored) - 1] ?? null : null;
-
-        return $last instanceof CreateResponse && in_array($last->stop_reason, ['pause_turn', 'compaction'], true);
+        return $this->staged === [] && $this->lastPaused() !== null;
     }
 
     /**
@@ -207,7 +252,9 @@ class MessageThread
     }
 
     /**
-     * Sends the staged messages, then `$messages` (a message, a reply, or a list), as one turn and returns the reply.
+     * Sends the staged messages, then `$messages` (a message, a reply, or a list), as one turn and returns the reply. With
+     * none, a paused turn goes on where it stopped (`isPaused()`), with the fields it was given: a reply that holds a
+     * resumption token can be resumed for 24 hours.
      *
      * @param  array<array-key, mixed>|CreateResponse|null  $messages
      * @param  array<string, mixed>  $parameters  fields of `create()` for this turn only; one set to null is left out
@@ -217,13 +264,20 @@ class MessageThread
      */
     public function send(array|CreateResponse|null $messages = null, array $parameters = []): CreateResponse
     {
-        $this->startTurn($messages, $parameters);
+        $turn = $this->startTurn($messages, $parameters);
 
         try {
-            [$reply, $createdWith] = $this->request(fn (array $arguments): CreateResponse => $this->messages->create($arguments), $parameters);
-            $this->recordReply($reply, $createdWith);
+            $reply = $this->request(fn (array $arguments): CreateResponse => $this->messages->create($arguments), $turn);
+            $this->recordReply($reply, $turn);
 
             return $reply;
+        } catch (Throwable $e) {
+            // the API holds a part of the turn by now, which the thread doesn't
+            if ($turn->resumedFrom !== null) {
+                $this->startNewThread();
+            }
+
+            throw $e;
         } finally {
             $this->endTurn();
         }
@@ -233,7 +287,8 @@ class MessageThread
      * Sends the next turn like `send()` and returns its stream. The turn is in progress until the stream is read to its
      * end, fails, or is dropped (a stream held unread keeps the thread busy); a stream that ends early records the
      * blocks that finished, and the next turn sends them again in a new thread. With structured output or a strict tool
-     * it records none of the reply, only what was sent.
+     * it records none of the reply, only what was sent. One that was resuming a paused turn and brought nothing new leaves
+     * the turn paused.
      *
      * @param  array<array-key, mixed>|CreateResponse|null  $messages
      * @param  array<string, mixed>  $parameters
@@ -241,10 +296,10 @@ class MessageThread
      */
     public function sendStream(array|CreateResponse|null $messages = null, array $parameters = []): StreamResponse
     {
-        $this->startTurn($messages, $parameters);
+        $turn = $this->startTurn($messages, $parameters);
 
         try {
-            [$stream, $createdWith] = $this->request(fn (array $arguments): StreamResponse => $this->messages->createStreamed($arguments), $parameters);
+            $stream = $this->request(fn (array $arguments): StreamResponse => $this->messages->createStreamed($arguments), $turn);
         } catch (Throwable $e) {
             $this->endTurn();
 
@@ -252,22 +307,22 @@ class MessageThread
         }
 
         $finished = 0;
-        $enforcesSchema = self::enforcesSchema(self::overlay($this->fields, $parameters), [...$this->stored, ...$this->staged]);
+        $enforcesSchema = self::enforcesSchema(self::overlay($this->fields, $turn->parameters), [...$this->stored, ...$this->staged]);
 
         return $stream
             ->onEvent(function (CreateStreamedResponse $event) use (&$finished): void {
-                if ($event->type === 'content_block_stop') {
+                if ($event->type === 'content_block_stop' && $event->incomplete !== true) {
                     $finished++;
                 }
             })
-            ->onEnd(function (StreamResponse $stream) use (&$finished, $createdWith, $enforcesSchema): void {
+            ->onEnd(function (StreamResponse $stream) use (&$finished, $turn, $enforcesSchema): void {
                 $message = $stream->currentMessage();
 
                 try {
                     if ($stream->completed() && $message !== null) {
-                        $this->recordReply($message, $createdWith);
+                        $this->recordReply($message, $turn);
                     } elseif ($message !== null) {
-                        $this->recordPartialReply($message, $finished, $enforcesSchema);
+                        $this->recordPartialReply($message, $finished, $enforcesSchema, $turn);
                     }
                 } finally {
                     $this->endTurn();
@@ -277,7 +332,7 @@ class MessageThread
 
     /**
      * Changes the thread's fields for every later turn; one set to null is removed. `system` and `tools` can't change
-     * once a turn has created the thread.
+     * once a turn has created the thread. A paused turn goes on with the fields given here in place of its own.
      *
      * @param  array<string, mixed>  $parameters
      */
@@ -292,7 +347,17 @@ class MessageThread
             }
         }
 
+        if ($this->deferred !== null) {
+            $this->updatedMeanwhile += array_fill_keys(array_keys($parameters), true);
+        }
+
         $this->fields = self::overlay($this->fields, $parameters);
+        // a message ends a paused turn, whose fields then stay as they were
+        $id = $this->staged === [] ? $this->lastPaused()?->id : null;
+
+        if ($id !== null && isset($this->resumes[$id])) {
+            $this->resumes[$id]['parameters'] = array_diff_key($this->resumes[$id]['parameters'], $parameters);
+        }
     }
 
     /**
@@ -303,6 +368,7 @@ class MessageThread
     {
         $fork = clone $this;
         $fork->deferred = null;
+        $fork->tookBack = false;
         $fork->stage($this->deferred ?? []);
         $fork->startNewThread();
 
@@ -319,6 +385,7 @@ class MessageThread
         // the messages after `$at` go, and with them any reply the next turn could have continued from
         $fork->stored = array_slice($fork->stored, 0, $at);
         $fork->staged = array_slice($fork->staged, 0, $at - count($fork->stored));
+        $fork->ran = $fork->stillRan();
 
         return $fork;
     }
@@ -327,11 +394,13 @@ class MessageThread
      * The thread's state, for a database as JSON, which `restore()` takes back: its fields (`tools` as their
      * definitions), every message in order with its `role` and `content` (a reply with the rest of the response in
      * `response`, and `partial` when its stream ended early), how many at the end wait for the next turn (`staged`),
-     * and how that turn is sent (`next`, `anchor`). An empty object the API needs as `{}` is an `ArrayObject`, so the
-     * JSON keeps it. An MCP server's `authorization_token` is left out: give `mcp_servers` again with `update()`, and
-     * `continueUnthreaded` when the thread is built.
+     * and how that turn is sent (`next`, `anchor`); for a paused turn also what resuming it takes (`resumes`), and the
+     * results of its calls that ran already (`ran`). An empty object the API needs as `{}` is an `ArrayObject`, so the
+     * JSON keeps it; encode it with `JSON_PRESERVE_ZERO_FRACTION`, since the API refuses to resume a turn whose blocks
+     * changed, a `1.0` in a tool call's input among them. An MCP server's `authorization_token` is left out: give
+     * `mcp_servers` again with `update()`, and `continueUnthreaded` when the thread is built.
      *
-     * @return array{parameters: array<array-key, mixed>, messages: list<array<array-key, mixed>>, staged: int, next: string, anchor: array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null}|null}
+     * @return array{parameters: array<array-key, mixed>, messages: list<array<array-key, mixed>>, staged: int, next: string, anchor: array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null, resumption?: true}|null, resumes?: array<string, array{parameters: array<string, mixed>, given: int}>, ran?: array<string, array{result: array<string, mixed>, pushed: list<array<array-key, mixed>>}>}
      *
      * @throws LogicException while a turn is in progress
      */
@@ -345,6 +414,23 @@ class MessageThread
             $fields['tools'] = self::definitions($fields['tools']);
         }
 
+        $resumes = [];
+
+        // those of the replies the history holds, in its order
+        foreach ($this->stored as $reply) {
+            if ($reply instanceof CreateResponse && isset($this->resumes[$reply->id])) {
+                $kept = $this->resumes[$reply->id];
+
+                if (isset($kept['parameters']['tools'])) {
+                    $kept['parameters']['tools'] = self::definitions($kept['parameters']['tools']);
+                }
+
+                $resumes[$reply->id] = [...$kept, 'parameters' => self::withoutTokens($kept['parameters'])];
+            }
+        }
+
+        $ran = $this->stillRan();
+
         return [
             // an MCP server's token is a credential, never kept with the history
             'parameters' => self::withoutTokens($fields),
@@ -352,6 +438,8 @@ class MessageThread
             'staged' => count($this->staged),
             'next' => $this->next,
             'anchor' => $this->anchor,
+            ...($resumes === [] ? [] : ['resumes' => $resumes]),
+            ...($ran === [] ? [] : ['ran' => $ran]),
         ];
     }
 
@@ -410,6 +498,8 @@ class MessageThread
         }
 
         $history = array_map(self::recorded(...), $messages);
+        $this->resumes = self::resumesOf($state['resumes'] ?? null);
+        $this->ran = self::ranOf($state['ran'] ?? null);
         $this->fields = $fields;
         $this->stored = array_slice($history, 0, count($history) - $staged);
         $this->staged = array_slice($history, count($history) - $staged);
@@ -533,8 +623,9 @@ class MessageThread
     }
 
     /**
-     * Takes the history from `$messages`: a list that starts with what was sent keeps the thread, and its own copy of
-     * those messages, and stages the rest; any other replaces the history, and the next turn starts a new thread with it.
+     * Takes the history from `$messages`: a list that starts with what was sent keeps the thread and stages the rest; any
+     * other starts a new thread on the next turn. The thread keeps its own copy of the messages the two start with alike,
+     * since only its replies know how they stopped, and what goes on with them.
      *
      * @internal for the tool runner
      *
@@ -545,9 +636,18 @@ class MessageThread
         $this->assertIdle();
 
         $sent = array_map(self::comparable(...), $this->stored);
+        $given = array_map(self::comparable(...), array_slice($messages, 0, count($sent)));
 
-        if (array_map(self::comparable(...), array_slice($messages, 0, count($sent))) !== $sent) {
-            $this->stored = [];
+        $kept = 0;
+
+        while ($kept < count($given) && $given[$kept] === $sent[$kept]) {
+            $kept++;
+        }
+
+        if ($kept < count($sent)) {
+            $this->stored = array_slice($this->stored, 0, $kept);
+            $this->staged = [];
+            $this->ran = $this->stillRan();
             $this->startNewThread();
         }
 
@@ -569,34 +669,198 @@ class MessageThread
         $this->fields = $before->fields;
         $this->stored = $before->stored;
         $this->staged = $before->staged;
+        $this->resumes = $before->resumes;
+        $this->ran = $before->ran;
+        $this->tookBack = $before->tookBack;
         $this->startNewThread();
+    }
+
+    /**
+     * After Claude refused to go on with a turn a resumption token had resumed, takes that turn off: the docs say to start
+     * it again. Its every part goes, and the messages the first one was given; those appended before it stay.
+     *
+     * @internal for the tool runner
+     */
+    public function takeBackPausedTurn(): void
+    {
+        $this->assertIdle();
+        $this->endPausedTurn();
+        $this->tookBack = true;
+    }
+
+    /**
+     * Keeps with the paused turn the fields a run had set on the thread for itself alone, which the request that resumes
+     * the turn needs again.
+     *
+     * @internal for the Laravel package
+     *
+     * @param  array<string, mixed>  $parameters
+     */
+    public function keepParameters(array $parameters): void
+    {
+        $id = $this->lastPaused()?->id;
+
+        if ($id !== null && isset($this->resumes[$id])) {
+            $this->resumes[$id]['parameters'] = [...self::keepable($parameters), ...$this->resumes[$id]['parameters']];
+        }
+    }
+
+    /**
+     * Keeps the results of the calls a run started before their turn was done, and what those calls pushed; only those of
+     * calls the history still holds without a result, in a turn that can go on, or was cut with resumption on.
+     *
+     * @internal for the tool runner
+     *
+     * @param  array<string, array<string, mixed>>  $results  by `tool_use` id
+     * @param  array<string, list<array<array-key, mixed>>>  $pushed
+     */
+    public function keepRan(array $results, array $pushed): void
+    {
+        foreach ($this->unansweredCalls() as $call) {
+            $id = is_string($call['id'] ?? null) ? $call['id'] : '';
+
+            if (isset($results[$id])) {
+                $this->ran[$id] = ['result' => $results[$id], 'pushed' => $pushed[$id] ?? []];
+            }
+        }
+    }
+
+    /**
+     * @internal for the tool runner
+     *
+     * @return array<string, array{result: array<string, mixed>, pushed: list<array<array-key, mixed>>}>
+     */
+    public function ran(): array
+    {
+        return $this->ran;
+    }
+
+    /**
+     * Takes off a last reply that is only good to be sent again, and stages what it answered, as `send()` without a message
+     * does.
+     *
+     * @internal for the tool runner
+     */
+    public function dropCutReply(): void
+    {
+        $this->assertIdle();
+        $this->retryPartialTurn();
+    }
+
+    /**
+     * What finishes turns by itself on the client behind these messages, null when nothing does.
+     *
+     * @internal for the tool runner
+     */
+    public static function autoResumeOf(MessagesContract $messages): ?AutoResume
+    {
+        return $messages instanceof AutoResumes ? $messages->autoResume() : null;
+    }
+
+    /**
+     * `create()`'s parameters, their messages ending in a paused reply, as the request that goes on with it sends them: with
+     * its token, or with resumption off when it has none, since the API goes on with a turn that enabled it only by a token.
+     *
+     * @internal for the tool runner and the Laravel package
+     *
+     * @param  array<string, mixed>  $parameters
+     * @return array<string, mixed>
+     */
+    public static function goingOn(array $parameters, CreateResponse $paused): array
+    {
+        $token = $paused->resumptionToken();
+
+        if ($token === null && ! self::hadResumptionOn($paused) && ! self::pausedWithoutToken($paused, $parameters['resumption'] ?? null)) {
+            return $parameters;
+        }
+
+        if ($token !== null) {
+            $messages = array_values(array_filter(is_array($parameters['messages'] ?? null) ? $parameters['messages'] : [], is_array(...)));
+            $parameters = [...self::withContainerOf($parameters, $paused, latest: true), 'messages' => self::withLastTurnJoined($messages)];
+        }
+
+        // after the messages, since Vertex AI can miss the prompt cache when it comes before them
+        unset($parameters['resumption']);
+
+        return [...$parameters, 'resumption' => $token === null ? ['type' => 'disabled'] : ['type' => 'enabled', 'token' => $token]];
+    }
+
+    /**
+     * A history whose last assistant messages in a row are one, as the API takes the turn that a token resumes; none of it
+     * goes when no block of the turn was complete.
+     *
+     * @param  list<array<array-key, mixed>>  $messages
+     * @return list<array<array-key, mixed>>
+     */
+    private static function withLastTurnJoined(array $messages): array
+    {
+        $content = [];
+
+        while ($messages !== [] && ($messages[count($messages) - 1]['role'] ?? null) === 'assistant') {
+            $content = [...self::blocks(array_pop($messages)), ...$content];
+        }
+
+        return $content === [] ? $messages : [...$messages, ['role' => 'assistant', 'content' => $content]];
+    }
+
+    /**
+     * A message's content blocks, a text one for content that's text.
+     *
+     * @param  array<array-key, mixed>  $message
+     * @return list<mixed>
+     */
+    private static function blocks(array $message): array
+    {
+        $content = $message['content'] ?? null;
+
+        return match (true) {
+            is_array($content) => array_values($content),
+            is_string($content) && $content !== '' => [['type' => 'text', 'text' => $content]],
+            default => [],
+        };
     }
 
     /**
      * After a turn Claude refused, takes off the history what later turns would send again though they don't give it: the
      * messages still staged (a failed run's tool results, say) or, when the turn gave none of its own (`$resumed`), the
      * paused reply or the unanswered message it sent again. Then back to the first place that takes a user message, where
-     * no call is left without its result. The turn's own messages are off already, and the first `$started` ones stay.
+     * no call is left without its result. The turn's own messages are off already, a paused turn a token had resumed too,
+     * and the first `$started` ones stay.
      *
      * @internal for the Laravel package's stored conversations
      */
     public function takeBackRefused(bool $resumed, int $started = 0): void
     {
         $this->assertIdle();
+        $tookBack = $this->tookBack;
+
+        // a history gone back to since still has the turn the token was for
+        if ($resumed && ! $tookBack && $this->staged === [] && count($this->stored) > $started && $this->lastPaused()?->resumptionToken() !== null) {
+            $this->endPausedTurn();
+            $tookBack = true;
+        } elseif ($resumed && ! $tookBack && $this->staged === [] && count($this->stored) > $started && $this->lastPaused() !== null && self::isOnlyRetried($this->stored[count($this->stored) - 1])) {
+            // what a dropped stream brought goes with the pause it was going on from
+            array_pop($this->stored);
+        }
+
         $recorded = [...$this->stored, ...$this->staged];
         $keep = max($started, count($this->stored));
         $last = $keep > $started ? $recorded[$keep - 1] : null;
 
         if ($keep === count($recorded)) {
-            if (! $resumed || $last === null || ($last instanceof CreateResponse && ! in_array($last->stop_reason, ['pause_turn', 'compaction'], true))) {
+            if (! $resumed || $last === null) {
                 return;
             }
 
-            $keep -= self::replyOf($last) === null ? 0 : 1;
+            // a whole reply stands, once it isn't left waiting for the results that were refused, and so does any before a
+            // turn that is off already
+            if (! $last instanceof CreateResponse || ((self::isPausedAt($last) || self::isOnlyRetried($last)) && ! $tookBack)) {
+                $keep -= self::replyOf($last) === null ? 0 : 1;
 
-            // a paused turn was under way, but nothing answered the message before a compaction's pause or a stream cut off
-            while ($keep > $started && ! ($last instanceof CreateResponse && $last->stop_reason === 'pause_turn') && self::replyOf($recorded[$keep - 1]) === null) {
-                $keep--;
+                // a paused turn was under way, but nothing answered the message before a compaction's pause or a stream cut off
+                while ($keep > $started && ! ($last instanceof CreateResponse && $last->stop_reason === 'pause_turn') && self::replyOf($recorded[$keep - 1]) === null) {
+                    $keep--;
+                }
             }
         }
 
@@ -604,7 +868,9 @@ class MessageThread
             $keep--;
         }
 
-        $this->rewindTo($this->fork($keep));
+        if ($keep < count($recorded)) {
+            $this->rewindTo($this->fork($keep));
+        }
     }
 
     /**
@@ -637,8 +903,8 @@ class MessageThread
     }
 
     /**
-     * Whether the API takes a user message after this history: no call of its last assistant message is left without a
-     * result. A reply cut off partway goes without such a call, so it takes one.
+     * Whether the API takes a user message after this history: no call of its last assistant turn is left without a
+     * result. A turn that ended unfinished goes without such a call, so it takes one.
      *
      * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $recorded
      */
@@ -646,7 +912,8 @@ class MessageThread
     {
         $after = [];
 
-        foreach (array_reverse($recorded) as $one) {
+        for ($end = count($recorded) - 1; $end >= 0; $end--) {
+            $one = $recorded[$end];
             $message = self::messageParam($one);
 
             if (($message['role'] ?? null) !== 'assistant') {
@@ -655,7 +922,11 @@ class MessageThread
                 continue;
             }
 
-            $content = is_array($message['content'] ?? null) ? $message['content'] : [];
+            // every part of the turn, one resumed by hand among them
+            for ($content = []; $end >= 0 && (self::messageParam($recorded[$end])['role'] ?? null) === 'assistant'; $end--) {
+                $content = [...self::blocks(self::messageParam($recorded[$end])), ...$content];
+            }
+
             $calls = [];
 
             foreach ($content as $block) {
@@ -668,7 +939,7 @@ class MessageThread
                 }
             }
 
-            return $one instanceof PartialReply || (! self::waitsForServer($content) && array_diff_key($calls, self::answeredCalls($after)) === []);
+            return self::isUnfinished($one) || (! self::waitsForServer($content) && array_diff_key($calls, self::answeredCalls($after)) === []);
         }
 
         return true;
@@ -683,9 +954,186 @@ class MessageThread
     }
 
     /**
+     * The reply a turn without a message goes on with, a stream that was resuming it cut off since or not; whatever is staged.
+     */
+    private function lastPaused(): ?CreateResponse
+    {
+        $last = count($this->stored) - 1;
+        $reply = $this->stored[self::isOnlyRetried($this->stored[$last] ?? null) ? $last - 1 : $last] ?? null;
+
+        return $reply instanceof CreateResponse && self::isPausedAt($reply) ? $reply : null;
+    }
+
+    /**
+     * Whether a turn without a message takes this reply off and sends what it answered again: a stream's that ended early,
+     * or one cut with resumption on and no token to go on by, from which the API takes a user message only.
+     */
+    private static function isOnlyRetried(mixed $reply): bool
+    {
+        return $reply instanceof PartialReply || ($reply instanceof CreateResponse && ! self::isPausedAt($reply) && self::hadResumptionOn($reply));
+    }
+
+    /**
+     * Whether a reply that stopped early was asked for with resumption on: a block it was cut in isn't in its content then,
+     * so every call there is whole.
+     */
+    private static function hadResumptionOn(CreateResponse $reply): bool
+    {
+        return $reply->stop_details?->resumption !== null;
+    }
+
+    /**
+     * The paused reply the history ends in, nothing after it.
+     */
+    private function pausedReply(): ?CreateResponse
+    {
+        $last = $this->staged === [] ? $this->stored[count($this->stored) - 1] ?? null : null;
+
+        return $last instanceof CreateResponse && self::isPausedAt($last) ? $last : null;
+    }
+
+    private static function isPausedAt(CreateResponse $reply): bool
+    {
+        return $reply->resumptionToken() !== null || in_array($reply->stop_reason, ['pause_turn', 'compaction'], true);
+    }
+
+    /**
+     * Whether a reply was cut short, or paused with resumption on: a message after it ends its turn there. A paused turn
+     * without resumption takes none, since the server is still working on it.
+     */
+    private static function isUnfinished(mixed $reply): bool
+    {
+        return $reply instanceof PartialReply || ($reply instanceof CreateResponse && (
+            $reply->resumptionToken() !== null
+            || in_array($reply->stop_reason, self::CUT, true)
+            || ($reply->stop_reason === 'pause_turn' && self::hadResumptionOn($reply))
+        ));
+    }
+
+    /**
+     * Where the last assistant turn starts among the stored messages: its replies in a row, one resumed by hand after the
+     * other.
+     */
+    private function lastTurnAt(): int
+    {
+        $start = count($this->stored);
+
+        while ($start > 0 && self::replyOf($this->stored[$start - 1]) !== null) {
+            $start--;
+        }
+
+        return $start;
+    }
+
+    /**
+     * The calls the last turn left without a result, whole ones that a result can still answer: in a turn that stopped early
+     * with resumption on, those no refused model made, and none that code execution did, which goes with its code.
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    private function unansweredCalls(): array
+    {
+        $turn = array_slice($this->stored, $this->lastTurnAt());
+
+        if ($turn === [] || ! self::isUnfinished($turn[count($turn) - 1])
+            || array_filter($turn, fn (mixed $reply): bool => $reply instanceof CreateResponse && self::hadResumptionOn($reply)) === []) {
+            return [];
+        }
+
+        $answered = self::answeredCalls(array_map(self::messageParam(...), $this->staged));
+        $calls = [];
+
+        foreach ($turn as $reply) {
+            foreach (self::blocks(self::messageParam($reply)) as $block) {
+                $type = is_array($block) ? $block['type'] ?? null : null;
+
+                if ($type === 'fallback') {
+                    $calls = [];
+                } elseif (is_array($block) && $type === 'tool_use' && ! self::isFromCode($block) && ! isset($answered[is_string($block['id'] ?? null) ? $block['id'] : ''])) {
+                    $calls[] = $block;
+                }
+            }
+        }
+
+        return $calls;
+    }
+
+    /**
+     * What ran of the calls the last turn holds without a result: one of a part that's off the history can come back from the
+     * same pause with another input.
+     *
+     * @return array<string, array{result: array<string, mixed>, pushed: list<array<array-key, mixed>>}>
+     */
+    private function stillRan(): array
+    {
+        return array_intersect_key($this->ran, array_flip(array_filter(array_column($this->unansweredCalls(), 'id'), is_string(...))));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $call
+     */
+    private static function isFromCode(array $call): bool
+    {
+        $caller = is_array($call['caller'] ?? null) ? $call['caller']['type'] ?? null : null;
+
+        return is_string($caller) && str_starts_with($caller, 'code_execution');
+    }
+
+    /**
+     * What answers the calls a cut turn left, ahead of the message that ends it: the results of those that ran, with what
+     * they pushed, and an error for the others, which the docs ask for.
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    private function answersToCutTurn(): array
+    {
+        $results = $pushed = [];
+
+        foreach ($this->unansweredCalls() as $call) {
+            $id = is_string($call['id'] ?? null) ? $call['id'] : '';
+            $results[] = $this->ran[$id]['result'] ?? [
+                'type' => 'tool_result', 'tool_use_id' => $id, 'content' => 'Not run: the reply was cut short before its tool calls could run.', 'is_error' => true,
+                ...(is_string($call['toolset_name'] ?? null) ? ['toolset_name' => $call['toolset_name']] : []),
+            ];
+            array_push($pushed, ...($this->ran[$id]['pushed'] ?? []));
+        }
+
+        return $results === [] ? [] : [['role' => 'user', 'content' => $results], ...$pushed];
+    }
+
+    private function endPausedTurn(): void
+    {
+        // what a later part brought before it was dropped, or cut for good, goes first
+        if ($this->lastPaused() !== null && self::isOnlyRetried($this->stored[count($this->stored) - 1])) {
+            array_pop($this->stored);
+        }
+
+        for ($given = 0; $given === 0 && ($reply = $this->stored[count($this->stored) - 1] ?? null) instanceof CreateResponse && self::isPausedAt($reply);) {
+            array_pop($this->stored);
+            $given = $this->resumes[$reply->id]['given'] ?? 0;
+            unset($this->resumes[$reply->id]);
+            array_splice($this->stored, max(0, count($this->stored) - $given));
+        }
+
+        $this->startNewThread();
+    }
+
+    /**
+     * The fields of a turn alone that go again as it's resumed: all but what a resuming request sets itself, and what the
+     * API takes from no such request.
+     *
+     * @param  array<string, mixed>  $parameters
+     * @return array<string, mixed>
+     */
+    private static function keepable(array $parameters): array
+    {
+        return array_diff_key($parameters, ['messages' => true, 'thread' => true, 'resumption' => true, 'compaction' => true, 'fallback_credit_token' => true]);
+    }
+
+    /**
      * The anchor the next turn continues from, or null when it sends the whole history.
      *
-     * @return array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null}|null
+     * @return array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null, resumption?: true}|null
      */
     private function continuesFrom(): ?array
     {
@@ -713,7 +1161,7 @@ class MessageThread
      * @param  array<array-key, mixed>|CreateResponse|null  $messages
      * @param  array<string, mixed>  $parameters
      */
-    private function startTurn(array|CreateResponse|null $messages, array $parameters): void
+    private function startTurn(array|CreateResponse|null $messages, array $parameters): SentTurn
     {
         $this->assertIdle();
         self::rejectThreadParameter($parameters);
@@ -721,15 +1169,71 @@ class MessageThread
         $staged = count($this->staged);
         $this->stage(self::messageList($messages));
         $this->givenToTurn = count($this->staged) - $staged;
-        $this->retryPartialTurn();
-        $this->deferred = $this->updatedDuringTurn = [];
+
+        // a token given among the fields is for the turn the thread was at, which a message ends
+        if ($this->stored !== [] && $this->staged !== []) {
+            $this->fields = self::withoutToken($this->fields);
+        }
+
+        // a compaction summarizes a reply cut for good, and ends a turn as a message does
+        $compacts = ($parameters['compaction'] ?? $this->fields['compaction'] ?? null) !== null;
+
+        if (! $compacts || ! end($this->stored) instanceof CreateResponse) {
+            $this->retryPartialTurn();
+        }
+
+        $paused = $compacts ? null : $this->pausedReply();
+        $answers = $this->staged === [] && ! $compacts ? [] : $this->answersToCutTurn();
+        $this->staged = [...$answers, ...$this->staged];
+        $this->answeredByTurn = count($answers);
+        $this->deferred = $this->updatedDuringTurn = $this->updatedMeanwhile = [];
+        $this->tookBack = $compacts;
+
+        return new SentTurn($this->fields, $paused === null ? $parameters : $this->resuming($paused, $parameters), $paused);
+    }
+
+    /**
+     * The fields for this turn alone of one that goes on with a paused reply: those its turn was given, under this call's;
+     * the reply's container, which the API wants the latest of; and its token, or resumption off when it has none.
+     *
+     * @param  array<string, mixed>  $parameters
+     * @return array<string, mixed>
+     */
+    private function resuming(CreateResponse $paused, array $parameters): array
+    {
+        $given = is_array($parameters['resumption'] ?? null) ? $parameters['resumption'] : [];
+        $token = $paused->resumptionToken();
+
+        // nothing to add to a turn paused without resumption that stays off, nor to what the caller decides
+        if (($token === null && ! self::hadResumptionOn($paused) && ! self::pausedWithoutToken($paused, $parameters['resumption'] ?? $this->fields['resumption'] ?? null))
+            || isset($given['token']) || ($given['type'] ?? 'enabled') !== 'enabled') {
+            return $parameters;
+        }
+
+        $resuming = [...$this->resumes[$paused->id]['parameters'] ?? [], ...$parameters];
+
+        if (! array_key_exists('container', $parameters)) {
+            $resuming['container'] = self::withContainerOf(self::overlay($this->fields, $resuming), $paused, latest: true)['container'] ?? null;
+        }
+
+        return [...$resuming, 'resumption' => $token === null ? ['type' => 'disabled'] : ['type' => 'enabled', 'token' => $token]];
+    }
+
+    /**
+     * Whether a request that goes on with a reply would enable resumption with no token, for a `pause_turn` that came with it
+     * off: the API takes such a turn with it off only.
+     */
+    private static function pausedWithoutToken(CreateResponse $paused, mixed $resumption): bool
+    {
+        return $paused->stop_reason === 'pause_turn' && $paused->resumptionToken() === null && $resumption !== null;
     }
 
     private function endTurn(): void
     {
         // a reply recorded, whole or in part, empties `$staged`, so this takes messages back only from a turn that left none
         array_splice($this->staged, count($this->staged) - $this->givenToTurn);
-        $this->givenToTurn = 0;
+        array_splice($this->staged, 0, $this->answeredByTurn);
+        $this->givenToTurn = $this->answeredByTurn = 0;
 
         $deferred = $this->deferred ?? [];
         $this->deferred = null;
@@ -737,19 +1241,24 @@ class MessageThread
     }
 
     /**
-     * With nothing staged and the history ending in a turn whose stream ended early, stages that turn's messages again,
-     * without the part of the reply that arrived.
+     * With nothing staged and the history ending in a turn whose stream ended early, or that was cut for good, stages that
+     * turn's messages again, without the part of the reply that arrived. A paused turn it was going on with stays paused.
      */
     private function retryPartialTurn(): void
     {
         $tail = $this->stored[count($this->stored) - 1] ?? null;
+        $retried = self::isOnlyRetried($tail);
 
-        if ($this->staged !== [] || $tail === null || $tail instanceof CreateResponse) {
+        if ($this->staged !== [] || $tail === null || ($tail instanceof CreateResponse && ! $retried)) {
             return;
         }
 
-        if ($tail instanceof PartialReply) {
+        if ($retried) {
             array_pop($this->stored);
+            // a call that ran in it can come back from the same pause with another input
+            $this->ran = $this->stillRan();
+            // the API can hold it
+            $this->startNewThread();
         }
 
         $this->staged = array_splice($this->stored, $this->answered());
@@ -771,33 +1280,143 @@ class MessageThread
 
     /**
      * The history as a request that sends all of it carries it: the answered messages sent again, then the other
-     * stored ones and `$pending`, without what a refused model left that can't go back, nor a reply cut off partway's
-     * calls that got no result. A system message nothing answered, as when its stream was cut off, goes after the user
+     * stored ones and `$pending`, without what a refused model left that can't go back, each turn that ended unfinished as
+     * the next message finds it. A system message nothing answered, as when its stream was cut off, goes after the user
      * messages that follow it, since the API refuses a user message right after one.
      *
      * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $pending
+     * @param  bool  $resumes  whether the turn it ends in goes on: its replies then go on one message as they came, and the messages they answer as they went
+     * @param  bool  $asCame  whether the request has the resumption beta, with which a reply that came with resumption on goes back as it came, its refused model's part too
      * @return list<array<array-key, mixed>>
      */
-    private function wholeHistory(array $pending): array
+    private function wholeHistory(array $pending, bool $resumes = false, bool $asCame = false): array
     {
-        $answered = $this->answered();
         $recorded = [...$this->stored, ...$pending];
+        $turn = count($recorded);
+
+        while ($resumes && $turn > 0 && (is_array($recorded[$turn - 1]) ? $recorded[$turn - 1]['role'] ?? null : 'assistant') === 'assistant') {
+            $turn--;
+        }
+
+        $answered = min($turn, count($this->stored));
+
+        while ($answered > 0 && self::replyOf($this->stored[$answered - 1]) === null) {
+            $answered--;
+        }
+
         $messages = [
             ...array_map(self::sentAgain(...), array_slice($recorded, 0, $answered)),
-            ...array_map(self::messageParam(...), array_slice($recorded, $answered)),
+            ...array_map(self::messageParam(...), array_slice($recorded, $answered, $turn - $answered)),
         ];
+        $ended = self::ended(array_slice($recorded, 0, $turn), $messages);
+        $clean = self::withoutRefusedParts($ended);
+
+        // with resumption on, every reply has its `stop_details`
+        foreach ($asCame ? $ended : [] as $index => $message) {
+            $clean[$index] = (self::replyOf($recorded[$index])->stop_details ?? null) === null ? $clean[$index] : $message;
+        }
+
+        // an unfinished reply goes whole when nothing of it is left, or only the note that a fallback model was about to take over
+        $history = self::withSystemAfterUser(array_values(array_filter($clean, fn (array $message, int $index): bool => ! self::isUnfinished($recorded[$index])
+            || self::blocks($messages[$index]) === []
+            || array_filter(self::blocks($message), fn (mixed $block): bool => ! is_array($block) || ($block['type'] ?? null) !== 'fallback') !== [], ARRAY_FILTER_USE_BOTH)));
+
+        return $turn === count($recorded) ? $history : [...$history, ...self::withLastTurnJoined(array_map(self::messageParam(...), array_slice($recorded, $turn)))];
+    }
+
+    /**
+     * The messages with each turn that ended unfinished as the docs say to prepare it for the message after it, over every
+     * part of the turn: without the server's calls that got no result, nor those of code execution, then without a
+     * `connector_text` that no call or `fallback` block follows, and with the text it was cut in, which Claude sees only as
+     * a block. A call of your own tools goes too where it can be a cut one, in a reply without resumption, whose
+     * `connector_text` stays; with it, every call is whole, and answered (`answersToCutTurn()`), or a refused model's, which the API skips. A reply that came empty
+     * stays so, as the API has it.
+     *
+     * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $recorded
+     * @param  list<array<array-key, mixed>>  $messages  the same ones, in a request's shape
+     * @return list<array<array-key, mixed>>
+     */
+    private static function ended(array $recorded, array $messages): array
+    {
         $results = self::answeredCalls($messages);
 
-        foreach ($messages as $index => $message) {
-            if ($recorded[$index] instanceof PartialReply && is_array($message['content'] ?? null)) {
-                $messages[$index]['content'] = self::withoutUnanswered($message['content'], $results);
+        for ($end = count($recorded) - 1; $end >= 0; $end = $start - 1) {
+            $start = $end;
+
+            if (self::replyOf($recorded[$end]) === null) {
+                continue;
+            }
+
+            while ($start > 0 && self::replyOf($recorded[$start - 1]) !== null) {
+                $start--;
+            }
+
+            if (! self::isUnfinished($recorded[$end])) {
+                continue;
+            }
+
+            $whole = array_filter(array_slice($recorded, $start, $end - $start + 1), fn (mixed $reply): bool => $reply instanceof CreateResponse && self::hadResumptionOn($reply)) !== [];
+            $followed = false;
+
+            for ($index = $end; $index >= $start; $index--) {
+                $kept = [];
+
+                foreach (array_reverse(self::withoutUnanswered(self::blocks($messages[$index]), $results, $whole)) as $block) {
+                    $type = is_array($block) ? $block['type'] ?? null : null;
+                    $followed = $followed || $type === 'fallback' || in_array($type, self::CALLS, true);
+
+                    if ($followed || ! $whole || $type !== 'connector_text') {
+                        $kept[] = $block;
+                    }
+                }
+
+                $messages[$index]['content'] = array_reverse($kept);
+            }
+
+            // an assistant message after it is the caller's own end of the turn
+            $cut = ($messages[$end + 1]['role'] ?? null) === 'assistant' ? '' : self::cutText(self::replyOf($recorded[$end]));
+
+            if ($cut !== '') {
+                $messages[$end]['content'] = [...self::blocks($messages[$end]), ['type' => 'text', 'text' => $cut]];
             }
         }
 
-        // a cut reply goes whole when nothing of it is left, or only the note that a fallback model was about to take over
-        return self::withSystemAfterUser(array_values(array_filter(self::withoutRefusedParts($messages), fn (array $message, int $index): bool => ! $recorded[$index] instanceof PartialReply
-            || ! is_array($message['content'] ?? null)
-            || array_filter($message['content'], fn (mixed $block): bool => ! is_array($block) || ($block['type'] ?? null) !== 'fallback') !== [], ARRAY_FILTER_USE_BOTH)));
+        return $messages;
+    }
+
+    /**
+     * The text a reply was cut in, '' when it was cut in none, or before any of it came.
+     */
+    private static function cutText(?CreateResponse $reply): string
+    {
+        foreach ($reply->incomplete_content ?? [] as $block) {
+            if ($block->type === 'incomplete_text' && trim((string) $block->text) !== '') {
+                return (string) $block->text;
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Whether what a message finds of the last turn isn't what the API holds of it, so that the thread can't be continued.
+     */
+    private function endsOtherThanTheThread(): bool
+    {
+        if ($this->staged === [] || ! self::isUnfinished($this->stored[count($this->stored) - 1] ?? null)) {
+            return false;
+        }
+
+        $turn = array_slice($this->stored, $this->lastTurnAt());
+        $recorded = [...$turn, ...$this->staged];
+        $messages = array_map(self::messageParam(...), $recorded);
+
+        // after a turn that stopped early, a thread takes a user message, not more of the turn
+        if (($messages[count($turn)]['role'] ?? null) === 'assistant') {
+            return true;
+        }
+
+        return self::json(self::ended($recorded, $messages)) !== self::json($messages);
     }
 
     /**
@@ -858,22 +1477,25 @@ class MessageThread
      *
      * @param  array<array-key, mixed>  $content
      * @param  array<string, true>  $answered
+     * @param  bool  $keepsOwn  whether a call of your own tools stays all the same
      * @return list<mixed>
      */
-    private static function withoutUnanswered(array $content, array $answered): array
+    private static function withoutUnanswered(array $content, array $answered, bool $keepsOwn = false): array
     {
         return array_values(array_filter($content, fn (mixed $block): bool => ! is_array($block)
             || ! in_array($block['type'] ?? null, self::CALLS, true)
-            || (is_string($block['id'] ?? null) && isset($answered[$block['id']]))));
+            || (is_string($block['id'] ?? null) && isset($answered[$block['id']]))
+            || ($keepsOwn && ($block['type'] ?? null) === 'tool_use' && ! self::isFromCode($block))));
     }
 
     /**
      * Whether a reply was cut short on a tool call nobody will answer (out of tokens, or at a stop sequence, which can
-     * keep a call whose input isn't whole): it's recorded as one whose stream ended early is.
+     * keep a call whose input isn't whole): it's recorded as one whose stream ended early is. With resumption on, its calls
+     * are whole.
      */
     private static function endsOnACutCall(CreateResponse $reply): bool
     {
-        if (! in_array($reply->stop_reason, ['max_tokens', 'model_context_window_exceeded', 'stop_sequence'], true)) {
+        if (self::hadResumptionOn($reply) || ! in_array($reply->stop_reason, self::CUT, true)) {
             return false;
         }
 
@@ -884,48 +1506,154 @@ class MessageThread
     }
 
     /**
-     * Sends the turn's request, again for as long as the thread recovers from the API's rejection.
+     * Sends the turn's request, again for as long as the thread recovers from the API's rejection. When the client resumes
+     * turns by itself, the thread gives it each request that carries this one on.
      *
      * @template T
      *
      * @param  Closure(array<string, mixed>): T  $send
-     * @param  array<string, mixed>  $parameters
-     * @return array{T, array{fields: array{system: mixed, tools: mixed}, json: array{system: string, tools: string}, replayed_with: string|null}}
+     * @return T
      */
-    private function request(Closure $send, array $parameters): array
+    private function request(Closure $send, SentTurn $turn): mixed
     {
+        $autoResume = self::autoResumeOf($this->messages);
+
         while (true) {
-            $arguments = self::overlay($this->fields, $parameters);
-            $createdWith = $this->createdWith($arguments);
-
-            if (isset($arguments['tools'])) {
-                $arguments['tools'] = self::definitions($arguments['tools']);
-            }
-
-            $anchor = $this->continuesFrom();
-            $fingerprint = $this->next === 'create_after_not_found' || isset($anchor['replayed_with']) ? self::fingerprint($arguments) : null;
-
-            if ($anchor !== null) {
-                unset($arguments['system'], $arguments['tools']);
-                $arguments['messages'] = self::withSystemAfterUser(array_map(self::messageParam(...), $this->staged));
-                $arguments['thread'] = ['type' => 'continue', 'previous_message_id' => $anchor['id']];
-            } else {
-                $arguments['messages'] = $this->wholeHistory($this->staged);
-            }
-
-            if ($this->isThreading()) {
-                $arguments['thread'] ??= ['type' => 'create'];
-                $arguments['betas'] = self::withBeta($arguments['betas'] ?? null);
-            }
+            $arguments = $this->arguments($turn);
 
             try {
-                return [$send($arguments), [...$createdWith, 'replayed_with' => $this->next === 'create_after_not_found' ? $fingerprint : null]];
+                return $autoResume === null ? $send($arguments) : $autoResume->onThread(
+                    fn (Turn $resumed, bool $threads): array => $this->goesOn($turn, $resumed, $threads),
+                    fn (ErrorException $e): bool => $this->recoversFrom($e, $turn->fingerprint),
+                    fn (): mixed => $send($arguments),
+                );
             } catch (ErrorException $e) {
-                if (! $this->recoversFrom($e, $fingerprint)) {
+                // once a part of the turn is in, only the request that resumes it can go again
+                if ($turn->resumedFrom !== null || ! $this->recoversFrom($e, $turn->fingerprint)) {
                     throw $e;
                 }
             }
         }
+    }
+
+    /**
+     * The fields that carry on a turn the client resumes by itself: on the thread, from the response it paused at, or with
+     * the whole history when a fallback model wrote that, which a thread doesn't keep, or without the thread.
+     *
+     * @return array<string, mixed> null for one the request goes without
+     */
+    private function goesOn(SentTurn $turn, Turn $resumed, bool $threads): array
+    {
+        if ($threads && $turn->resumedFrom !== $resumed->id()) {
+            $turn->resumed = $resumed;
+            $turn->resumedFrom = $resumed->id();
+            $this->anchorOn((string) $resumed->id(), $turn, ! $resumed->isFromAFallbackModel());
+        }
+
+        $fields = ['container', 'system', 'tools', 'messages', 'thread', 'resumption'];
+
+        return [...array_fill_keys($fields, null), ...array_intersect_key($this->arguments($turn, $resumed, $threads), array_flip($fields))];
+    }
+
+    /**
+     * The turn's next request, as `create()` takes it.
+     *
+     * @param  Turn|null  $resumed  the turn so far, when the client resumes it by itself
+     * @return array<string, mixed>
+     */
+    private function arguments(SentTurn $turn, ?Turn $resumed = null, bool $threads = true): array
+    {
+        $arguments = self::overlay($turn->fields, $turn->parameters);
+
+        if ($resumed !== null) {
+            $id = $resumed->container()->id ?? null;
+            $container = $arguments['container'] ?? null;
+            $arguments = is_string($id) ? [...$arguments, 'container' => is_array($container) ? ['id' => $id] + $container : $id] : $arguments;
+            $arguments['resumption'] = ['type' => 'enabled', 'token' => $resumed->token()];
+        }
+
+        $resumption = $arguments['resumption'] ?? null;
+        $resumes = is_array($resumption) && isset($resumption['token']);
+        // paused with resumption on, and no token to go on by, or none taken: the thread takes only that, so the turn goes in a
+        // new one, as it came
+        $sendsBack = ! $resumes && $turn->paused !== null && self::hadResumptionOn($turn->paused);
+        $resumable = $resumption !== null || self::autoResumeOf($this->messages) !== null;
+        unset($arguments['resumption']);
+
+        // a thread keeps the set of betas it was created with, and what a message finds of the last turn can be other than
+        // the API's
+        if ($threads && $this->anchor !== null && (($resumable && ! isset($this->anchor['resumption'])) || $sendsBack || (! $resumes && $this->endsOtherThanTheThread()))) {
+            $this->startNewThread();
+        }
+
+        $anchor = $threads ? $this->continuesFrom() : null;
+
+        if ($threads) {
+            $turn->createdWith = $this->createdWith($arguments);
+        }
+
+        if (isset($arguments['tools'])) {
+            $arguments['tools'] = self::definitions($arguments['tools']);
+        }
+
+        $turn->resumable = $resumable || isset($anchor['resumption']);
+
+        if ($threads) {
+            $turn->fingerprint = $this->next === 'create_after_not_found' || isset($anchor['replayed_with']) ? self::fingerprint($arguments) : null;
+            $turn->creates = $turn->creates || $anchor === null;
+        }
+
+        if ($anchor !== null) {
+            unset($arguments['system'], $arguments['tools']);
+            $arguments['messages'] = $resumed === null ? self::withSystemAfterUser(array_map(self::messageParam(...), $this->staged)) : [];
+            $arguments['thread'] = ['type' => 'continue', 'previous_message_id' => $anchor['id']];
+        } else {
+            $arguments['messages'] = $this->wholeHistory($resumed === null ? $this->staged : [...$this->staged, ['role' => 'assistant', 'content' => $resumed->content()]], $resumes || $sendsBack, $turn->resumable);
+        }
+
+        // after the messages, since Vertex AI can miss the prompt cache when it comes before them
+        if ($resumption !== null) {
+            $arguments['resumption'] = $resumption;
+        }
+
+        if ($threads && $this->isThreading()) {
+            $arguments['thread'] ??= ['type' => 'create'];
+        }
+
+        $betas = [...($this->isThreading() ? [self::BETA] : []), ...($turn->resumable ? [AutoResume::BETA] : [])];
+
+        if ($betas !== []) {
+            $arguments['betas'] = self::withBetas($arguments['betas'] ?? null, $betas);
+        }
+
+        $turn->betas = is_array($arguments['betas'] ?? null) ? array_values($arguments['betas']) : [];
+
+        return $arguments;
+    }
+
+    /**
+     * The next turn, or the request that resumes this one, continues from this response, or starts a new thread when the
+     * API doesn't hold it.
+     */
+    private function anchorOn(string $id, SentTurn $turn, bool $holds): void
+    {
+        if (! $this->isThreading()) {
+            return;
+        }
+
+        if (! $holds) {
+            $this->startNewThread();
+
+            return;
+        }
+
+        $this->anchor = [
+            'id' => $id,
+            'created_with' => $turn->createdWith['json'],
+            'replayed_with' => $this->next === 'create_after_not_found' ? $turn->fingerprint : null,
+            ...($turn->resumable ? ['resumption' => true] : []),
+        ];
+        $this->next = 'continue';
     }
 
     /**
@@ -937,6 +1665,9 @@ class MessageThread
     private static function fingerprint(array $arguments): string
     {
         $fields = self::withoutTokens(array_diff_key($arguments, array_flip(self::FREE)));
+        // the thread's own betas are among those kept with a paused turn
+        $betas = array_values(array_diff(array_filter(self::withBetas($fields['betas'] ?? null, []), is_string(...)), [self::BETA, AutoResume::BETA]));
+        $fields = [...array_diff_key($fields, ['betas' => true]), ...($betas === [] ? [] : ['betas' => $betas])];
         ksort($fields);
 
         return hash('sha256', self::json($fields));
@@ -1015,39 +1746,69 @@ class MessageThread
 
     /**
      * A discarded reply isn't recorded: the API can hold the turn all the same, and a `continue` can't take it back, so the
-     * next turn starts a new thread.
-     *
-     * @param  array{fields: array{system: mixed, tools: mixed}, json: array{system: string, tools: string}, replayed_with: string|null}  $createdWith
+     * next turn starts a new thread. A refusal takes the paused turn it was to go on with along, which the docs say to
+     * start again; a schema that was never matched leaves it to be resumed again.
      */
-    private function recordReply(CreateResponse $reply, array $createdWith): void
+    private function recordReply(CreateResponse $reply, SentTurn $turn): void
     {
+        $this->fields = self::withoutToken($this->fields);
+
         if (self::discards($reply)) {
-            $this->startNewThread();
+            $this->discard($reply, $turn);
 
             return;
         }
 
         // a call cut off by the token limit gets no result, and the API refuses a history, or a thread, that waits for one
         $cut = self::endsOnACutCall($reply);
+        $sent = $this->answeredByTurn + $this->givenToTurn;
+        $given = $sent === count($this->staged) ? $sent : $this->givenToTurn;
         $this->stored = [...$this->stored, ...$this->staged, $cut ? new PartialReply($reply) : $reply];
         $this->staged = [];
+        unset($this->resumes[$reply->id]);
 
-        if ($this->isThreading()) {
-            if ($this->next !== 'continue') {
-                $this->fields = self::overlay($this->fields, array_diff_key($createdWith['fields'], $this->updatedDuringTurn));
-            }
-
-            // a thread keeps one model, so the API doesn't keep a turn a fallback model wrote; one that ends on a cut call
-            // has to be sent again without it
-            if ($cut || self::isFromAFallbackModel($reply)) {
-                $this->startNewThread();
-            } else {
-                $this->anchor = ['id' => $reply->id, 'created_with' => $createdWith['json'], 'replayed_with' => $createdWith['replayed_with']];
-                $this->next = 'continue';
-            }
+        if (self::isPausedAt($reply) && self::hadResumptionOn($reply)) {
+            $this->resumes[$reply->id] = [
+                'parameters' => array_diff_key([...self::keepable($turn->parameters), ...($turn->betas === [] ? [] : ['betas' => $turn->betas])], $this->updatedMeanwhile),
+                // with the answers it made itself to a turn cut before it, unless something appended comes between
+                'given' => $given,
+            ];
+        } elseif ($turn->paused === null || ! self::isUnfinished($reply)) {
+            // the turn is over: the calls that ran before it was have their results in the history, or never will
+            $this->ran = [];
         }
 
+        if ($turn->creates && $this->isThreading()) {
+            $this->fields = self::overlay($this->fields, array_diff_key($turn->createdWith['fields'], $this->updatedDuringTurn));
+        }
+
+        // a thread keeps one model, so the API doesn't keep a turn a fallback model wrote; one that ends on a cut call has to
+        // be sent again without it. A resumed stream's message has the first response's ID, where the thread is at the last one's
+        $this->anchorOn($turn->resumed?->id() ?? $reply->id, $turn, ! $cut && ! self::isFromAFallbackModel($reply));
         $this->fields = self::withContainerOf($this->fields, $reply);
+    }
+
+    private function discard(CreateResponse $reply, SentTurn $turn): void
+    {
+        $this->startNewThread();
+
+        if ($reply->stop_reason === 'refusal' && $turn->paused?->resumptionToken() !== null) {
+            $this->endPausedTurn();
+            $this->tookBack = true;
+        }
+    }
+
+    /**
+     * Fields without the resumption token given among them, which resumed the turn it was for and resumes no other.
+     *
+     * @internal for the tool runner and the Laravel package
+     *
+     * @param  array<string, mixed>  $fields
+     * @return array<string, mixed>
+     */
+    public static function withoutToken(array $fields): array
+    {
+        return is_array($fields['resumption'] ?? null) && isset($fields['resumption']['token']) ? [...$fields, 'resumption' => ['type' => 'enabled']] : $fields;
     }
 
     /**
@@ -1111,50 +1872,59 @@ class MessageThread
     /**
      * The API holds the whole reply or none of it, so the next turn starts a new thread; an unfinished block other than
      * text is dropped, since its input or signature is incomplete. With an enforced schema none of it is kept, as the docs
-     * say: the output can be short of the schema, or its calls unsafe to run.
+     * say: the output can be short of the schema, or its calls unsafe to run. Nor is a resumed turn's that only had again
+     * what the paused reply holds, which stays to be resumed.
      */
-    private function recordPartialReply(CreateResponse $snapshot, int $finished, bool $enforcesSchema): void
+    private function recordPartialReply(CreateResponse $snapshot, int $finished, bool $enforcesSchema, SentTurn $turn): void
     {
-        $this->startNewThread();
-
         if (self::discards($snapshot)) {
+            $this->discard($snapshot, $turn);
+
             return;
         }
 
+        $this->startNewThread();
         $content = $enforcesSchema ? [] : array_slice($snapshot->content, 0, $finished);
         $unfinished = $enforcesSchema ? null : $snapshot->content[$finished] ?? null;
+        $text = $unfinished instanceof CreateResponseContent && $unfinished->type === 'text' ? $unfinished->text ?? '' : '';
+        // the text of a block that ended as cut, with the reply not over yet
+        $cut = $enforcesSchema ? '' : self::cutText($snapshot);
 
-        if ($unfinished instanceof CreateResponseContent && $unfinished->type === 'text' && ($unfinished->text ?? '') !== '') {
+        if ($content === [] && max(strlen($text), strlen($cut)) <= strlen(self::cutText($turn->paused))) {
+            $text = $cut = '';
+        }
+
+        if ($unfinished !== null && $text !== '') {
             $content[] = $unfinished;
         }
 
         $this->stored = [...$this->stored, ...$this->staged];
         $this->staged = [];
 
-        if ($content !== []) {
+        if ($content !== [] || $cut !== '') {
             $this->stored[] = new PartialReply(CreateResponse::from([...$snapshot->toArray(), 'content' => array_map(fn (CreateResponseContent $block): array => $block->toArray(), $content)], $snapshot->meta()));
         }
     }
 
     /**
      * Container-bound server tools reject a request that leaves out the container the one before it ran in, so its ID
-     * goes on later turns unless the caller named one.
+     * goes on later turns unless the caller named one; a request that resumes the reply takes no other (`$latest`).
      *
      * @internal for the tool runner
      *
      * @param  array<string, mixed>  $fields
      * @return array<string, mixed>
      */
-    public static function withContainerOf(array $fields, CreateResponse $reply): array
+    public static function withContainerOf(array $fields, CreateResponse $reply, bool $latest = false): array
     {
         $id = is_string($reply->container['id'] ?? null) ? $reply->container['id'] : null;
         $container = $fields['container'] ?? null;
 
         return match (true) {
             $id === null => $fields,
-            $container === null => [...$fields, 'container' => $id],
+            $container === null, $latest && ! is_array($container) => [...$fields, 'container' => $id],
             // `+`, so a caller's `'id' => null` doesn't take the place of the reply's
-            is_array($container) && ! isset($container['id']) => [...$fields, 'container' => ['id' => $id] + $container],
+            is_array($container) && ($latest || ! isset($container['id'])) => [...$fields, 'container' => ['id' => $id] + $container],
             default => $fields,
         };
     }
@@ -1209,6 +1979,57 @@ class MessageThread
     }
 
     /**
+     * What resuming each paused reply takes, from the state.
+     *
+     * @return array<string, array{parameters: array<string, mixed>, given: int}>
+     */
+    private static function resumesOf(mixed $state): array
+    {
+        $resumes = [];
+
+        foreach (is_array($state) ? $state : [] as $id => $resume) {
+            $given = is_array($resume) ? $resume['given'] ?? 0 : 0;
+            $parameters = is_array($resume) && is_array($resume['parameters'] ?? null) ? self::withStringKeys($resume['parameters']) : [];
+
+            if (isset($parameters['tools'])) {
+                $parameters['tools'] = self::definitions($parameters['tools']);
+            }
+
+            $resumes[(string) $id] = ['parameters' => self::keepable($parameters), 'given' => is_int($given) ? max(0, $given) : 0];
+        }
+
+        return $resumes;
+    }
+
+    /**
+     * The results of the calls that ran before their turn was done, from the state.
+     *
+     * @return array<string, array{result: array<string, mixed>, pushed: list<array<array-key, mixed>>}>
+     */
+    private static function ranOf(mixed $state): array
+    {
+        $ran = [];
+
+        foreach (is_array($state) ? $state : [] as $id => $call) {
+            if (is_array($call) && is_array($call['result'] ?? null)) {
+                $pushed = is_array($call['pushed'] ?? null) ? array_values(array_filter($call['pushed'], is_array(...))) : [];
+                $ran[(string) $id] = ['result' => self::withStringKeys($call['result']), 'pushed' => array_map(self::messageParam(...), $pushed)];
+            }
+        }
+
+        return $ran;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $value
+     * @return array<string, mixed>
+     */
+    private static function withStringKeys(array $value): array
+    {
+        return array_combine(array_map(strval(...), array_keys($value)), $value);
+    }
+
+    /**
      * A message of `toArray()`'s back as the thread records it: a reply as its response again.
      *
      * @return array<array-key, mixed>|CreateResponse|PartialReply
@@ -1251,7 +2072,7 @@ class MessageThread
     }
 
     /**
-     * @return array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null}|null
+     * @return array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null, resumption?: true}|null
      */
     private static function anchorOf(mixed $anchor): ?array
     {
@@ -1265,7 +2086,7 @@ class MessageThread
         $tools = $anchor['created_with']['tools'] ?? null;
 
         return is_string($system) && is_string($tools)
-            ? ['id' => $anchor['id'], 'created_with' => ['system' => $system, 'tools' => $tools], 'replayed_with' => $replayedWith]
+            ? ['id' => $anchor['id'], 'created_with' => ['system' => $system, 'tools' => $tools], 'replayed_with' => $replayedWith, ...(($anchor['resumption'] ?? false) === true ? ['resumption' => true] : [])]
             : null;
     }
 
@@ -1420,9 +2241,10 @@ class MessageThread
     }
 
     /**
+     * @param  list<string>  $needed
      * @return list<mixed>
      */
-    private static function withBeta(mixed $betas): array
+    private static function withBetas(mixed $betas, array $needed): array
     {
         $betas = match (true) {
             is_array($betas) => array_values($betas),
@@ -1430,7 +2252,7 @@ class MessageThread
             default => [],
         };
 
-        return in_array(self::BETA, $betas, true) ? $betas : [...$betas, self::BETA];
+        return [...$betas, ...array_values(array_diff($needed, array_filter($betas, is_string(...))))];
     }
 
     private static function json(mixed $value): string

@@ -66,6 +66,14 @@ class StreamingToolRunner extends BaseToolRunner
     private array $types = [];
 
     /**
+     * The calls of the turn's earlier parts that haven't started, when it goes on from a paused reply: they start before any
+     * of this part's, once it shows that Claude moved on.
+     *
+     * @var list<array<array-key, mixed>>
+     */
+    private array $before = [];
+
+    /**
      * Whether the run has ended or the caller stopped it, after which no call starts early.
      */
     private bool $over = false;
@@ -207,7 +215,7 @@ class StreamingToolRunner extends BaseToolRunner
     {
         // a refusal, or output that never matched its schema: none of the reply's calls run, those that waited either
         if ($event->type === 'message_delta' && in_array($event->delta->stop_reason, ['refusal', 'schema_enforcement_failed'], true)) {
-            $this->ready = $this->streamed = [];
+            $this->ready = $this->streamed = $this->before = [];
             $this->closed = null;
         }
 
@@ -239,15 +247,16 @@ class StreamingToolRunner extends BaseToolRunner
             // the calls before it are the refused model's, never answered, and the refusal can have cut the last short
             $this->fallback = true;
             $this->closed = null;
-            $this->streamed = [];
+            $this->streamed = $this->before = [];
         }
 
         if ($this->fallback) {
             return;
         }
 
-        if ($this->closed !== null && ($event->type === 'content_block_start' || ($event->type === 'message_delta' && $event->delta->stop_reason === 'tool_use'))) {
-            $this->ready[] = $this->closed;
+        if ($event->type === 'content_block_start' || ($event->type === 'message_delta' && $event->delta->stop_reason === 'tool_use')) {
+            $this->ready = [...$this->ready, ...$this->before, ...($this->closed === null ? [] : [$this->closed])];
+            $this->before = [];
             $this->closed = null;
         }
 
@@ -257,13 +266,33 @@ class StreamingToolRunner extends BaseToolRunner
     }
 
     /**
-     * Each turn, a compaction's included, starts with nothing held or started early.
+     * Each turn, a compaction's included, starts with nothing held or started early; one that goes on from a paused reply
+     * with the calls of its earlier parts: those held stay held, and a toolset that failed one, or has one held, waits.
      */
     private function resetTurn(): void
     {
         $this->closed = null;
-        $this->ready = $this->streamed = $this->held = $this->types = $this->waiting = [];
-        $this->fallback = false;
+        $this->ready = $this->streamed = $this->types = $this->waiting = $this->before = $held = [];
+
+        foreach ($this->runToolsEagerly ? $this->earlierCalls() : [] as ['call' => $call, 'failed' => $failed]) {
+            $id = is_string($call['id'] ?? null) ? $call['id'] : '';
+            $this->streamed[] = $call;
+
+            if (isset($this->held[$id])) {
+                $held[$id] = true;
+            }
+
+            if (($failed === true || isset($held[$id])) && is_string($call['toolset_name'] ?? null)) {
+                $this->waiting[$call['toolset_name']] = true;
+            }
+
+            if ($failed === null) {
+                $this->before[] = $call;
+            }
+        }
+
+        $this->held = $held;
+        $this->fallback = $this->fellBackEarlier();
     }
 
     /**

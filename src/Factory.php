@@ -267,8 +267,9 @@ class Factory
      *
      * A resuming request has the client's own retries (`withMaxRetries()`); one that fails for good throws its error, and
      * the turn is lost: the check sees each paused turn before that, so it can save it. `max_tokens` and the timeouts are
-     * each request's. It leaves out one call with `resumption: ['type' => 'disabled']`, a request with a `thread`, token
-     * counts and batches, and can't be combined with `RefusalFallbackMiddleware`.
+     * each request's. It leaves out one call with `resumption: ['type' => 'disabled']`, a request whose
+     * `thread` you set yourself (a message thread's turns and a tool runner's are resumed), token counts and batches, and
+     * can't be combined with `RefusalFallbackMiddleware`.
      *
      * @param  (callable(PausedTurn): bool)|null  $shouldResume
      */

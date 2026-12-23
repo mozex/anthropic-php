@@ -171,7 +171,21 @@ On a thread, `system` and `tools` stay as the first request had them, so `setMes
 
 A message a tool pushes, and a tool change, wait a turn when only results may follow the reply: after a call from code execution, or beside a server tool that's still running. A compaction waits for the same. If a call's result is never sent, as when a fallback model takes the reply over, what its tool pushed isn't either. A message still waiting when the run ends stays in the history, for a thread's next turn.
 
-A run over a thread of your own that ends in a refusal is taken back whole: the thread's history and fields are what they were before the run, or the refused message would go with every later turn. That includes what you appended to the thread while the run was going, and the turns the run had finished, whose tools did run. Structured output works inside the runner: put the format in `output_config` and `parse()` the final reply.
+With [Resumable Messages](./resumption.md) on, a turn can stop partway and go on in another request. A client built with `withAutoResume()` finishes each turn before the runner sees it, so a run ends on a reply that still holds a token only when your limit or your check stopped it. If you set `resumption` yourself, the runner goes on from a `pause_turn` with its token, and a reply cut at `max_tokens` or the server timeout ends the run. To go on from there, start a new run over the same thread without messages:
+
+```php
+$thread = $client->messages()->thread([...$fields, 'resumption' => ['type' => 'enabled']]);
+
+$reply = $client->messages()->toolRunner(['messages' => [['role' => 'user', 'content' => $question]]], $tools, thread: $thread)->runUntilDone();
+
+if ($thread->isPaused()) {
+    $reply = $client->messages()->toolRunner([], $tools, thread: $thread)->runUntilDone();
+}
+```
+
+It resumes the paused turn first. The calls Claude made before the pause run along with the later ones, each once, and their results go in one message.
+
+A run over a thread of your own that ends in a refusal is taken back whole: the thread's history and fields are what they were before the run, or the refused message would go with every later turn. That includes what you appended to the thread while the run was going, and the turns the run had finished, whose tools did run. When what Claude refused was to go on with a paused turn, that turn goes too. Structured output works inside the runner: put the format in `output_config` and `parse()` the final reply.
 
 In tests, the fake's queue scripts the replies, and the requests it records show the tool results each turn sent. Queue `CreateStreamedResponse::fake($reply)` for a streamed run.
 
@@ -191,7 +205,7 @@ foreach ($runner as $stream) {
 
 A streamed reply can change models partway, when Claude refuses and a [fallback model](./messages.md#falling-back-to-another-model) goes on in the same stream. The tool calls before the last `fallback` block are the refused model's. The fallback never read them and makes its own, so the runner doesn't answer them, and leaves them and that model's thinking out of the turn it sends back.
 
-Add `runToolsEagerly: true` to start each tool call while the reply is still streaming, as soon as Claude has moved on from it: when the next block starts, or when the reply stops with `tool_use`. A call never starts before your loop and the stream's callbacks are done with that event. The last call of a reply that `max_tokens` cuts off never starts early, since its input can be incomplete, and once a reply is handed to a [fallback model](./messages.md#falling-back-to-another-model) no call does.
+Add `runToolsEagerly: true` to start each tool call while the reply is still streaming, as soon as Claude has moved on from it: when the next block starts, or when the reply stops with `tool_use`. A call never starts before your loop and the stream's callbacks are done with that event. The last call of a reply that `max_tokens` cuts off never starts early, since its input can be incomplete, and once a reply is handed to a [fallback model](./messages.md#falling-back-to-another-model) no call does. A call that did start before a resumable reply stopped isn't run again when a later run goes on with that turn: the thread keeps its result, in its [stored state](./threads.md#storing-a-thread) too.
 
 No call starts early once you take the turn over (`pushMessages()`, `setMessagesParams()`) or stop the run. Leaving the loop closes the stream of the turn it was on, so read what you need of it first. A turn whose stream fails ends the run, even when your loop catches the error. Starting early is optimistic: if the reply changes course, a tool may already have run, and when a fallback model took over, or the reply stopped with `schema_enforcement_failed`, its result isn't sent. Hold the calls that aren't safe to run twice with `deferToolCall()`. They run once the reply is done, and `deferredToolCalls()` lists them so you can ask before the loop goes on:
 

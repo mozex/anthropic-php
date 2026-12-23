@@ -155,9 +155,9 @@ abstract class BaseToolRunner implements IteratorAggregate
     /**
      * The message the cached answer answers: one message's answer is never sent for another.
      *
-     * @var array<array-key, mixed>|CreateResponse|null
+     * @var array<array-key, mixed>|null
      */
-    private array|CreateResponse|null $answeredFor = null;
+    private ?array $answeredFor = null;
 
     /**
      * The current reply's calls when it didn't stop to have them run (cut short, or one to discard), by `tool_use` id, those
@@ -213,6 +213,28 @@ abstract class BaseToolRunner implements IteratorAggregate
      * @var TItem|null
      */
     private mixed $current = null;
+
+    /**
+     * The blocks of the current turn's earlier parts, when the turn goes on from a paused reply: their calls are its calls.
+     *
+     * @var list<mixed>
+     */
+    private array $earlier = [];
+
+    /**
+     * Without a thread, the paused reply the next request goes on with.
+     */
+    private ?CreateResponse $goesOn = null;
+
+    /**
+     * Whether the first reply is the end of a turn your own thread held a resumption token for.
+     */
+    private bool $resumesFirst = false;
+
+    /**
+     * Whether that turn was refused, and the caller took the run on without it.
+     */
+    private bool $leftPaused = false;
 
     private ?ToolRunnerSpans $spans = null;
 
@@ -300,6 +322,12 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             $this->takeBackRefusedRun();
 
+            // the calls a streamed reply started before it stopped early have run: the run that goes on with the turn gets
+            // their results, and so does a message that ends it
+            if (! $this->changedByCaller()) {
+                $this->thread?->keepRan($this->ran, $this->pushedByCalls);
+            }
+
             // what the calls pushed and no request took yet goes on the history, for your own thread's next turn, unless it
             // ends where only results can follow, or the caller left while handling a turn it had taken over
             if ($this->messagesWithoutReply === null || ! $this->changedByCaller()) {
@@ -308,7 +336,7 @@ abstract class BaseToolRunner implements IteratorAggregate
                 $history = $this->history();
 
                 // nor when it ends in calls nobody answered yet, which take nothing but their results
-                if ($this->afterResults !== [] && ! $this->takesResultsAlone() && self::callsOf(end($history) ?: null) === []) {
+                if ($this->afterResults !== [] && ! $this->takesResultsAlone() && self::callsOf(self::lastTurn($history)) === []) {
                     $this->add($this->afterResults);
                 }
             }
@@ -327,6 +355,11 @@ abstract class BaseToolRunner implements IteratorAggregate
             return;
         }
 
+        // the turn the run went on with is the one refused, which the docs say to start again
+        if ($this->resumesFirst || $this->leftPaused) {
+            $this->unrun->takeBackPausedTurn();
+        }
+
         $this->thread->rewindTo($this->unrun, $this->summarized);
         $this->unrun = null;
         $this->afterResults = $this->pendingToolChanges = [];
@@ -338,9 +371,17 @@ abstract class BaseToolRunner implements IteratorAggregate
     private function turns(): Generator
     {
         $iterations = 0;
-        // a thread of your own can hold a turn the API paused: it's resumed before anything is added
+        // a thread of your own can hold a paused turn: it's resumed before anything is added
+        $this->thread?->dropCutReply();
         $paused = $this->thread?->isPaused() ?? false;
         $final = null;
+
+        foreach ($paused && $this->thread !== null ? $this->thread->ran() : [] as $id => $call) {
+            $this->ran[$id] = $call['result'];
+            $this->pushedByCalls[$id] = $call['pushed'];
+        }
+
+        $resumes = $paused && $this->thread?->lastMessage()?->resumptionToken() !== null;
 
         while ($this->maxIterations === null || $iterations < $this->maxIterations) {
             // before compacting, so a compaction due now summarizes them too
@@ -362,13 +403,34 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             $this->mutated = $this->compacted = false;
             $iterations++;
+            // the turn the run found paused, through each further pause
+            $this->resumesFirst = $resumes = $resumes && $paused;
 
             $this->messagesWithoutReply = $this->thread?->messages();
-            $this->ran = $this->neverRun = $this->pushedByCalls = [];
+            // a history that is sent ends in no assistant message but the parts of a turn to go on with
+            $this->earlier = self::blocksOf([self::lastTurn($this->history()) ?? []]);
+            $this->neverRun = [];
+
+            // what ran in the earlier parts of a turn stays done, and nothing of a part a caller went back before: its calls can
+            // come back with other inputs
+            $held = $paused ? array_fill_keys(array_map(self::idOf(...), self::toolCalls($this->earlier)), true) : [];
+            $this->ran = array_intersect_key($this->ran, $held);
+            $this->pushedByCalls = array_intersect_key($this->pushedByCalls, $held);
+
+            // the parts of a turn a token resumes, which a refusal ends for good
+            $asked = $this->history();
+            $byToken = ($paused && ($this->thread?->lastMessage() ?? $this->goesOn)?->resumptionToken() !== null) || MessageThread::withoutToken($this->fields) !== $this->fields;
+            $resumed = $byToken ? self::partsAt($asked, count($asked)) : 0;
+
             $this->forgetAnswer();
             // no turn while its request is out: one that fails leaves none
             $this->current = null;
             $item = $this->current = $this->sendTurn();
+            $before = $this->goesOn;
+            $this->goesOn = null;
+
+            // a token of the caller's resumed this turn, and no other
+            $this->fields = MessageThread::withoutToken($this->fields);
 
             // before the caller sees the reply, as the thread does, so a caller's change to `container` stands; a
             // container-bound tool refuses a request without it
@@ -392,7 +454,15 @@ abstract class BaseToolRunner implements IteratorAggregate
             $callerMessages = $this->history();
             $this->messagesWithoutReply = null;
 
-            $next = self::nextStep($message->stop_reason);
+            // the docs start such a turn again: a caller who keeps the history going on has it without the refused one
+            if ($resumed > 0 && $message->stop_reason === 'refusal' && json_encode(array_slice($callerMessages, 0, count($asked))) === json_encode($asked)) {
+                array_splice($callerMessages, count($asked) - $resumed, $resumed);
+                $this->messages = $this->thread === null ? self::messageList($callerMessages) : $this->messages;
+                $this->leftPaused = $this->leftPaused || $this->resumesFirst;
+                $before = null;
+            }
+
+            $next = $this->nextStepFrom($message);
             $paused = $next === self::RESUME;
 
             foreach ($next === self::RUN_TOOLS ? [] : $message->content as $block) {
@@ -426,6 +496,8 @@ abstract class BaseToolRunner implements IteratorAggregate
                 }
 
                 if ($paused) {
+                    $this->goesOn = $message;
+
                     continue;
                 }
             }
@@ -435,7 +507,20 @@ abstract class BaseToolRunner implements IteratorAggregate
             $this->thread?->setMessages($callerMessages);
 
             $history = $this->history();
-            $answer = $this->answer(end($history) ?: null);
+
+            // a caller who changed a field, or took back what came, can leave the history at a paused reply still
+            if ($this->thread === null) {
+                foreach ($this->changedByCaller() ? [$before, $message] : [] as $reply) {
+                    if ($reply !== null && $history !== [] && self::isPausedAt($reply) && MessageThread::sameMessage($reply, $history[count($history) - 1])) {
+                        $this->goesOn = $reply;
+
+                        break;
+                    }
+                }
+            }
+
+            $paused = $this->thread?->isPaused() ?? $this->goesOn !== null;
+            $answer = $paused ? null : $this->answer(self::lastTurn($history));
 
             if ($answer !== null) {
                 $this->addResults($answer);
@@ -493,12 +578,12 @@ abstract class BaseToolRunner implements IteratorAggregate
         if ($this->current !== null) {
             $reply = $this->reply($this->current);
 
-            return $this->compacted ? null : $this->answer($reply);
+            return $this->compacted || self::nextStep($reply->stop_reason) !== self::RUN_TOOLS
+                ? null
+                : $this->answer(self::joined($this->earlier, $reply));
         }
 
-        $history = $this->history();
-
-        return $this->answer(end($history) ?: null);
+        return $this->answer(self::lastTurn($this->history()));
     }
 
     /**
@@ -830,6 +915,28 @@ abstract class BaseToolRunner implements IteratorAggregate
     }
 
     /**
+     * The calls the current turn's earlier parts left to answer, when it goes on from a paused reply, and whether each has
+     * run: null for one that hasn't, else whether it failed.
+     *
+     * @return list<array{call: array<array-key, mixed>, failed: bool|null}>
+     */
+    protected function earlierCalls(): array
+    {
+        return array_map(fn (array $call): array => [
+            'call' => self::call($call),
+            'failed' => $this->hasRun(self::idOf($call)) ? ($this->ran[self::idOf($call)]['is_error'] ?? false) === true : null,
+        ], self::toolCalls($this->earlier));
+    }
+
+    /**
+     * Whether an earlier part of the current turn handed it to a fallback model.
+     */
+    protected function fellBackEarlier(): bool
+    {
+        return in_array('fallback', array_column(array_filter($this->earlier, is_array(...)), 'type'), true);
+    }
+
+    /**
      * Called once the run has ended, or the caller stopped it.
      */
     protected function stopped(): void {}
@@ -840,8 +947,12 @@ abstract class BaseToolRunner implements IteratorAggregate
     private function requestParameters(): array
     {
         $tools = array_map(fn (ToolContract|array $tool): array => $tool instanceof ToolContract ? $tool->toArray() : $tool, $this->tools);
+        // a turn a token resumes goes back as it came; the ones before it, and any other history, without what can't
+        $turn = isset($this->goesOn) && $this->goesOn->resumptionToken() !== null ? count($this->messages) - self::partsAt($this->messages, count($this->messages)) : count($this->messages);
+        $messages = [...MessageThread::withoutRefusedParts(array_slice($this->messages, 0, $turn)), ...array_slice($this->messages, $turn)];
+        $parameters = array_filter([...$this->fields, 'messages' => $messages, 'tools' => $tools === [] ? null : $tools], fn (mixed $value): bool => $value !== null);
 
-        return array_filter([...$this->fields, 'messages' => MessageThread::withoutRefusedParts($this->messages), 'tools' => $tools === [] ? null : $tools], fn (mixed $value): bool => $value !== null);
+        return $this->goesOn === null ? $parameters : MessageThread::goingOn($parameters, $this->goesOn);
     }
 
     /**
@@ -860,7 +971,7 @@ abstract class BaseToolRunner implements IteratorAggregate
         $thread->assertNextTurnCanBeSent();
 
         $messages = $thread->messages();
-        $answer = $this->answer($messages[self::afterTheLastReply($messages) - 1] ?? null);
+        $answer = $this->answer(self::lastTurn($messages, self::afterTheLastReply($messages)));
 
         if ($answer === null) {
             return false;
@@ -884,11 +995,12 @@ abstract class BaseToolRunner implements IteratorAggregate
         $answered = array_filter(array_column($answer['content'], 'tool_use_id'), is_string(...));
         $next = count($messages);
 
-        while ($next > 0 && array_intersect(array_map(self::idOf(...), self::callsOf($messages[$next - 1])), $answered) === []) {
-            $next--;
+        // turn by turn, each with every part of it
+        while ($next > 0 && array_intersect(array_map(self::idOf(...), self::callsOf(self::lastTurn($messages, $next))), $answered) === []) {
+            $next -= max(1, self::partsAt($messages, $next));
         }
 
-        $calls = array_map(self::idOf(...), self::callsOf($messages[$next - 1] ?? null));
+        $calls = array_map(self::idOf(...), self::callsOf(self::lastTurn($messages, $next)));
         $given = array_column(array_filter(self::blocksOf(array_slice($messages, $next)), is_array(...)), 'tool_use_id');
         $answer['content'] = array_values(array_filter($answer['content'], fn (array $result): bool => in_array($result['tool_use_id'] ?? null, $calls, true) && ! in_array($result['tool_use_id'] ?? null, $given, true)));
 
@@ -921,6 +1033,52 @@ abstract class BaseToolRunner implements IteratorAggregate
         }
 
         return $next;
+    }
+
+    /**
+     * How many assistant messages in a row a history's first `$end` ones end in: the parts of one turn, each paused reply's
+     * and the one that went on with it.
+     *
+     * @param  list<array<array-key, mixed>|CreateResponse>  $history
+     */
+    private static function partsAt(array $history, int $end): int
+    {
+        $parts = 0;
+
+        while ($parts < $end && ($history[$end - $parts - 1] instanceof CreateResponse || ($history[$end - $parts - 1]['role'] ?? null) === 'assistant')) {
+            $parts++;
+        }
+
+        return $parts;
+    }
+
+    /**
+     * The assistant turn a history, or its first `$end` messages, ends in, its parts as one message; null when it ends in
+     * none.
+     *
+     * @param  list<array<array-key, mixed>|CreateResponse>  $history
+     * @return array<array-key, mixed>|null
+     */
+    private static function lastTurn(array $history, ?int $end = null): ?array
+    {
+        $end ??= count($history);
+        $turn = array_map(MessageThread::messageParameter(...), array_slice($history, $end - self::partsAt($history, $end), self::partsAt($history, $end)));
+
+        // one message goes as it is, its content a text too
+        return count($turn) < 2 ? $turn[0] ?? null : ['role' => 'assistant', 'content' => self::blocksOf($turn)];
+    }
+
+    /**
+     * The current reply as its turn's one message, after the blocks of the parts before it.
+     *
+     * @param  list<mixed>  $earlier
+     * @return array<array-key, mixed>
+     */
+    private static function joined(array $earlier, CreateResponse $reply): array
+    {
+        $message = MessageThread::messageParameter($reply);
+
+        return $earlier === [] ? $message : ['role' => 'assistant', 'content' => [...$earlier, ...self::blocksOf([$message])]];
     }
 
     /**
@@ -990,15 +1148,15 @@ abstract class BaseToolRunner implements IteratorAggregate
     }
 
     /**
-     * The user message answering an assistant message's tool calls, made once for the current reply: `generateToolResponse()`
+     * The user message answering an assistant turn's tool calls, made once for the current reply: `generateToolResponse()`
      * and the loop share it.
      *
-     * @param  array<array-key, mixed>|CreateResponse|null  $message
+     * @param  array<array-key, mixed>|null  $message
      * @return array{role: 'user', content: list<array<string, mixed>>}|null
      */
-    private function answer(array|CreateResponse|null $message): ?array
+    private function answer(?array $message): ?array
     {
-        if ($message === null || ($message instanceof CreateResponse && self::nextStep($message->stop_reason) !== self::RUN_TOOLS)) {
+        if ($message === null) {
             return null;
         }
 
@@ -1020,10 +1178,10 @@ abstract class BaseToolRunner implements IteratorAggregate
      * The `tool_result` blocks answering an assistant message's client tool calls (never a server tool's), each tool
      * dispatched on its `name` and `toolset_name` together; null when it calls none.
      *
-     * @param  array<array-key, mixed>|CreateResponse|null  $message
+     * @param  array<array-key, mixed>  $message
      * @return list<array<string, mixed>>|null
      */
-    private function results(array|CreateResponse|null $message): ?array
+    private function results(array $message): ?array
     {
         // a copy of a reply whose calls never run, put in the history by the caller, answers nothing either
         $calls = array_filter(self::callsOf($message), fn (array $call): bool => ! isset($this->neverRun[self::idOf($call)]));
@@ -1318,15 +1476,10 @@ abstract class BaseToolRunner implements IteratorAggregate
      */
     private function takesResultsAlone(): bool
     {
-        foreach (array_reverse($this->history()) as $message) {
-            $message = $message instanceof CreateResponse ? MessageThread::messageParameter($message) : $message;
+        $history = $this->history();
+        $turn = self::lastTurn($history, self::afterTheLastReply($history));
 
-            if (($message['role'] ?? null) === 'assistant') {
-                return is_array($message['content'] ?? null) && MessageThread::waitsForServer($message['content']);
-            }
-        }
-
-        return false;
+        return is_array($turn['content'] ?? null) && MessageThread::waitsForServer($turn['content']);
     }
 
     /**
@@ -1342,6 +1495,7 @@ abstract class BaseToolRunner implements IteratorAggregate
         // checked again: `context_management` can have changed since it was asked for
         self::assertNoCompactionEdit($this->getParams()['context_management'] ?? null);
         $this->pendingCompaction = null;
+        $this->earlier = [];
         $this->forgetAnswer();
         $this->removedByHistory = array_diff_key($this->runnable, $this->availableToolNames());
         $summarized = count($this->history());
@@ -1441,17 +1595,39 @@ abstract class BaseToolRunner implements IteratorAggregate
     /**
      * The compaction to send now that the run ended on this reply: none when it ends with tool calls never run, since
      * the API can't compact a conversation whose last turn has an unanswered call (a discarded reply's aren't in it, and a
-     * thread leaves out a server tool's that was cut off), nor when a refused run taken back leaves no history.
+     * thread leaves out a server tool's that was cut off), nor when a refused run taken back leaves no history, nor when the
+     * turn isn't over: it holds a resumption token, or was cut with nothing after its thinking or a server tool.
      *
      * @return array<string, mixed>|null
      */
     private function pendingCompactionAfter(CreateResponse $final): ?array
     {
-        if ((! MessageThread::discards($final) && self::toolCalls($final->content) !== []) || $this->history() === [] || ($this->thread === null && $this->takesResultsAlone())) {
+        $calls = MessageThread::discards($final) ? [] : self::callsOf(self::joined($this->earlier, $final));
+
+        if ($calls !== [] || $final->resumptionToken() !== null || $this->endsMidTurn($final) || $this->history() === [] || ($this->thread === null && $this->takesResultsAlone())) {
             $this->pendingCompaction = null;
         }
 
         return $this->pendingCompaction;
+    }
+
+    /**
+     * Whether a reply with resumption on was cut where no summary can be asked for. A thread sends the text it was cut in as
+     * its last block; without one the history has only what was complete.
+     */
+    private function endsMidTurn(CreateResponse $final): bool
+    {
+        if (! in_array($final->stop_reason, ['max_tokens', 'server_timeout'], true) || $final->stop_details?->resumption === null) {
+            return false;
+        }
+
+        $history = $this->thread?->parameters()['messages'] ?? $this->messages;
+        $message = is_array($history) ? end($history) : null;
+        $blocks = is_array($message) && ($message['role'] ?? null) === 'assistant' && is_array($message['content'] ?? null) ? $message['content'] : [];
+        $last = end($blocks);
+        $type = is_array($last) ? $last['type'] ?? null : null;
+
+        return ! is_string($type) || preg_match('/(thinking|_tool_use|_tool_result)$/', $type) === 1;
     }
 
     /**
@@ -1513,14 +1689,28 @@ abstract class BaseToolRunner implements IteratorAggregate
         }
     }
 
+    /**
+     * What the run does after a reply. One that still holds a resumption token when the client resumes turns by itself has
+     * reached a limit, or the check said no, so the run ends there too.
+     */
+    private function nextStepFrom(CreateResponse $reply): string
+    {
+        return $reply->resumptionToken() !== null && MessageThread::autoResumeOf($this->client) !== null ? self::STOP : self::nextStep($reply->stop_reason);
+    }
+
+    private static function isPausedAt(CreateResponse $reply): bool
+    {
+        return $reply->resumptionToken() !== null || self::nextStep($reply->stop_reason) === self::RESUME;
+    }
+
     private static function nextStep(?string $stopReason): string
     {
         return match ($stopReason) {
             'tool_use' => self::RUN_TOOLS,
             // pause_after_compaction hands the turn back before Claude answers; sending it back as it is goes on
             'pause_turn', 'compaction' => self::RESUME,
-            // end_turn, stop_sequence, max_tokens, model_context_window_exceeded, refusal, schema_enforcement_failed, and
-            // a reason newer than this
+            // end_turn, stop_sequence, max_tokens, server_timeout, model_context_window_exceeded, refusal,
+            // schema_enforcement_failed, and a reason newer than this
             default => self::STOP,
         };
     }
