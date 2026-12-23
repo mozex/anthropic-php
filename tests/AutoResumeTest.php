@@ -11,8 +11,10 @@ use Anthropic\Middleware\RefusalFallbackMiddleware;
 use Anthropic\Responses\Messages\StreamResponse;
 use Anthropic\Resumption\AutoResume;
 use Anthropic\Resumption\PausedTurn;
+use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\NetworkExceptionInterface;
 use Psr\Http\Message\RequestInterface;
@@ -416,6 +418,10 @@ test('the check gets the paused turn before each resume, and can stop it', funct
         ->and($http->requests)->toHaveCount(2)
         ->and($turns)->toHaveCount(2)
         ->and($turns[0]->message->stop_reason)->toBe('max_tokens')
+        // the text so far, to save or show, streamed or not
+        ->and($turns[0]->message->incomplete_content[0]->type)->toBe('incomplete_text')
+        ->and($turns[0]->message->incomplete_content[0]->text)->toBe('An ind')
+        ->and($turns[1]->message->incomplete_content[0]->text)->toBe(substr(GUIDE, 0, 20))
         ->and($turns[0]->message->meta()->requestId)->toBe('req_1')
         ->and($turns[0]->resumes)->toBe([])
         ->and($turns[1]->message->stop_reason)->toBe('server_timeout')
@@ -548,6 +554,85 @@ test('a config sets the limit, and the settings read it back', function (mixed $
 test('a config refuses a limit that isn\'t a whole number', function (mixed $value) {
     expect(fn () => Anthropic::factory()->withConfig(['max_resumes' => $value]))->toThrow(InvalidArgumentException::class, 'The [max_resumes] config value must be a whole number of 0 or more.');
 })->with([[-1], ['many'], [1.5], [true]]);
+
+test('a cut call reaches the check with the input so far', function (bool $streamed) {
+    $call = ['type' => 'tool_use', 'id' => 'toolu_1', 'name' => 'read', 'input' => ['path' => 'notes.txt']];
+    $http = new ResumableClient(resumable('max_tokens', [$call], 'token-1', cut: 8));
+    $turns = new ArrayObject;
+
+    $http->ask($streamed, configure: fn (Factory $factory): Factory => $factory->withAutoResume(shouldResume: function (PausedTurn $turn) use ($turns): bool {
+        $turns[] = $turn->message;
+
+        return false;
+    }));
+
+    expect($turns[0]->content)->toBe([])
+        ->and($turns[0]->incomplete_content[0]->type)->toBe('incomplete_tool_use')
+        ->and($turns[0]->incomplete_content[0]->partial_json)->toBe('{"path":')
+        ->and($turns[0]->incomplete_content[0]->tool_use_id)->toBe('toolu_1');
+})->with('modes');
+
+test('an error in a resuming stream names the request that failed, after the usage before it', function () {
+    $failed = resumableEvents(2, resumable('end_turn', [['type' => 'text', 'text' => GUIDE]], replayed: 6));
+    $error = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+    $http = new ResumableClient(
+        resumable('max_tokens', [['type' => 'text', 'text' => GUIDE]], 'token-1', cut: 6),
+        new Response(200, ['Content-Type' => 'text/event-stream', 'request-id' => 'req_second'], str_replace("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", $error, $failed)),
+    );
+    $usage = new ArrayObject;
+    $stream = $http->client(fn (Factory $factory): Factory => $factory->withAutoResume(3)->withStreamCompletionHandler(function (StreamResponse $stream) use ($usage): void {
+        $usage[] = $stream->usage()['output_tokens'];
+    }))->messages()->createStreamed(['model' => 'claude-opus-5-6', 'max_tokens' => 10, 'messages' => [['role' => 'user', 'content' => 'Hi']]]);
+
+    try {
+        $stream->finalMessage();
+        $thrown = null;
+    } catch (OverloadedException $thrown) {
+    }
+
+    expect($thrown?->getRequestId())->toBe('req_second')
+        ->and($usage->getArrayCopy())->toBe([10]);
+});
+
+test('what a stream held back reaches the reader before the failure that ended it', function (?string $error) {
+    $events = resumableEvents(1, resumable('end_turn', [['type' => 'text', 'text' => GUIDE]]));
+    $body = Utils::streamFor(str_replace("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", $error ?? '', $events));
+
+    if ($error === null) {
+        $body = new FnStream([
+            'isSeekable' => fn (): bool => false,
+            'getMetadata' => fn (): mixed => null,
+            'eof' => fn (): bool => false,
+            'close' => fn (): null => null,
+            'read' => fn (int $length): string => $body->eof() || ($bytes = $body->read($length)) === '' ? throw new RuntimeException('Connection reset by peer') : $bytes,
+        ]);
+    }
+
+    $http = new ResumableClient(new Response(200, ['Content-Type' => 'text/event-stream'], $body));
+    $usage = new ArrayObject;
+    $stream = $http->client(fn (Factory $factory): Factory => $factory->withAutoResume(3)->withStreamCompletionHandler(function (StreamResponse $stream) use ($usage): void {
+        $usage[] = $stream->usage()['output_tokens'];
+    }))->messages()->createStreamed(['model' => 'claude-opus-5-6', 'max_tokens' => 10, 'messages' => [['role' => 'user', 'content' => 'Hi']]]);
+
+    expect(fn () => $stream->finalMessage())->toThrow(Exception::class)
+        // the final count, not message_start's
+        ->and($usage->getArrayCopy())->toBe([5]);
+})->with([
+    'an error event' => ["event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"}}\n\n"],
+    'a read that fails' => [null],
+]);
+
+test('a stream is one because it was asked for, whatever content type a gateway gives it', function () {
+    $http = new ResumableClient(
+        new Response(200, [], resumableEvents(1, resumable('max_tokens', [['type' => 'text', 'text' => GUIDE]], 'token-1', cut: 6))),
+        new Response(200, ['Content-Type' => 'text/plain'], resumableEvents(2, resumable('end_turn', [['type' => 'text', 'text' => GUIDE]], replayed: 6))),
+    );
+
+    [$reply, $events] = $http->ask(true);
+
+    expect($reply->content[0]->text)->toBe(GUIDE)
+        ->and(shownBy($events))->toBe(GUIDE);
+});
 
 test('a caller\'s own token is resumed, on the assistant message it came with', function (bool $streamed, mixed $given, array $before) {
     $http = new ResumableClient(

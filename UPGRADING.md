@@ -2,17 +2,19 @@
 
 ## To 1.18.0
 
-### A Float Stays One In A Request
+### A Float In The Messages Stays One
 
-**Likelihood Of Impact: Low**
+**Likelihood Of Impact: Very Low**
 
-A float without a fraction goes out as `1.0`, where it used to go out as `1`. The API reads both as the same number, and a tool input now goes back exactly as Claude wrote it. A test that compares a request's raw body may need the new form.
+A float without a fraction inside `messages`, such as one in a tool input you send back, goes out as `1.0`, where it used to go out as `1`: the block is then the one Claude wrote. Everywhere else a whole float still goes out as an integer. A test that compares a request's raw body may need the new form.
 
 ### Replies With Resumable Messages Enabled
 
 **Likelihood Of Impact: Low**
 
 If you already send `resumption` yourself, `finalMessage()`, `currentMessage()` and `MessageAccumulator` now put a block that was cut in `incomplete_content`, as the API does without streaming. It used to stay in `content`, where sending it back was an error. `stop_details` is set on every reply then, so check its `type` or the `stop_reason` before you treat one as a refusal.
+
+A request with `resumption` enabled throws on a client with `RefusalFallbackMiddleware`, whose retries need a token the API doesn't give then. Send the `fallbacks` parameter for refusals where the API takes it, or leave `resumption` out.
 
 `parse()` on a reply that stopped with `server_timeout` throws a `StructuredOutputException` whose `reason` is `server_timeout`, where it was `no_json` or `invalid`.
 

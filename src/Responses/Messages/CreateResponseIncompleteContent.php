@@ -65,4 +65,30 @@ class CreateResponseIncompleteContent
 
         return array_replace($this->attributes, $result);
     }
+
+    /**
+     * The `incomplete_content` of a stream that stopped inside a block, as the API gives it without streaming: empty for
+     * a type with no `incomplete_` form, such as `redacted_thinking`.
+     *
+     * @internal
+     *
+     * @param  array<array-key, mixed>  $block  the block as far as it came
+     * @param  string  $json  a tool call's input as far as it came
+     * @return list<array<array-key, mixed>>
+     */
+    public static function ofCut(array $block, string $json): array
+    {
+        $type = $block['type'] ?? null;
+
+        return match ($type) {
+            'text' => [['type' => 'incomplete_text', 'citations' => ($block['citations'] ?? null) ?: null] + $block],
+            'thinking', 'connector_text' => [['type' => "incomplete_{$type}"] + array_diff_key($block, ['signature' => true])],
+            'tool_use', 'server_tool_use', 'mcp_tool_use' => [[
+                'type' => "incomplete_{$type}",
+                'partial_json' => $json,
+                'tool_use_id' => $block['id'] ?? null,
+            ] + array_diff_key($block, ['id' => true, 'input' => true]) + ($type === 'tool_use' ? ['toolset_name' => null] : [])],
+            default => [],
+        };
+    }
 }

@@ -35,7 +35,9 @@ $stream->finalMessage()->stop_reason; // 'end_turn'
 
 Every Messages call of that client now asks for a token, and a turn that stops with one goes on in another request, up to three here. You get one reply with the content of all of them. `create()` works the same way, though a long answer is better streamed: a single request can outlast your HTTP client's timeout, which applies to each request by itself.
 
-A stream shows each character once. A sentence that was cut goes on in the same block, and the next request is sent while you read, so expect a pause there.
+A stream shows each character once. A sentence that was cut goes on in the same block, and the next request is sent while you read, so expect a pause there. If you loop over the raw events, a turn that goes on has `message_delta` events with a null `stop_reason` in the middle: they carry the usage so far, and the one with a `stop_reason` is the end.
+
+The API gives tokens to long replies. One cut at 16,384 tokens can come back without any, so raise `max_tokens` first: 32,768 and more is what this is for.
 
 `max_tokens` is each request's limit too, so the call above can write four times 32,768 tokens. The API bills every request, and the earlier output counts as input on the next one. `usage` adds them all up, with each request listed in `usage.iterations`; `billedTokens()` is their total.
 
@@ -51,7 +53,7 @@ if (in_array($response->stop_reason, ['max_tokens', 'server_timeout'], true)) {
 }
 ```
 
-With resuming on, a block that was cut isn't in `content`. So a call with a small `max_tokens`, which used to give you the start of an answer, can give an empty `content` and the text in `incomplete_content`.
+With resuming on, a block that was cut isn't in `content`. So a call with a small `max_tokens`, which used to give you the start of an answer, can give an empty `content` and the text in `incomplete_content`, and `finalText()` on its stream is empty too.
 
 ### Deciding each time
 
@@ -80,11 +82,11 @@ Saving `parameters` is worth it for expensive turns. A resuming request has the 
 
 ```php
 $response = $client->messages()->create(
-    json_decode(file_get_contents('guide.json'), true)
+    (array) json_decode(file_get_contents('guide.json'))
 );
 ```
 
-That reply holds what came after the pause. If the turn has tool calls or thinking, decode the JSON into objects and convert only the top level (`(array) json_decode($json)`): PHP arrays turn an empty `{}` into `[]`, and the API refuses a block that changed. The file holds everything your request did, so keep it where you keep prompts, and remember the tokens of any `mcp_servers`.
+That reply holds what came after the pause. Decode the JSON into objects, as above, and not into arrays: an array turns an empty `{}`, such as the `properties` of a tool without arguments, into `[]`, and the API refuses a request that changed. The file holds everything your request did, so keep it where you keep prompts, and remember the tokens of any `mcp_servers`.
 
 ### What it leaves alone
 

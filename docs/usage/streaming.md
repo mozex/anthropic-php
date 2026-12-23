@@ -109,7 +109,7 @@ As you iterate, you'll receive events in this order:
 | `content_block_start` | Start of each content block | Block type and index (e.g., `text`, `tool_use`, `thinking`) |
 | `content_block_delta` | Multiple times per block | Incremental content (text chunks, JSON fragments, thinking) |
 | `content_block_stop` | End of each content block | Block index |
-| `message_delta` | Once, near the end | Stop reason, `stop_details` on a refusal, the code execution container, and final usage |
+| `message_delta` | Near the end, and at each pause of a [resumed turn](./resumption.md) with a null stop reason | Stop reason, `stop_details` on a refusal, the code execution container, and final usage |
 
 The client skips `ping` events and ends the loop at `message_stop`, which your loop doesn't receive. Any other event type reaches your loop, including types the API adds later, so check `$response->type` rather than assuming this table is complete. If an error occurs mid-stream, the client throws an `ErrorException` (see [Error Handling](../reference/error-handling.md)).
 

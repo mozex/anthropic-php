@@ -222,9 +222,7 @@ class Payload
 
                 $headers = $headers->withContentType($this->contentType, '; boundary='.$streamBuilder->getBoundary());
             } else {
-                // no parameters is an empty object: the API refuses a body that is a list ("got list"). A float stays one
-                // (`1.0`, never `1`), so a tool input goes back as Claude wrote it.
-                $body = $psr17Factory->createStream($this->parameters === [] ? '{}' : json_encode($this->parameters, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION));
+                $body = $psr17Factory->createStream($this->json());
             }
         }
 
@@ -426,5 +424,31 @@ class Payload
     private static function dedupeBetas(array $betas): array
     {
         return array_values(array_unique($betas));
+    }
+
+    /**
+     * The parameters as a JSON object: no parameters is an empty one, since the API refuses a body that is a list ("got
+     * list"). A float in `messages` stays one (`1.0`, never `1`), so a tool input goes back as Claude wrote it; anywhere
+     * else a whole one goes out as an integer, which is all the API takes for `max_tokens` (PHP's `ceil()` gives a float).
+     */
+    private function json(): string
+    {
+        $flags = JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE;
+
+        if ($this->parameters === []) {
+            return '{}';
+        }
+
+        if (! isset($this->parameters['messages'])) {
+            return json_encode($this->parameters, $flags);
+        }
+
+        $fields = [];
+
+        foreach ($this->parameters as $name => $value) {
+            $fields[] = json_encode((string) $name, $flags).':'.json_encode($value, $name === 'messages' ? $flags | JSON_PRESERVE_ZERO_FRACTION : $flags);
+        }
+
+        return '{'.implode(',', $fields).'}';
     }
 }

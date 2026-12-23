@@ -76,11 +76,13 @@ test('post verb has a body', function () {
     ]));
 });
 
-test('a float stays one in the body, as Claude wrote it in a tool input', function () {
-    $request = Payload::create('messages', ['temperature' => 1.0, 'input' => ['ratio' => 2.0, 'count' => 2]])
+test('a float stays one in the messages, as Claude wrote it in a tool input, and only there', function () {
+    $parameters = ['max_tokens' => ceil(249.2), 'messages' => [['role' => 'assistant', 'content' => [['type' => 'tool_use', 'id' => 'toolu_01', 'name' => 'scale', 'input' => ['ratio' => 2.0, 'count' => 2]]]]], 'thinking' => ['budget_tokens' => 1024.0], 'system' => 'Zürich / 1'];
+    $request = Payload::create('messages', $parameters)
         ->toRequest(BaseUri::from('api.anthropic.com/v1'), Headers::withAuthorization(ApiKey::from('foo')), QueryParams::create());
 
-    expect($request->getBody()->getContents())->toBe('{"temperature":1.0,"input":{"ratio":2.0,"count":2}}');
+    // the API refuses `250.0` for an integer
+    expect($request->getBody()->getContents())->toBe('{"max_tokens":250,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"scale","input":{"ratio":2.0,"count":2}}]}],"thinking":{"budget_tokens":1024},"system":"Zürich \/ 1"}');
 });
 
 test('betas in create params become an anthropic-beta header and are stripped from the body', function () {

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Anthropic\Resumption;
 
+use Anthropic\Exceptions\ErrorException;
 use Anthropic\Middleware\SplicedStream;
+use Anthropic\Responses\Messages\CreateResponseIncompleteContent;
 use Closure;
 use Psr\Http\Message\ResponseInterface;
 use stdClass;
@@ -58,6 +60,13 @@ class ResumedStream extends SplicedStream
     private ?array $held = null;
 
     /**
+     * The block the current response stopped inside, for its `incomplete_content`: the block and a call's JSON so far.
+     *
+     * @var array{stdClass, string}|null
+     */
+    private ?array $cut = null;
+
+    /**
      * The start of a block that doesn't fill in deltas, not sent yet.
      */
     private ?string $waiting = null;
@@ -90,7 +99,15 @@ class ResumedStream extends SplicedStream
             return;
         }
 
-        $event = $this->nextEvent();
+        try {
+            $event = $this->nextEvent();
+        } catch (Throwable $exception) {
+            // what came before a failed read is the reader's first
+            $this->sendEnding();
+            $this->failure = $exception;
+
+            return;
+        }
 
         if ($event === null) {
             $this->flush();
@@ -107,6 +124,7 @@ class ResumedStream extends SplicedStream
             'content_block_stop' => $this->closed($data),
             'message_delta' => $this->ending($data),
             'message_stop' => $this->finished($data),
+            'error' => $this->failed($data),
             default => $this->emit($type, $data),
         };
     }
@@ -160,6 +178,7 @@ class ResumedStream extends SplicedStream
         }
 
         $this->blocks[$index] = clone $block;
+        $this->cut = null;
         $type = $block->type ?? null;
         $fills = in_array($type, self::FILLED, true);
 
@@ -206,7 +225,8 @@ class ResumedStream extends SplicedStream
         if (($event->incomplete ?? null) === true) {
             $type = is_int($index) ? $this->blocks[$index]->type ?? null : null;
 
-            if (is_int($index)) {
+            if (is_int($index) && isset($this->blocks[$index])) {
+                $this->cut = [$this->blocks[$index], $this->inputs[$index] ?? ''];
                 unset($this->blocks[$index], $this->inputs[$index]);
             }
 
@@ -271,8 +291,14 @@ class ResumedStream extends SplicedStream
         }
 
         $this->message->content = $this->folded();
+
+        if ($this->cut !== null) {
+            [$block, $json] = $this->cut;
+            $this->message->incomplete_content = CreateResponseIncompleteContent::ofCut((array) json_decode(self::encode($block), true), $json);
+        }
+
         $this->turn->join($this->message, $this->response);
-        $this->message = null;
+        $this->message = $this->cut = null;
 
         try {
             $this->resuming = ($this->wants)();
@@ -321,6 +347,32 @@ class ResumedStream extends SplicedStream
             $this->release();
         }
 
+        $this->sendEnding();
+    }
+
+    /**
+     * An `error` event in place of the response's end, after what was held back of that. It names the request that failed,
+     * which the headers the reader has, the first response's, don't.
+     */
+    private function failed(string $data): void
+    {
+        $this->sendEnding();
+        $event = $this->turn->isResumed() ? self::decode($data) : null;
+        $requestId = ErrorException::requestIdOf($this->response);
+
+        if ($event !== null && $requestId !== null && ! isset($event->request_id)) {
+            $event->request_id = $requestId;
+            $data = self::encode($event);
+        }
+
+        $this->emit('error', $data);
+    }
+
+    /**
+     * The events kept back, a resumed turn's `message_delta` with the usage of every request and the latest container.
+     */
+    private function sendEnding(): void
+    {
         foreach ($this->ending as [$type, $data]) {
             $event = $type === 'message_delta' && $this->turn->isResumed() ? self::decode($data) : null;
 
@@ -336,6 +388,8 @@ class ResumedStream extends SplicedStream
 
             $this->emit($type, $data);
         }
+
+        $this->ending = [];
     }
 
     /**

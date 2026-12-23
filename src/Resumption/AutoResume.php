@@ -67,6 +67,7 @@ class AutoResume
         }
 
         $resumption = $body->resumption ?? null;
+        $streamed = ($body->stream ?? null) === true;
         unset($body);
 
         if (! $resumption instanceof stdClass || ($resumption->type ?? null) !== 'enabled') {
@@ -83,7 +84,7 @@ class AutoResume
         $turn = new Turn;
         $resume = fn (): ResponseInterface => $send($this->resuming($request, $turn));
 
-        if (str_contains(strtolower($response->getHeaderLine('Content-Type')), 'event-stream')) {
+        if ($streamed) {
             $stream = new ResumedStream($response, $turn, fn (): bool => $this->wants($turn, $request), function () use ($resume, $check): ResponseInterface {
                 $response = $resume();
                 $check($response);

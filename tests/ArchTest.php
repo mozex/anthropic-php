@@ -192,10 +192,13 @@ arch('middleware')->expect('Anthropic\Middleware')->toOnlyUse([
 
 arch('resumption')->expect('Anthropic\Resumption')->toOnlyUse([
     'Anthropic\Exceptions\InvalidArgumentException',
+    // a response's request ID
+    'Anthropic\Exceptions\ErrorException',
     // the stream both it and the refusal fallback build on
     'Anthropic\Middleware\SplicedStream',
     // what the caller's check gets
     'Anthropic\Responses\Messages\CreateResponse',
+    'Anthropic\Responses\Messages\CreateResponseIncompleteContent',
     'Anthropic\Responses\Meta\MetaInformation',
     'Anthropic\Schema\EmptyObjects',
     'Http\Discovery\Psr17Factory',

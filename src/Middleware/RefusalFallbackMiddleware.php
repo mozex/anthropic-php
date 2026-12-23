@@ -618,7 +618,7 @@ class RefusalFallbackMiddleware
         $message->usage = $usage;
 
         return $response
-            ->withBody((new Psr17Factory)->createStream(json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION)))
+            ->withBody((new Psr17Factory)->createStream(json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)))
             ->withoutHeader('Content-Length');
     }
 
@@ -652,7 +652,7 @@ class RefusalFallbackMiddleware
     private static function withBody(RequestInterface $request, array $body): RequestInterface
     {
         return $request
-            ->withBody((new Psr17Factory)->createStream(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION)))
+            ->withBody((new Psr17Factory)->createStream(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)))
             ->withoutHeader('Content-Length');
     }
 

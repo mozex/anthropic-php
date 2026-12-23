@@ -309,17 +309,7 @@ class MessageAccumulator
         unset($this->inputs[$index]);
 
         $this->message['content'] = $content;
-        $this->message['incomplete_content'] = match ($type = $block['type'] ?? null) {
-            'text' => [['type' => 'incomplete_text', 'citations' => ($block['citations'] ?? null) ?: null] + $block],
-            'thinking' => [['type' => 'incomplete_thinking'] + array_diff_key($block, ['signature' => true])],
-            'connector_text' => [['type' => 'incomplete_connector_text'] + array_diff_key($block, ['signature' => true])],
-            'tool_use', 'server_tool_use', 'mcp_tool_use' => [[
-                'type' => "incomplete_{$type}",
-                'partial_json' => $json,
-                'tool_use_id' => $block['id'] ?? null,
-            ] + array_diff_key($block, ['id' => true, 'input' => true]) + ($type === 'tool_use' ? ['toolset_name' => null] : [])],
-            default => [],
-        };
+        $this->message['incomplete_content'] = CreateResponseIncompleteContent::ofCut($block, $json);
     }
 
     /**
