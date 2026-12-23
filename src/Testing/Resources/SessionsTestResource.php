@@ -69,4 +69,9 @@ class SessionsTestResource implements SessionsContract
     {
         return new SessionResourcesTestResource($this->fake);
     }
+
+    public function events(): SessionEventsTestResource
+    {
+        return new SessionEventsTestResource($this->fake);
+    }
 }

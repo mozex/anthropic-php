@@ -1,0 +1,79 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Anthropic\Testing\Resources;
+
+use Anthropic\Contracts\Resources\SessionEventsContract;
+use Anthropic\Resources\Concerns\FollowsSessions;
+use Anthropic\Resources\Concerns\Paginates;
+use Anthropic\Resources\SessionEvents;
+use Anthropic\Responses\Sessions\SentSessionEventsResponse;
+use Anthropic\Responses\Sessions\SessionEvent;
+use Anthropic\Responses\Sessions\SessionEventListResponse;
+use Anthropic\Responses\Sessions\SessionEventStream;
+use Anthropic\Responses\Sessions\SessionResponse;
+use Anthropic\Testing\Resources\Concerns\Testable;
+use Closure;
+use Generator;
+
+class SessionEventsTestResource implements SessionEventsContract
+{
+    use FollowsSessions {
+        follow as private reconnect;
+    }
+    use Paginates;
+    use Testable;
+
+    protected function resource(): string
+    {
+        return SessionEvents::class;
+    }
+
+    public function list(string $sessionId, array $parameters = []): SessionEventListResponse
+    {
+        return $this->record(__FUNCTION__, func_get_args());
+    }
+
+    /**
+     * Lists a session's whole history, page by page: the client follows the cursor until the last page and yields one
+     * `SessionEvent` at a time. Nothing is requested until you loop over it.
+     *
+     * @param  array<string, mixed>  $parameters
+     * @return Generator<int, SessionEvent, mixed, void>
+     */
+    public function iterate(string $sessionId, array $parameters = []): Generator
+    {
+        return $this->paginate($parameters, fn (array $parameters): SessionEventListResponse => $this->list($sessionId, $parameters), fn (SessionEventListResponse $page): array => $page->data);
+    }
+
+    public function send(string $sessionId, array $parameters): SentSessionEventsResponse
+    {
+        return $this->record(__FUNCTION__, func_get_args());
+    }
+
+    public function stream(string $sessionId, array $parameters = []): SessionEventStream
+    {
+        return $this->record(__FUNCTION__, func_get_args());
+    }
+
+    /**
+     * Follows a session as the client does, without its pauses: each connection takes a stream (`stream`), the session
+     * (`Sessions::class`'s `retrieve`) and its history (`list`) from the fake, in that order, and the first one then the
+     * answer to what it sends (`send`).
+     *
+     * @param  array<string, mixed>  $parameters
+     * @param  list<array<string, mixed>>  $send
+     * @param  (Closure(int): void)|null  $sleep
+     * @return Generator<int, SessionEvent, mixed, void>
+     */
+    public function follow(string $sessionId, array $parameters = [], array $send = [], ?Closure $sleep = null): Generator
+    {
+        return $this->reconnect($sessionId, $parameters, $send, $sleep ?? static function (int $seconds): void {});
+    }
+
+    private function session(string $sessionId): SessionResponse
+    {
+        return (new SessionsTestResource($this->fake))->retrieve($sessionId);
+    }
+}

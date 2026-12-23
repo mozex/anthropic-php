@@ -20,6 +20,7 @@ use Anthropic\Responses\Organization\ExternalKeyResponse;
 use Anthropic\Responses\Organization\FederationRuleResponse;
 use Anthropic\Responses\Organization\ServiceAccountResponse;
 use Anthropic\Responses\Organization\WorkspaceResponse;
+use Anthropic\Responses\Sessions\SessionEventStream;
 use Anthropic\Responses\Sessions\SessionResponse;
 use Anthropic\Responses\Skills\SkillResponse;
 use Anthropic\Responses\UserProfiles\UserProfileResponse;
@@ -35,6 +36,8 @@ class SubclassedCompletionsCreateStreamedResponse extends CompletionsCreateStrea
 class SubclassedBatchResponse extends BatchResponse {}
 
 class SubclassedBatchResultResponse extends BatchResultResponse {}
+
+class SubclassedSessionEventStream extends SessionEventStream {}
 
 class SubclassedFileResponse extends FileResponse {}
 
@@ -102,4 +105,11 @@ test('a subclass of batch results fakes from its parent fixture', function () {
 
     expect($fake)->toBeInstanceOf(BatchResultResponse::class)
         ->and(iterator_to_array($fake->getIterator()))->not->toBeEmpty();
+});
+
+test('a subclass of a session\'s stream fakes from its parent fixture', function () {
+    $fake = SubclassedSessionEventStream::fake();
+
+    expect($fake)->toBeInstanceOf(SessionEventStream::class)
+        ->and(iterator_to_array($fake->getIterator()))->toHaveCount(3);
 });

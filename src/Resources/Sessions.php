@@ -148,4 +148,12 @@ class Sessions implements SessionsContract
     {
         return new SessionResources($this->transporter);
     }
+
+    /**
+     * Sends a session its events, lists its history, and streams or follows what happens in it.
+     */
+    public function events(): SessionEvents
+    {
+        return new SessionEvents($this->transporter);
+    }
 }

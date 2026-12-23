@@ -10,7 +10,6 @@ use Anthropic\Platforms\EventStream;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
 use GuzzleHttp\Psr7\FnStream;
-use GuzzleHttp\Psr7\NoSeekStream;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\Psr7\Utils;
 use Psr\Http\Message\ResponseInterface;
@@ -85,38 +84,6 @@ function liveStreamTypes(Closure $client, string $contentType, Closure $encode, 
     }
 
     return [$types, $read];
-}
-
-/**
- * A network body whose reads fail where null is queued, as PHP's do on a timeout or a broken connection.
- *
- * @param  list<string|null>  $pieces
- */
-function stallingBody(array $pieces, bool $timesOut): StreamInterface
-{
-    return FnStream::decorate(new NoSeekStream(Utils::streamFor('')), [
-        'read' => function (int $length) use (&$pieces): string {
-            if ($pieces === []) {
-                return '';
-            }
-
-            $piece = array_shift($pieces);
-
-            if ($piece === null) {
-                throw new RuntimeException('Unable to read from stream');
-            }
-
-            if (strlen($piece) > $length) {
-                array_unshift($pieces, substr($piece, $length));
-            }
-
-            return substr($piece, 0, $length);
-        },
-        'eof' => function () use (&$pieces): bool {
-            return $pieces === [];
-        },
-        'getMetadata' => fn (?string $key = null): mixed => ['unread_bytes' => 0, 'timed_out' => $timesOut][$key] ?? null,
-    ]);
 }
 
 test('a stream silent for longer than the timeout goes on, and one silent for twice as long fails', function (Closure $read, string $first, string $second) {

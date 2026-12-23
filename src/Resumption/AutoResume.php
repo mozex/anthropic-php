@@ -236,7 +236,7 @@ class AutoResume
 
         /** @var array<string, mixed> $message */
         $message = json_decode($json, true);
-        $message['content'] = EmptyObjects::inputs(is_array($message['content'] ?? null) ? $message['content'] : [], $json);
+        $message['content'] = EmptyObjects::inputs(is_array($message['content'] ?? null) ? $message['content'] : [], $json, 'content');
 
         // a thread's as a request without it: the API keeps a thread for an hour, a token for a day
         $resuming = self::resuming($request, $turn, $thread, alone: true);

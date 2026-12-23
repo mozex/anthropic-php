@@ -91,7 +91,7 @@ class HttpTransporter implements AutoResumes, TransporterContract
         }
 
         try {
-            /** @var array{error?: array{message: string, type: string}, content?: mixed} $data */
+            /** @var array{error?: array{message: string, type: string}, content?: mixed, data?: mixed} $data */
             $data = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
         } catch (JsonException $jsonException) {
             throw new UnserializableResponse($jsonException, $response);
@@ -99,7 +99,12 @@ class HttpTransporter implements AutoResumes, TransporterContract
 
         // a Messages reply goes back with its tool inputs as Claude wrote them
         if (is_array($data['content'] ?? null)) {
-            $data['content'] = EmptyObjects::inputs($data['content'], $contents);
+            $data['content'] = EmptyObjects::inputs($data['content'], $contents, 'content');
+        }
+
+        // and so do the tool calls in a page of a session's history
+        if (is_array($data['data'] ?? null)) {
+            $data['data'] = EmptyObjects::inputs($data['data'], $contents, 'data');
         }
 
         return Response::from($data, $response->getHeaders());

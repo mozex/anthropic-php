@@ -38,6 +38,11 @@ class EmptyObjects
     public const CALLS = ['tool_use', 'server_tool_use', 'mcp_tool_use'];
 
     /**
+     * The events of a Managed Agents session that do.
+     */
+    private const SESSION_CALLS = ['agent.tool_use', 'agent.mcp_tool_use', 'agent.custom_tool_use'];
+
+    /**
      * A schema with `{}` for each empty map of schemas, each empty schema, and an empty `default` or `const` of an
      * object, at any depth below it; the schema itself stays an array.
      *
@@ -129,40 +134,40 @@ class EmptyObjects
     }
 
     /**
-     * A reply's content decoded into arrays, with the `input` of each tool call as `decode()` gives it: sent back with
-     * `[]` for a nested `{}`, it no longer is what Claude wrote, and the API refuses the thinking after it. Nothing else
-     * changes, and a content whose inputs lose nothing isn't decoded twice.
+     * A reply's content, or a session's events, decoded into arrays, with the `input` of each tool call as `decode()`
+     * gives it: sent back with `[]` for a nested `{}`, it no longer is what Claude wrote, and the API refuses the thinking
+     * after it. Nothing else changes, and a list whose inputs lose nothing isn't decoded twice.
      *
-     * @param  array<array-key, mixed>  $content
-     * @param  string  $json  what the reply was decoded from
-     * @param  string  ...$path  where the reply is in it, when it isn't the whole of it
+     * @param  array<array-key, mixed>  $items
+     * @param  string  $json  what the items were decoded from
+     * @param  string  ...$path  where their list is in it, when it isn't the whole of it
      * @return array<array-key, mixed>
      */
-    public static function inputs(array $content, string $json, string ...$path): array
+    public static function inputs(array $items, string $json, string ...$path): array
     {
-        $calls = array_filter($content, fn (mixed $block): bool => is_array($block)
-            && in_array($block['type'] ?? null, self::CALLS, true) && is_array($block['input'] ?? null) && $block['input'] !== []);
+        $calls = array_filter($items, fn (mixed $item): bool => is_array($item)
+            && in_array($item['type'] ?? null, [...self::CALLS, ...self::SESSION_CALLS], true) && is_array($item['input'] ?? null) && $item['input'] !== []);
 
         // an object that's empty, or whose first name is 0, is what an array can't tell from a list
         if ($calls === [] || preg_match('/\{\s*(?:\}|"0"\s*:)/', $json) !== 1) {
-            return $content;
+            return $items;
         }
 
         $decoded = self::decode($json);
 
-        foreach ([...$path, 'content'] as $key) {
+        foreach ($path as $key) {
             $decoded = is_array($decoded) ? $decoded[$key] ?? null : null;
         }
 
-        foreach ($calls as $index => $block) {
+        foreach ($calls as $index => $item) {
             $whole = is_array($decoded) ? $decoded[$index] ?? null : null;
 
-            if (is_array($block) && is_array($whole)) {
-                $content[$index] = [...$block, 'input' => $whole['input'] ?? null];
+            if (is_array($item) && is_array($whole)) {
+                $items[$index] = [...$item, 'input' => $whole['input'] ?? null];
             }
         }
 
-        return $content;
+        return $items;
     }
 
     /**

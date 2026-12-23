@@ -51,7 +51,7 @@ class BatchResultResponse implements ResponseHasMetaInformationContract, Respons
 
             // a reply that goes back in another request keeps its tool inputs as Claude wrote them
             if (is_array($data['result']['message']['content'] ?? null)) {
-                $data['result']['message']['content'] = EmptyObjects::inputs($data['result']['message']['content'], $line, 'result', 'message');
+                $data['result']['message']['content'] = EmptyObjects::inputs($data['result']['message']['content'], $line, 'result', 'message', 'content');
             }
 
             yield BatchIndividualResponse::from($data);

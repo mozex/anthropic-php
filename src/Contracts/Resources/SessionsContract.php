@@ -81,4 +81,9 @@ interface SessionsContract
      * Lists, adds, retrieves, updates and deletes what a session has mounted.
      */
     public function resources(): SessionResourcesContract;
+
+    /**
+     * Sends a session its events, lists its history, and streams or follows what happens in it.
+     */
+    public function events(): SessionEventsContract;
 }

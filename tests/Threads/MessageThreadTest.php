@@ -143,7 +143,7 @@ test('system updated while the turn that creates the thread runs stands, so the 
 test('a tool input goes back with every {} Claude wrote, from a reply, a stream or a stored thread', function (bool $stream, Closure $store) {
     // the shape the API sends for a call with an empty filter; composed in the default fake's envelope
     $json = str_replace('"INPUT"', '{"filter":{},"page":1,"options":{"0":"a"}}', json_encode([...threadReply()->toArray(), 'content' => [['type' => 'tool_use', 'id' => 'toolu_01A09q90qw90lq917835lq9', 'name' => 'search_orders', 'input' => 'INPUT']], 'stop_reason' => 'tool_use']));
-    $reply = CreateResponse::from([...json_decode($json, true), 'content' => EmptyObjects::inputs(json_decode($json, true)['content'], $json)], MetaInformation::from([]));
+    $reply = CreateResponse::from([...json_decode($json, true), 'content' => EmptyObjects::inputs(json_decode($json, true)['content'], $json, 'content')], MetaInformation::from([]));
     $fake = new ClientFake([$stream ? CreateStreamedResponse::fake($reply) : $reply, threadNotFound(), threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
     $thread = threadOn($fake);
     $sent = $stream ? $thread->sendStream(['role' => 'user', 'content' => 'Hello'])->finalMessage() : $thread->send(['role' => 'user', 'content' => 'Hello']);
