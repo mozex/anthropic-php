@@ -249,13 +249,13 @@ test('a tool that replaces the messages as it runs takes the turn over, its resu
     expect(runnerSent($fake)[1]['messages'])->toBe([['role' => 'user', 'content' => 'And again']]);
 })->with(['without a thread' => [false, false, false], 'on a thread' => [true, false, false], 'eager' => [true, true, true]]);
 
-test('a tool that shortens the history as it runs still has its turn\'s results sent', function (bool $thread, bool $stream) {
+test('a tool that shortens the history as it runs, or adds to it, still has its turn\'s results sent', function (bool $adds, bool $thread, bool $stream) {
     $runner = null;
-    $weather = Tool::make('get_weather', function (string $location) use (&$runner): string {
-        $runner->setMessagesParams(function (array $parameters): array {
+    $weather = Tool::make('get_weather', function (string $location) use (&$runner, $adds): string {
+        $runner->setMessagesParams(function (array $parameters) use ($adds): array {
             $parameters['messages'][0]['content'] = 'Weather in Paris, and a sum.';
 
-            return $parameters;
+            return $adds ? [...$parameters, 'messages' => [...$parameters['messages'], ['role' => 'user', 'content' => 'Be brief.']]] : $parameters;
         });
 
         return '15 degrees';
@@ -266,10 +266,28 @@ test('a tool that shortens the history as it runs still has its turn\'s results 
     $runner->runUntilDone();
     $sent = runnerSent($fake)[1]['messages'];
 
-    expect(array_column($sent, 'role'))->toBe(['user', 'assistant', 'user'])
+    // the results right after the calls, ahead of what the tool added
+    expect(array_column($sent, 'role'))->toBe(['user', 'assistant', 'user', ...($adds ? ['user'] : [])])
         ->and($sent[0]['content'])->toBe('Weather in Paris, and a sum.')
-        ->and(array_column($sent[2]['content'], 'content'))->toBe(['15 degrees', '42']);
-})->with([true, false])->with([true, false]);
+        ->and(array_column($sent[2]['content'], 'content'))->toBe(['15 degrees', '42'])
+        ->and($sent[3]['content'] ?? 'Be brief.')->toBe('Be brief.');
+})->with(['shortens' => false, 'adds too' => true])->with([true, false])->with([true, false]);
+
+test('a tool that adds a message to the parameters keeps the thread, its results ahead of the message', function () {
+    $runner = null;
+    $weather = Tool::make('get_weather', function (string $location) use (&$runner): string {
+        $runner->setMessagesParams(fn (array $parameters): array => [...$parameters, 'messages' => [...$parameters['messages'], ['role' => 'user', 'content' => 'Be brief.']]]);
+
+        return '15 degrees';
+    });
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$weather, runnerSum()]);
+    $runner->runUntilDone();
+
+    expect(runnerSent($fake)[1]['thread']['type'])->toBe('continue')
+        ->and(array_column(runnerSent($fake)[1]['messages'][0]['content'], 'type'))->toBe(['tool_result', 'tool_result'])
+        ->and(runnerSent($fake)[1]['messages'][1]['content'])->toBe('Be brief.');
+});
 
 test('a caller who pushes the reply after its tool replaced the messages has the results sent', function () {
     $runner = null;
