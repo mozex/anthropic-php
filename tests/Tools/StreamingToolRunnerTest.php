@@ -366,7 +366,7 @@ test('a compaction on a thread streams on a fork, and the history becomes the re
         ->and($held)->toBe([['get_weather'], [], []]);
 });
 
-test('a streamed reply that never matched its schema runs no call but one started before the stop, and lists none as held', function (bool $eager) {
+test('a streamed reply that never matched its schema runs no call but one started before the stop, and lists none as held', function (string $stopReason, bool $eager) {
     // composed: two calls, the second (strict) left open, as the strict tool use page says a stream can end
     $events = fn (): array => [
         ['type' => 'message_start', 'message' => ['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-sonnet-5-6', 'content' => [], 'stop_reason' => null, 'stop_sequence' => null, 'usage' => ['input_tokens' => 25, 'output_tokens' => 1]]],
@@ -374,7 +374,7 @@ test('a streamed reply that never matched its schema runs no call but one starte
         ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'input_json_delta', 'partial_json' => '{"location": "Paris"}']],
         ['type' => 'content_block_stop', 'index' => 0],
         ['type' => 'content_block_start', 'index' => 1, 'content_block' => ['type' => 'tool_use', 'id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'name' => 'calculate_sum', 'input' => []]],
-        ['type' => 'message_delta', 'delta' => ['stop_reason' => 'schema_enforcement_failed', 'stop_sequence' => null, 'stop_details' => null], 'usage' => ['output_tokens' => 30]],
+        ['type' => 'message_delta', 'delta' => ['stop_reason' => $stopReason, 'stop_sequence' => null, 'stop_details' => null], 'usage' => ['output_tokens' => 30]],
         ['type' => 'message_stop'],
     ];
     $fake = new ClientFake([CreateStreamedResponse::fake($events())]);
@@ -388,7 +388,7 @@ test('a streamed reply that never matched its schema runs no call but one starte
     // the first call waits for the event after the one that showed Claude moved on, which is the stop itself
     expect($log)->toBe(['stream read'])
         ->and($held)->toBe([]);
-})->with(['eager' => true, 'lazy' => false]);
+})->with(['schema_enforcement_failed', 'refusal'])->with(['eager' => true, 'lazy' => false]);
 
 test('a held call of a reply that never matched its schema is not listed for the caller to run', function () {
     $reply = CreateResponse::fake(['content' => [Blocks::toolUse('get_weather', ['location' => 'Paris']), Blocks::text('And')], 'stop_reason' => 'schema_enforcement_failed']);

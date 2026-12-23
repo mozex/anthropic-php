@@ -13,7 +13,7 @@ $response = $client->models()->list();
 foreach ($response->data as $model) {
     $model->id;             // 'claude-sonnet-5-6'
     $model->type;           // 'model'
-    $model->createdAt;      // '2026-09-28T00:00:00Z'
+    $model->createdAt;      // '2026-12-21T00:00:00Z'
     $model->displayName;    // 'Claude Sonnet 5.6'
     $model->maxInputTokens; // 1000000
     $model->maxTokens;      // 128000
@@ -77,7 +77,7 @@ $response = $client->models()->retrieve('claude-sonnet-5-6');
 
 $response->id;             // 'claude-sonnet-5-6'
 $response->type;           // 'model'
-$response->createdAt;      // '2026-09-28T00:00:00Z'
+$response->createdAt;      // '2026-12-21T00:00:00Z'
 $response->displayName;    // 'Claude Sonnet 5.6'
 $response->maxInputTokens; // 1000000
 $response->maxTokens;      // 128000
@@ -158,7 +158,7 @@ $model->capabilities?->thinking->supported;                       // true
 $model->capabilities?->thinking->types->adaptive->supported;      // true
 $model->capabilities?->thinking->types->enabled->supported;       // false
 $model->capabilities?->thinking->types->disabled?->supported;     // false
-$model->capabilities?->thinking->types->betweenTools?->supported; // true
+$model->capabilities?->thinking->types->betweenTools?->supported; // false: only Claude Sonnet 5.5 takes it
 ```
 
 `disabled` and `betweenTools` are `null` when the API doesn't list them. [Thinking](./thinking.md#turning-thinking-off) explains which models take which type.

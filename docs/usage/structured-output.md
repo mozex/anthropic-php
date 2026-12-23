@@ -3,7 +3,7 @@ title: Structured Output
 weight: 3
 ---
 
-Structured output makes Claude answer in JSON that matches a schema you give it. The API enforces the schema while Claude writes, so a finished reply is JSON in that shape. This client builds the schema from a PHP class and turns the reply back into one.
+Structured output makes Claude answer in JSON that matches a schema you give it. The API holds Claude to the schema while it writes, so a finished reply is JSON in that shape. This client builds the schema from a PHP class and turns the reply back into one.
 
 ## From a class
 
@@ -49,7 +49,7 @@ $contact->demo_requested; // true
 | Another class | A nested object, built the same way |
 | `array` | A list of what `#[ListOf(Item::class)]` names, or a `@param list<string>` (`list<string>\|null` and `non-empty-list<string>` too) in the constructor's docblock |
 
-A nullable parameter, or one with a default, is optional: the reply can leave it out, and you get `null` or the default. Every other one is required. The API takes at most 24 optional parameters in a request, across every strict schema in it. A class that holds itself, an untyped or `mixed` parameter, a pure enum, an array with no item type, a variadic parameter and a class that can't be built (abstract, or with a private constructor) throw an `InvalidArgumentException` as the schema is built, before anything is sent.
+A nullable parameter, or one with a default, is optional: the reply can leave it out, and you get `null` or the default. Every other one is required. Up to Claude 5.5, the API takes at most 24 optional parameters in a request, across every strict schema in it. Models later than that have no such limit, but they can leave an optional property out even when your input has its value, and you'd get `null` without an error. For a value you can't miss there, use a schema array with the property in `required` and `'type' => ['integer', 'null']`. A class that holds itself, an untyped or `mixed` parameter, a pure enum, an array with no item type, a variadic parameter and a class that can't be built (abstract, or with a private constructor) throw an `InvalidArgumentException` as the schema is built, before anything is sent.
 
 ```php
 use Anthropic\Schema\Attributes\Constraints;
@@ -107,7 +107,7 @@ try {
 }
 ```
 
-You're billed for both. When it keeps failing, check that the prompt and the schema ask for the same keys, and that a value the input can lack is nullable. A [message thread](./threads.md) and the [tool runner](./tool-use.md#the-tool-runner) discard such a reply themselves.
+You're billed for both. When it keeps failing, check that the prompt and the schema ask for the same keys, and that the schema has room for a value the input can lack: a required property that allows `null`. A [message thread](./threads.md) and the [tool runner](./tool-use.md#the-tool-runner) discard such a reply themselves. Amazon Bedrock has no such stop: it answers with a 400, or with an error on a stream.
 
 ## Arrays, streams and token counts
 

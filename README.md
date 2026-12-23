@@ -108,7 +108,11 @@ $response = $client->messages()->create([
     ],
 ]);
 
-echo $response->content[0]->text; // Hello! How can I assist you today?
+foreach ($response->content as $block) {
+    if ($block->type === 'text') {
+        echo $block->text; // Hello! How can I assist you today?
+    }
+}
 ```
 
 ### Streaming

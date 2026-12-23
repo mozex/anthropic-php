@@ -157,9 +157,12 @@ abstract class BaseToolRunner implements IteratorAggregate
     private array|CreateResponse|null $answeredFor = null;
 
     /**
-     * The current reply when the API says to discard it, so its calls never run, whoever puts it in the history.
+     * The calls of replies the API says to discard, by `tool_use` id: they never run, whoever puts a copy of one in the
+     * history, whole or changed.
+     *
+     * @var array<string, true>
      */
-    private ?CreateResponse $discarded = null;
+    private array $discardedCalls = [];
 
     /**
      * The turn the caller is handling, or the last one.
@@ -280,7 +283,6 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             $this->messagesWithoutReply = $this->thread?->messages();
             $this->ran = [];
-            $this->discarded = null;
             $this->forgetAnswer();
             $item = $this->current = $this->sendTurn();
 
@@ -304,7 +306,11 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             $callerMessages = $this->history();
             $this->messagesWithoutReply = null;
-            $this->discarded = MessageThread::discards($message) ? $message : null;
+
+            if (MessageThread::discards($message)) {
+                $this->discardedCalls += array_fill_keys(array_filter(array_column(self::toolCalls($message->content), 'id'), is_string(...)), true);
+            }
+
             $next = self::nextStep($message->stop_reason);
             $paused = $next === self::RESUME;
 
@@ -760,9 +766,7 @@ abstract class BaseToolRunner implements IteratorAggregate
      */
     private function answer(array|CreateResponse|null $message): ?array
     {
-        // a discarded reply's calls never run, one the caller pushed onto the history either
-        if ($message === null || ($message instanceof CreateResponse && MessageThread::discards($message))
-            || ($this->discarded !== null && MessageThread::sameMessage($this->discarded, $message))) {
+        if ($message === null || ($message instanceof CreateResponse && MessageThread::discards($message))) {
             return null;
         }
 
@@ -791,6 +795,8 @@ abstract class BaseToolRunner implements IteratorAggregate
     {
         $message = $message instanceof CreateResponse ? ['role' => 'assistant', 'content' => $message->content] : $message;
         $calls = ($message['role'] ?? null) === 'assistant' && is_array($message['content'] ?? null) ? self::toolCalls($message['content']) : [];
+        // a copy of a discarded reply the caller put in the history answers nothing either
+        $calls = array_filter($calls, fn (array $call): bool => ! is_string($call['id'] ?? null) || ! isset($this->discardedCalls[$call['id']]));
 
         if ($calls === []) {
             return null;

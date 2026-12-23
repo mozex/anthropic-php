@@ -553,7 +553,13 @@ test('what a stream cut short under a schema had sent never goes back, dropped o
     $events = [
         ['type' => 'message_start', 'message' => ['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-haiku-4-5', 'content' => [], 'stop_reason' => null, 'stop_sequence' => null, 'usage' => ['input_tokens' => 25, 'output_tokens' => 1]]],
         ['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'text', 'text' => '']],
-        ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'text_delta', 'text' => '{"name": "Jo']],
+        ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'text_delta', 'text' => 'Let me check.']],
+        ['type' => 'content_block_stop', 'index' => 0],
+        // closed, but the strict tool use page says that isn't enough to run it
+        ['type' => 'content_block_start', 'index' => 1, 'content_block' => ['type' => 'tool_use', 'id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'name' => 'get_weather', 'input' => []]],
+        ['type' => 'content_block_stop', 'index' => 1],
+        ['type' => 'content_block_start', 'index' => 2, 'content_block' => ['type' => 'text', 'text' => '']],
+        ['type' => 'content_block_delta', 'index' => 2, 'delta' => ['type' => 'text_delta', 'text' => '{"name": "Jo']],
         ...($error ? [['type' => 'error', 'error' => ['type' => 'overloaded_error', 'message' => 'Overloaded']]] : []),
     ];
     $fake = new ClientFake([CreateStreamedResponse::fake($events), threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
@@ -565,13 +571,20 @@ test('what a stream cut short under a schema had sent never goes back, dropped o
         // the error event's
     }
 
+    $recorded = array_filter(array_column($thread->messages(), 'role'), fn (string $role): bool => $role === 'assistant');
     $thread->send(['role' => 'user', 'content' => 'And again']);
 
-    expect(array_filter(array_column(sentTurns($fake)[1]['messages'], 'role'), fn (string $role): bool => $role === 'assistant'))->toHaveCount($count);
+    expect($recorded)->toHaveCount($count)
+        ->and(array_filter(array_column(sentTurns($fake)[1]['messages'], 'role'), fn (string $role): bool => $role === 'assistant'))->toHaveCount($count);
 })->with([
     'structured output' => [['output_config' => ['format' => ['type' => 'json_schema', 'schema' => ['type' => 'object']]]], 0],
     'the deprecated output_format' => [['output_format' => ['type' => 'json_schema', 'schema' => ['type' => 'object']]], 0],
     'a strict definition' => [['tools' => [['name' => 'get_weather', 'strict' => true, 'input_schema' => ['type' => 'object']]]], 0],
+    'a strict Tool' => [['tools' => [Tool::make('get_weather', fn (string $location): string => $location, options: ['strict' => true])]], 0],
+    'a fallback\'s own format' => [['fallbacks' => [['model' => 'claude-opus-5-5', 'output_config' => ['format' => ['type' => 'json_schema', 'schema' => ['type' => 'object']]]]]], 0],
+    'a strict tool added by a message' => [['messages' => [['role' => 'system', 'content' => [['type' => 'tool_addition', 'tool' => ['type' => 'tool_definition', 'definition' => ['name' => 'get_weather', 'strict' => true, 'input_schema' => ['type' => 'object']]]]]]]], 0],
+    'a strict tool added inside a block' => [['messages' => [['role' => 'user', 'content' => [['type' => 'mid_conv_system', 'content' => [['type' => 'tool_addition', 'tool' => ['type' => 'tool_definition', 'definition' => ['name' => 'get_weather', 'strict' => true, 'input_schema' => ['type' => 'object']]]]]]]]]], 0],
+    'a tool added without strict' => [['messages' => [['role' => 'system', 'content' => [['type' => 'tool_addition', 'tool' => ['type' => 'tool_definition', 'definition' => ['name' => 'get_weather', 'input_schema' => ['type' => 'object']]]]]]]], 1],
     'neither' => [['output_config' => ['effort' => 'low']], 1],
 ])->with(['dropped' => false, 'an error event' => true]);
 

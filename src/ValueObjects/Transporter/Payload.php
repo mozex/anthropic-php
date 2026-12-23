@@ -245,9 +245,8 @@ class Payload
     }
 
     /**
-     * The parameters with each collection, at any depth, as the array it holds, its numbered values as a list (two
-     * generators joined by `yield from` number theirs alike), and each `stdClass` as the map it is. A walk over pages
-     * does this first, since some collections can be read only once.
+     * The parameters with each collection, at any depth, as the array it holds, and each object with public properties
+     * as the map it is. A walk over pages does this first, since some collections can be read only once.
      *
      * @template TKey of array-key
      *
@@ -256,23 +255,55 @@ class Payload
      */
     public static function withArrays(array $parameters): array
     {
-        foreach ($parameters as $key => $value) {
-            if ($value instanceof Traversable) {
-                $items = [];
+        return array_map(self::plain(...), $parameters);
+    }
 
-                foreach ($value as $name => $item) {
-                    is_string($name) ? $items[$name] = $item : $items[] = $item;
-                }
+    /**
+     * @param  array<int, true>  $inside  the objects this value was found in, by their IDs
+     */
+    private static function plain(mixed $value, array $inside = []): mixed
+    {
+        if (is_object($value)) {
+            $items = match (true) {
+                $value instanceof Traversable => self::collected($value),
+                // these have a text or a value of their own, which `queryValue()` gives
+                $value instanceof DateTimeInterface, $value instanceof UnitEnum, $value instanceof Stringable => null,
+                default => get_object_vars($value),
+            };
 
-                $value = $items;
-            } elseif ($value instanceof stdClass) {
-                $value = get_object_vars($value);
+            if ($items === null || ($items === [] && ! $value instanceof Traversable && ! $value instanceof stdClass)) {
+                return $value;
             }
 
-            $parameters[$key] = is_array($value) ? self::withArrays($value) : $value;
+            $id = spl_object_id($value);
+
+            // an object that holds itself is left out, as `http_build_query()` leaves it
+            if (isset($inside[$id])) {
+                return null;
+            }
+
+            [$value, $inside] = [$items, $inside + [$id => true]];
         }
 
-        return $parameters;
+        return is_array($value) ? array_map(fn (mixed $item): mixed => self::plain($item, $inside), $value) : $value;
+    }
+
+    /**
+     * What a collection holds, under its own keys; one that repeats a number (two generators joined by `yield from`
+     * count alike) goes on after the last.
+     *
+     * @param  Traversable<mixed, mixed>  $values
+     * @return array<array-key, mixed>
+     */
+    private static function collected(Traversable $values): array
+    {
+        $items = [];
+
+        foreach ($values as $key => $value) {
+            is_string($key) || (is_int($key) && ! array_key_exists($key, $items)) ? $items[$key] = $value : $items[] = $value;
+        }
+
+        return $items;
     }
 
     /**
@@ -295,8 +326,8 @@ class Payload
 
     /**
      * A parameter's `name=value` pairs. An array is a list when its keys count up from 0, or when they're numbers with
-     * gaps, as `array_filter()` leaves them, and no value is an array itself (a tag's key can be a number: `2026`). A
-     * list of maps inside another array keeps its indexes, which hold each map's fields together.
+     * gaps, as `array_filter()` leaves them; inside another array, only when no value of such a one is an array itself (a
+     * tag's key can be a number: `2026`). A list of maps in there keeps its indexes, which hold each map's fields together.
      *
      * @return list<string>
      */
@@ -307,7 +338,7 @@ class Payload
         }
 
         $holdsArrays = array_filter($value, is_array(...)) !== [];
-        $isList = array_is_list($value) || (! $holdsArrays && array_filter(array_keys($value), is_string(...)) === []);
+        $isList = array_is_list($value) || (! ($nested && $holdsArrays) && array_filter(array_keys($value), is_string(...)) === []);
         $listName = ! $nested && str_ends_with($name, '[]') ? $name : $name.'[]';
         $pairs = [];
 

@@ -17,6 +17,14 @@ enum PayloadTestRole
     case Developer;
 }
 
+class PayloadTestFilter
+{
+    /**
+     * @param  list<string>  $ids
+     */
+    public function __construct(public bool $on, public array $ids, public DateTimeInterface $since) {}
+}
+
 it('has a method', function () {
     $payload = Payload::create('models', []);
 
@@ -326,6 +334,7 @@ test('a map of lists goes into the query as the analytics reference writes its t
     'a key of digits' => [['claude_project' => ['2026' => ['x']]], 'tags[claude_project][2026][]=x'],
     'gaps, as array_filter() leaves them' => [['claude_project' => ['cost_code' => [1 => 'CC4410', 3 => 'CC4411']]], 'tags[claude_project][cost_code][]=CC4410&tags[claude_project][cost_code][]=CC4411'],
     'a collection' => [['claude_project' => ['cost_code' => new ArrayObject(['CC4410'])]], 'tags[claude_project][cost_code][]=CC4410'],
+    'a collection keyed by digits' => [['claude_project' => new ArrayObject(['2026' => ['x']])], 'tags[claude_project][2026][]=x'],
     'decoded JSON' => [json_decode('{"claude_project":{"cost_code":["CC4410"]}}'), 'tags[claude_project][cost_code][]=CC4410'],
     'nothing to filter by' => [['claude_project' => ['cost_code' => [], 'team' => null]], ''],
 ]);
@@ -339,7 +348,18 @@ test('a value inside a map or a nested list goes into the query as one at the to
         // each map's fields stay together
         ->and($query(['any' => [['x' => 1, 'y' => 2], ['x' => 3]]]))->toBe('filter[any][0][x]=1&filter[any][0][y]=2&filter[any][1][x]=3')
         ->and($query([['x' => 1], ['x' => 2]]))->toBe('filter[][x]=1&filter[][x]=2')
+        // as released, with the gaps array_filter() leaves too
+        ->and($query([1 => ['x' => 1], 3 => ['x' => 2]]))->toBe('filter[][x]=1&filter[][x]=2')
+        ->and($query(new PayloadTestFilter(true, ['a', 'b'], new DateTimeImmutable('2026-10-30T00:00:00Z'))))->toBe('filter[on]=true&filter[ids][]=a&filter[ids][]=b&filter[since]=2026-10-30T00:00:00+00:00')
         ->and(fn () => $query(['role' => PayloadTestRole::Developer]))->toThrow(InvalidArgumentException::class, 'The query parameter [filter[role]]');
+});
+
+test('an object that holds itself doesn\'t loop', function () {
+    $node = new stdClass;
+    $node->name = 'a';
+    $node->self = $node;
+
+    expect(urldecode(payloadRequest(Payload::raw('GET', 'files', ['filter' => $node]))->getUri()->getQuery()))->toBe('filter[name]=a');
 });
 
 test('a date keeps its fraction of a second in the query, and gains none', function () {

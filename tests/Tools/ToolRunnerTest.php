@@ -506,27 +506,32 @@ test('a discarded reply ends the run without its calls running or the reply stay
         ->and(array_column($runner->getParams()['messages'], 'role'))->toBe(['user', 'assistant', 'user']);
 })->with(['refusal', 'schema_enforcement_failed'])->with(['threaded' => true, 'unthreaded' => false]);
 
-test('a discarded reply pushed onto the history has none of its calls run', function (string $stopReason, bool $thread) {
+test('a discarded reply pushed onto the history has none of its calls run, changed or not', function (string $stopReason, Closure $copy, bool $thread) {
     $ran = 0;
     $tool = Tool::make('get_weather', function (string $location) use (&$ran): string {
         $ran++;
 
         return 'Sunny';
     });
-    $fake = new ClientFake([runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'])], $stopReason), runnerAnswer()]);
+    $fake = new ClientFake([runnerReply([Blocks::text('Let me check.'), Blocks::toolUse('get_weather', ['location' => 'Paris'])], $stopReason), runnerAnswer()]);
     $runner = $fake->messages()->toolRunner(runnerParameters(), [$tool], maxIterations: 2, thread: $thread);
 
     foreach ($runner as $reply) {
         if ($reply->stop_reason === $stopReason) {
-            $runner->pushMessages($reply);
+            $runner->pushMessages($copy($reply));
         }
     }
 
     expect($ran)->toBe(0);
-})->with(['refusal', 'schema_enforcement_failed'])->with(['threaded' => true, 'unthreaded' => false]);
+})->with(['refusal', 'schema_enforcement_failed'])->with([
+    'the reply' => [fn (CreateResponse $reply) => $reply],
+    'with a cache breakpoint' => [fn (CreateResponse $reply) => ['role' => 'assistant', 'content' => [$reply->toArray()['content'][0], [...$reply->toArray()['content'][1], 'cache_control' => ['type' => 'ephemeral']]]]],
+    'without its text' => [fn (CreateResponse $reply) => ['content' => [$reply->toArray()['content'][1]], 'role' => 'assistant']],
+    'its block objects' => [fn (CreateResponse $reply) => ['role' => 'assistant', 'content' => $reply->content]],
+])->with(['threaded' => true, 'unthreaded' => false]);
 
-test('a compaction after a discarded reply leaves the reply out', function (bool $thread) {
-    $failed = runnerReply([], 'schema_enforcement_failed');
+test('a compaction after a discarded reply leaves the reply out, a call in it no reason to skip it', function (array $content, bool $thread) {
+    $failed = runnerReply($content, 'schema_enforcement_failed');
     $fake = new ClientFake([$failed, runnerCompaction()]);
     $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()], thread: $thread);
 
@@ -538,4 +543,4 @@ test('a compaction after a discarded reply leaves the reply out', function (bool
 
     // an assistant turn without content is a 400
     expect(array_column(runnerSent($fake)[1]['messages'], 'role'))->toBe(['user']);
-})->with(['threaded' => true, 'unthreaded' => false]);
+})->with(['nothing in it' => [[]], 'an earlier call' => [[Blocks::toolUse('get_weather', ['location' => 'Paris'])]]])->with(['threaded' => true, 'unthreaded' => false]);

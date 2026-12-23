@@ -297,7 +297,7 @@ $response = $client->messages()->create([
 ]);
 ```
 
-Sampling parameters are on their way out. Every Claude 5 model, Opus 4.8 and Opus 4.7 return a 400 for any non-default `temperature`, `top_p` or `top_k`, and for `temperature` and `top_p` sent together. Older models accept them while thinking is off, though Sonnet 4.5 and Haiku 4.5 reject `temperature` and `top_p` sent together. Under API version `2026-10-21` (see [Configuration](../reference/configuration.md#api-version)), all three are rejected on every model.
+Sampling parameters are on their way out. Every Claude 5 model, Opus 4.8 and Opus 4.7 return a 400 for any non-default `temperature`, `top_p` or `top_k`, and for `temperature` and `top_p` sent together. Older models accept them while thinking is off, though Haiku 4.5 rejects `temperature` and `top_p` sent together. Under API version `2026-10-21` (see [Configuration](../reference/configuration.md#api-version)), all three are rejected on every model.
 
 ## Stop sequences
 
@@ -355,7 +355,7 @@ Sending the same conversation to the same model again usually gets another refus
 
 ### Falling back to another model
 
-On every Claude 5 model except Sonnet 5 and Haiku 5.5, the API can retry a refused request on another model instead of handing you the refusal. This is in beta. Pass the `fallbacks` parameter with the matching beta header:
+On every Claude 5 model except Sonnet 5, Haiku 5.5 and Mythos 5, the API can retry a refused request on another model instead of handing you the refusal. This is in beta. Pass the `fallbacks` parameter with the matching beta header:
 
 ```php
 $response = $client->messages()->create([

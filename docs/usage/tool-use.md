@@ -372,8 +372,9 @@ $response = $client->messages()->create([
     ],
 ]);
 
-// 2. Your code executes the tool
-$weatherData = getWeather('San Francisco, CA', 'fahrenheit');
+// 2. Your code executes the tool, found by its type: text or thinking can come before it
+$toolUse = array_values(array_filter($response->content, fn ($block) => $block->type === 'tool_use'))[0];
+$weatherData = getWeather($toolUse->input['location'], $toolUse->input['unit'] ?? 'fahrenheit');
 
 // 3. Second request: send the result back
 $followUp = $client->messages()->create([
@@ -391,7 +392,7 @@ $followUp = $client->messages()->create([
             'content' => [
                 [
                     'type' => 'tool_result',
-                    'tool_use_id' => $response->content[1]->id,
+                    'tool_use_id' => $toolUse->id,
                     'content' => json_encode($weatherData),
                 ],
             ],
@@ -400,7 +401,11 @@ $followUp = $client->messages()->create([
 ]);
 
 // Claude now responds with the weather information in natural language
-echo $followUp->content[0]->text;
+foreach ($followUp->content as $block) {
+    if ($block->type === 'text') {
+        echo $block->text;
+    }
+}
 // "The current weather in San Francisco is 65°F (18°C) with partly cloudy skies."
 ```
 
@@ -515,7 +520,7 @@ Add `'strict' => true` to a tool definition to hold Claude's tool calls to your 
 ]
 ```
 
-Without `strict`, Claude usually follows the schema but might occasionally produce unexpected fields or types. With it, a call that reaches you matches the schema. On models later than Claude 5.5, Claude can fail to match it: the reply then stops with `schema_enforcement_failed`, without the failed call and those after it. An earlier call can still be in there, so run tools only when `stop_reason` is `tool_use`, and send the request again, as [structured output](./structured-output.md#when-the-output-never-matches) does. The tool runner ends its run on such a reply and runs none of its calls.
+Without `strict`, Claude usually follows the schema but might occasionally produce unexpected fields or types. With it, a call that reaches you matches the schema. On models later than Claude 5.5, Claude can fail to match it: the reply then stops with `schema_enforcement_failed`, without the failed call and those after it. An earlier call can still be in there, so run tools only when `stop_reason` is `tool_use`, and send the request again, as [structured output](./structured-output.md#when-the-output-never-matches) does. The tool runner ends its run on such a reply and runs none of its calls. On a [message thread](./threads.md), which the runner uses by default, a stream that had already sent part of a strict call ends with an `error` event instead, and on Amazon Bedrock the API answers with a 400, or with an error on a stream: both throw.
 
 Up to Claude 5.5, a request takes at most 20 strict tools, 24 optional parameters and 16 parameters with a union type (`anyOf` or a type list), counted across every strict tool and structured output schema in it. A nullable or defaulted parameter of a `Tool` counts as optional. Later models take 256 strict tools and have no other fixed limit, though a very complex schema is still refused.
 

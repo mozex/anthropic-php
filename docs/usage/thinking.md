@@ -145,7 +145,7 @@ The models differ here:
 | Opus 5, Haiku 5.5 | Only at effort `high` or below | 400 error |
 | Sonnet 5, Opus 4.8, Opus 4.7 | Allowed | 400 error |
 | Opus 4.6, Sonnet 4.6 | Allowed | Deprecated, still works |
-| Opus 4.5, Sonnet 4.5, Haiku 4.5 | Allowed | Allowed |
+| Opus 4.5, Haiku 4.5 | Allowed | Allowed |
 
 Only Claude Sonnet 5.5 accepts `between_tools`, in place of `disabled`. It works at effort `high` or below and takes no other field, `display` included. Progress updates still come back as `thinking` blocks with text:
 
@@ -155,7 +155,7 @@ Only Claude Sonnet 5.5 accepts `between_tools`, in place of `disabled`. It works
 
 ## Budget-based thinking
 
-The models in the last row of the table above (Opus 4.5, Sonnet 4.5, Haiku 4.5) take a fixed token budget for thinking, and they reject `adaptive`. The mode is deprecated on Opus 4.6 and Sonnet 4.6, and Claude 4.7 and later models return a 400 for it; use adaptive thinking with the `effort` parameter there.
+The models in the last row of the table above (Opus 4.5, Haiku 4.5) take a fixed token budget for thinking, and they reject `adaptive`. The mode is deprecated on Opus 4.6 and Sonnet 4.6, and Claude 4.7 and later models return a 400 for it; use adaptive thinking with the `effort` parameter there.
 
 ```php
 $response = $client->messages()->create([

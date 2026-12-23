@@ -46,10 +46,14 @@ $response = $client->messages()->create([
     ],
 ]);
 
-echo $response->content[0]->text; // Hello! How can I assist you today?
+foreach ($response->content as $block) {
+    if ($block->type === 'text') {
+        echo $block->text; // Hello! How can I assist you today?
+    }
+}
 ```
 
-That's the simplest case. The `create` method returns a `CreateResponse` object with typed properties for the message ID, model, content blocks, token usage, and stop reason.
+That's the simplest case. The loop picks the text out, since a reply can start with a `thinking` block. The `create` method returns a `CreateResponse` object with typed properties for the message ID, model, content blocks, token usage, and stop reason.
 
 ```php
 $response->id;          // 'msg_01BSy0WCV7QR2adFBauynAX7'

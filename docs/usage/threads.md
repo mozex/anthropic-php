@@ -43,7 +43,7 @@ Some replies are never continued:
 |---------------|-------------------------|
 | The API lost the thread (`thread_not_found`), or it was already continued elsewhere (`thread_already_continued`, `thread_continue_in_flight`) | The turn goes again at once as a new thread, with the whole history |
 | Claude refused | The refusal isn't recorded, its messages are taken back, and the next turn starts a new thread |
-| The output never matched the schema (`schema_enforcement_failed`) | The same as a refusal, but the request was fine: send the message again. Staged messages stay, so a turn sent with `append()` goes again with `send()` alone |
+| The output never matched the schema (`schema_enforcement_failed`) | The same as a refusal, but the request was fine: send the message again. Staged messages stay, so a turn sent with `append()` goes again with `send()` alone. A stream that had already sent part of a strict tool call ends with an `error` event instead: its message stays in the history, so call `send()` without one |
 | A fallback model wrote the reply (a `fallback_message` in `usage.iterations`) | Starts a new thread, since a thread keeps one model. When the refusal came partway through a stream, the history goes without the refused model's thinking and the tool calls nothing answered |
 | The reply was cut short on a tool call, by `max_tokens`, a full context window or a stop sequence | Starts a new thread, without that call unless your message holds its result |
 | A request the API can't thread (`thread_unsupported_request`) | Throws, unless the thread was built with `continueUnthreaded: true` |

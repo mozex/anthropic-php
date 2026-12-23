@@ -140,7 +140,7 @@ $response = $client->messages()->create([
         ['role' => 'user', 'content' => 'Hello!'],
     ],
     'betas' => [
-        'interleaved-thinking-2025-05-14',
+        'thinking-binding-controls-2026-08-01',
         'context-management-2025-06-27',
     ],
 ]);
@@ -153,15 +153,15 @@ If some beta is enabled for every request in your app, set it globally on the fa
 ```php
 $client = Anthropic::factory()
     ->withApiKey('your-api-key')
-    ->withHttpHeader('anthropic-beta', 'interleaved-thinking-2025-05-14')
+    ->withHttpHeader('anthropic-beta', 'thinking-binding-controls-2026-08-01')
     ->make();
 ```
 
-Global and per-request combine. If you set `anthropic-beta: interleaved-thinking-2025-05-14` globally and pass `betas: ['context-management-2025-06-27']` on one call, that call sends both, de-duplicated.
+Global and per-request combine. If you set `anthropic-beta: thinking-binding-controls-2026-08-01` globally and pass `betas: ['context-management-2025-06-27']` on one call, that call sends both, de-duplicated.
 
 Some resources require a specific beta header to work at all. The SDK auto-injects those for you, so you never have to type the version string for the resource you're already using. You only pass `betas` when you want to add additional ones on top.
 
-For how beta headers work, multi-beta syntax, and version naming conventions, see the [Beta headers reference](https://platform.claude.com/docs/en/api/beta-headers) on the Anthropic docs. Individual beta feature names are documented on the page for the feature they gate (Files API, extended cache TTL, interleaved thinking, and so on).
+For how beta headers work, multi-beta syntax, and version naming conventions, see the [Beta headers reference](https://platform.claude.com/docs/en/api/beta-headers) on the Anthropic docs. Individual beta feature names are documented on the page for the feature they gate (message threads, context management, thinking controls, and so on).
 
 ## HTTP client setup
 

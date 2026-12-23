@@ -225,7 +225,7 @@ class MessageThread
         }
 
         $finished = 0;
-        $enforcesSchema = self::enforcesSchema(self::overlay($this->fields, $parameters));
+        $enforcesSchema = self::enforcesSchema(self::overlay($this->fields, $parameters), [...$this->stored, ...$this->staged]);
 
         return $stream
             ->onEvent(function (CreateStreamedResponse $event) use (&$finished): void {
@@ -828,19 +828,36 @@ class MessageThread
     }
 
     /**
-     * Whether a turn's output is held to a schema: structured output, or a strict tool.
+     * Whether a turn's output is held to a schema: structured output (a fallback's own too), or a strict tool, given in
+     * `tools` or added by a message along the way.
      *
      * @param  array<string, mixed>  $fields
+     * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $messages
      */
-    private static function enforcesSchema(array $fields): bool
+    private static function enforcesSchema(array $fields, array $messages): bool
     {
-        $outputConfig = is_array($fields['output_config'] ?? null) ? $fields['output_config'] : [];
+        foreach ([$fields, ...(is_array($fields['fallbacks'] ?? null) ? $fields['fallbacks'] : [])] as $entry) {
+            $outputConfig = is_array($entry) && is_array($entry['output_config'] ?? null) ? $entry['output_config'] : [];
 
-        if (($outputConfig['format'] ?? $fields['output_format'] ?? null) !== null) {
-            return true;
+            if (($outputConfig['format'] ?? $fields['output_format'] ?? null) !== null) {
+                return true;
+            }
         }
 
-        foreach (isset($fields['tools']) ? self::definitions($fields['tools']) : [] as $tool) {
+        $tools = isset($fields['tools']) ? self::definitions($fields['tools']) : [];
+
+        foreach ($messages as $message) {
+            foreach (is_array($message) && is_array($message['content'] ?? null) ? $message['content'] : [] as $block) {
+                $block = is_array($block) ? $block : [];
+
+                foreach (($block['type'] ?? null) === 'mid_conv_system' && is_array($block['content'] ?? null) ? $block['content'] : [$block] as $change) {
+                    $tool = is_array($change) && ($change['type'] ?? null) === 'tool_addition' ? $change['tool'] ?? null : null;
+                    $tools[] = is_array($tool) ? $tool['definition'] ?? null : null;
+                }
+            }
+        }
+
+        foreach ($tools as $tool) {
             if (is_array($tool) && ($tool['strict'] ?? false) === true) {
                 return true;
             }

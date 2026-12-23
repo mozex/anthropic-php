@@ -198,7 +198,8 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
      * @param  class-string<T>|array<array-key, mixed>  $schema
      * @return ($schema is class-string<T> ? T : mixed)
      *
-     * @throws StructuredOutputException when Claude refused or ran out of tokens, or the reply isn't the schema's
+     * @throws StructuredOutputException when Claude refused, ran out of tokens, hasn't finished or never matched the
+     *                                   schema, or the reply isn't the schema's
      * @throws ErrorException on an `error` event in the stream
      */
     public function parse(string|array $schema): mixed
