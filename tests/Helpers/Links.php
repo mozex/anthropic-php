@@ -18,14 +18,19 @@ function memoryLink(string $target, string $link): bool
 
 /**
  * Moves a directory away and leaves a link to another in its place, as another process would: PHP's own `rename()` would
- * clear the paths this process has resolved.
+ * clear the paths this process has resolved, and its `symlink()` would write where one of them led.
  */
 function swapForLink(string $directory, string $target): bool
 {
-    $command = PHP_OS_FAMILY === 'Windows' ? 'move "'.$directory.'" "'.$directory.'-moved" >NUL 2>&1' : 'mv '.escapeshellarg($directory).' '.escapeshellarg($directory.'-moved');
-    exec($command, $output, $code);
+    if (PHP_OS_FAMILY === 'Windows') {
+        exec('move "'.$directory.'" "'.$directory.'-moved" >NUL 2>&1', $output, $code);
 
-    return $code === 0 && memoryLink($target, $directory);
+        return $code === 0 && memoryLink($target, $directory);
+    }
+
+    exec('mv '.escapeshellarg($directory).' '.escapeshellarg($directory.'-moved').' && ln -s '.escapeshellarg($target).' '.escapeshellarg($directory), $output, $code);
+
+    return $code === 0;
 }
 
 /**
