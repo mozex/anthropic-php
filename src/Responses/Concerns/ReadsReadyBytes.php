@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic\Responses\Concerns;
 
 use Anthropic\Exceptions\TimeoutException;
+use GuzzleHttp\Handler\ChunkedBodyStream;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Message\StreamInterface;
 use RuntimeException;
@@ -46,11 +47,21 @@ trait ReadsReadyBytes
     }
 
     /**
-     * Whether the HTTP client decodes the chunks (Guzzle 8.3 on), not PHP, which then leaves their header out of the
-     * stream's: such a body gives what it has too, and holds it where PHP's metadata doesn't count it.
+     * Whether the body is one Guzzle decodes itself, from 8.3 on: it gives what it has too, and holds it where PHP's
+     * metadata doesn't count it. Every version before puts PHP's own filter on the stream, which keeps a long read waiting.
      */
     private static function decodesChunksItself(StreamInterface $stream): bool
     {
+        if (! class_exists(ChunkedBodyStream::class)) {
+            return false;
+        }
+
+        // a compressed body too, in chunks or not
+        if (str_starts_with($stream::class, 'GuzzleHttp\\Handler\\')) {
+            return true;
+        }
+
+        // one a middleware wrapped, by the header PHP would have left out had it decoded the chunks
         $headers = $stream->getMetadata('wrapper_data');
 
         return is_array($headers) && preg_grep('/^transfer-encoding:/i', array_filter($headers, is_string(...))) !== [];
@@ -62,13 +73,13 @@ trait ReadsReadyBytes
      */
     private static function arrived(StreamInterface $body): string
     {
-        if ($body->isSeekable()) {
-            return (string) $body;
-        }
-
         $arrived = '';
 
         try {
+            if ($body->isSeekable()) {
+                $body->rewind();
+            }
+
             while (! $body->eof() && ($bytes = $body->read(65536)) !== '') {
                 $arrived .= $bytes;
             }

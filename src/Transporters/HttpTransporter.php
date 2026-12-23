@@ -30,7 +30,6 @@ use JsonException;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Client\NetworkExceptionInterface;
-use Psr\Http\Client\RequestExceptionInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Log\LoggerInterface;
@@ -435,14 +434,8 @@ class HttpTransporter implements TransporterContract
             return false;
         }
 
-        $message = $exception->getMessage();
-
-        // The message ends with the request's URL, which may itself contain "timeout": Guzzle 8 leaves its query out.
-        if ($exception instanceof NetworkExceptionInterface || $exception instanceof RequestExceptionInterface) {
-            $uri = $exception->getRequest()->getUri();
-            $bare = $uri->withQuery('');
-            $message = str_replace([(string) $uri, (string) $uri->withUserInfo(''), (string) $bare->withUserInfo(''), (string) $bare->withUserInfo('***')], '', $message);
-        }
+        // the message names the request's URL, which may itself contain "timeout", each client in a form of its own
+        $message = preg_replace('#https?://\S+#i', '', $exception->getMessage()) ?? '';
 
         return preg_match('/timed? ?out|max duration/i', $message) === 1;
     }

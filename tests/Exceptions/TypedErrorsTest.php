@@ -357,7 +357,7 @@ test('a timeout in the url of a request with a query is not a timeout either', f
 
     expect($e::class)->toBe(ConnectionException::class);
 })->with([
-    'as Guzzle 7 names it' => 'https://llm.example.com/timeout-proxy/v1/models?limit=5',
+    'as Guzzle 7 names it' => 'https://gateway:***@llm.example.com/timeout-proxy/v1/models?limit=5',
     'as Guzzle 8 does' => 'https://***@llm.example.com/timeout-proxy/v1/models',
     'as Guzzle 8 does without user info' => 'https://llm.example.com/timeout-proxy/v1/models',
 ]);

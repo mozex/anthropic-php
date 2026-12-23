@@ -10,9 +10,12 @@ use Anthropic\Exceptions\TransporterException;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Handler\ChunkedBodyStream;
+use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\FnStream;
+use GuzzleHttp\Psr7\Response;
 use Psr\Http\Message\ResponseInterface;
 
 // Guzzle 7 and 8 differ in what they throw and in what a stream's body does, so these send real requests to a server of
@@ -63,6 +66,19 @@ test('a stream that goes silent throws after twice the timeout, whoever built th
     'you' => [fn (string $baseUri): Client => Anthropic::factory()->withApiKey('foo')->withBaseUri($baseUri)->withHttpClient(new GuzzleClient(['timeout' => 1]))->make()],
 ]);
 
+test('a stream is told its timeout as the time it may be silent, on Guzzle 8 only and unless the client says otherwise', function (array $config, ?float $expected) use ($message) {
+    $handler = new MockHandler([new Response(200, ['Content-Type' => 'text/event-stream'], "data: {\"type\":\"message_stop\"}\n\n")]);
+
+    Anthropic::factory()->withApiKey('foo')->withHttpClient(new GuzzleClient(['handler' => $handler, ...$config]))->make()->messages()->createStreamed($message);
+
+    expect($handler->getLastOptions()['read_timeout'] ?? null)->toBe(ClientInterface::MAJOR_VERSION >= 8 ? $expected : ($config['read_timeout'] ?? null));
+})->with([
+    'its timeout' => [['timeout' => 1.2], 1.2],
+    'one of its own' => [['timeout' => 1.2, 'read_timeout' => 5.0], 5.0],
+    'no timeout' => [[], null],
+    'none on purpose' => [['timeout' => 0], null],
+]);
+
 test('a download cut off partway throws', function () {
     $baseUri = answeringServer('fwrite($c, "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n".str_repeat("x", 400));');
 
@@ -102,8 +118,8 @@ test('batch results cut off between two lines throw once Guzzle says so', functi
 
     expect($results->current()->customId)->toBe('request-1');
 
-    // Guzzle 7 can't tell the end from a connection that closed
-    ClientInterface::MAJOR_VERSION >= 8
+    // before 8.3, Guzzle can't tell the end from a connection that closed
+    class_exists(ChunkedBodyStream::class)
         ? expect(fn () => $results->next())->toThrow(TransporterException::class, 'cut off before their end')
         : expect($results->next())->toBeNull()->and($results->valid())->toBeFalse();
 });

@@ -56,6 +56,8 @@ arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
     'Anthropic\Exceptions\TimeoutException',
     'Anthropic\Exceptions\TransporterException',
     'Psr\Http\Client\ClientExceptionInterface',
+    // only asked whether it exists
+    'GuzzleHttp\Handler\ChunkedBodyStream',
     'Anthropic\Schema\Schema',
     'Anthropic\Schema\EmptyObjects',
     'Anthropic\Contracts',
@@ -200,6 +202,8 @@ arch('anthropic')->expect('Anthropic')->toOnlyUse([
     'GuzzleHttp\Exception\BadResponseException',
     // only asked whether it exists, as it does from Guzzle 8 on
     'GuzzleHttp\Exception\NetworkException',
+    // and this one from 8.3 on
+    'GuzzleHttp\Handler\ChunkedBodyStream',
     'GuzzleHttp\Exception\RequestException',
     'Http\Discovery\Psr17Factory',
     'Http\Discovery\Psr18ClientDiscovery',
