@@ -59,7 +59,7 @@ class Tool implements ToolContract
     {
         $function = new ReflectionFunction($handler);
 
-        return self::build($name, $description ?? self::attribute($function) ?? self::docblock($function), $handler, $function, $options);
+        return self::build($name, $description ?? self::attribute($function) ?? self::docblock($function), fn (): Closure => $handler, $function, $options);
     }
 
     /**
@@ -92,21 +92,24 @@ class Tool implements ToolContract
             throw new InvalidArgumentException("[{$tool}] can't be built: pass the object that runs its calls with instance:.");
         }
 
-        $instance ??= is_string($tool) ? new $tool : $tool;
-
-        if (! is_callable($instance)) {
-            throw new InvalidArgumentException('['.get_debug_type($instance)."] needs an __invoke() method to run the [{$class->getName()}] tool's calls.");
-        }
-
         $method = $class->getMethod('__invoke');
-        // the instance's own __invoke(), so a subclass or a double runs its override, with the class's parameter names
-        $handler = $instance(...);
-        self::sameParameters($method, new ReflectionFunction($handler), get_debug_type($instance));
 
         return self::build(
             $name ?? strtolower((string) preg_replace('/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/', '_', $class->getShortName())),
             $description ?? self::attribute($class) ?? self::attribute($method) ?? self::docblock($class) ?? self::docblock($method),
-            $handler,
+            function () use ($tool, $instance, $class, $method): Closure {
+                $instance ??= is_string($tool) ? new $tool : $tool;
+
+                if (! is_callable($instance)) {
+                    throw new InvalidArgumentException('['.get_debug_type($instance)."] needs an __invoke() method to run the [{$class->getName()}] tool's calls.");
+                }
+
+                // the instance's own __invoke(), so a subclass or a double runs its override, with the class's parameter names
+                $handler = $instance(...);
+                self::sameParameters($method, new ReflectionFunction($handler), get_debug_type($instance));
+
+                return $handler;
+            },
             $method,
             $options,
         );
@@ -177,6 +180,8 @@ class Tool implements ToolContract
         $toolset = is_string($block['toolset_name'] ?? null) ? ['toolset_name' => $block['toolset_name']] : [];
         $input = $block['input'] ?? [];
         $input = $input instanceof ArrayObject ? $input->getArrayCopy() : $input;
+        // a block from toArray() holds an empty object as an ArrayObject, nested too
+        $input = is_array($input) ? EmptyObjects::plain($input) : $input;
 
         try {
             if (! is_array($input)) {
@@ -205,6 +210,7 @@ class Tool implements ToolContract
     }
 
     /**
+     * @param  Closure(): Closure  $handler  what makes the handler, asked for once the definition's checks have passed
      * @param  array<string, mixed>  $options
      */
     private static function build(string $name, ?string $description, Closure $handler, ReflectionFunctionAbstract $function, array $options): self
@@ -227,10 +233,12 @@ class Tool implements ToolContract
                 throw new InvalidArgumentException("The [{$name}] tool's input_schema is an object schema (`type: object`), as the API takes it.");
             }
 
-            return new self($name, $description, $schema, $options, $handler, null);
+            return new self($name, $description, $schema, $options, $handler(), null);
         }
 
-        return new self($name, $description, ['type' => 'object', ...ClassSchema::parameters($function, $name), 'additionalProperties' => false], $options, $handler, $function);
+        $schema = ['type' => 'object', ...ClassSchema::parameters($function, $name), 'additionalProperties' => false];
+
+        return new self($name, $description, $schema, $options, $handler(), $function);
     }
 
     /**

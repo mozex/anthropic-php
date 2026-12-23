@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Anthropic\Exceptions;
 
+use Error;
 use Exception;
+use Throwable;
 
 /**
  * Thrown from a tool to answer its call with an error Claude reads: `Tool::result()` and the tool runner make it a
@@ -48,6 +50,23 @@ class ToolError extends Exception
         $blocks = $this->content !== [] && array_is_list($this->content) && array_filter($this->content, fn (mixed $block): bool => ! is_array($block) || ! is_string($block['type'] ?? null)) === [];
 
         return $blocks ? $this->content : $this->getMessage();
+    }
+
+    /**
+     * What Claude reads of any other exception a tool threw: its message, without the file and line PHP names in an engine
+     * error's (a `TypeError`'s caller, a closure's own file).
+     *
+     * @internal for the tool runner and the toolsets
+     */
+    public static function messageOf(Throwable $exception): string
+    {
+        $message = $exception->getMessage();
+
+        if ($exception instanceof Error) {
+            $message = preg_replace(['/, called in .+? on line \d+/s', '/ passed in .+? on line \d+/s', '/\{closure(?::(?:[^{}]|(?R))*)?\}/'], ['', ' passed', '{closure}'], $message) ?? $message;
+        }
+
+        return 'Error: '.$message;
     }
 
     /**

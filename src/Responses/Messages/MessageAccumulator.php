@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Anthropic\Responses\Messages;
 
 use Anthropic\Responses\Meta\MetaInformation;
+use Anthropic\Schema\EmptyObjects;
 use ArrayObject;
+use JsonException;
 
 /**
  * Folds a Messages stream's events into the message they add up to, as the API would have sent it whole: `message_start`
@@ -93,8 +95,8 @@ class MessageAccumulator
     }
 
     /**
-     * The message so far in the API's shape, null before `message_start`. A tool call's empty input is an `ArrayObject`,
-     * which encodes as `{}`, as the API wants it back.
+     * The message so far in the API's shape, null before `message_start`. A tool call's empty input, and an empty object
+     * inside one, is an `ArrayObject`, which encodes as `{}`, as the API wants it back.
      *
      * @return array<array-key, mixed>|null
      */
@@ -112,8 +114,8 @@ class MessageAccumulator
 
         if (is_array($message['content'] ?? null)) {
             $message['content'] = array_map(
-                fn (mixed $block): mixed => is_array($block) && in_array($block['type'] ?? null, ['tool_use', 'server_tool_use', 'mcp_tool_use'], true) && ($block['input'] ?? null) === []
-                    ? array_replace($block, ['input' => new ArrayObject])
+                fn (mixed $block): mixed => is_array($block) && in_array($block['type'] ?? null, EmptyObjects::CALLS, true) && isset($block['input'])
+                    ? array_replace($block, ['input' => $block['input'] === [] ? new ArrayObject : EmptyObjects::copy($block['input'])])
                     : $block,
                 $message['content'],
             );
@@ -242,21 +244,18 @@ class MessageAccumulator
     }
 
     /**
-     * Only the keys the delta sends: a replayed compaction block with one more is refused.
+     * The summary comes in one delta, whole, or null when there is none, which the block then says too. Only the keys the
+     * delta sends: a replayed compaction block with one more is refused.
      *
      * @param  array<array-key, mixed>  $block
      * @param  array<array-key, mixed>  $delta
      */
     private static function compact(array &$block, array $delta): void
     {
-        if (is_string($delta['content'] ?? null)) {
-            self::append($block, 'content', $delta['content']);
-        } elseif (array_key_exists('content', $delta) && ! array_key_exists('content', $block)) {
-            $block['content'] = $delta['content'];
-        }
-
-        if (array_key_exists('encrypted_content', $delta)) {
-            $block['encrypted_content'] = $delta['encrypted_content'];
+        foreach (['content', 'encrypted_content'] as $key) {
+            if (array_key_exists($key, $delta)) {
+                $block[$key] = $delta[$key];
+            }
         }
     }
 
@@ -320,9 +319,13 @@ class MessageAccumulator
      */
     private static function withInput(array &$message, int $index, string $json): void
     {
-        $input = json_decode($json, true);
+        try {
+            $input = EmptyObjects::decode($json);
+        } catch (JsonException) {
+            return;
+        }
 
-        if (is_array($input) && is_array($message['content'] ?? null) && is_array($message['content'][$index] ?? null)) {
+        if ((is_array($input) || $input instanceof ArrayObject) && is_array($message['content'] ?? null) && is_array($message['content'][$index] ?? null)) {
             $message['content'][$index]['input'] = $input;
         }
     }

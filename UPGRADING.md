@@ -110,6 +110,32 @@ public function userProfiles(): UserProfilesContract;
 
 ## To 1.17.0
 
+### Nullable Properties Of A Structured Output Class Are Asked For
+
+**Likelihood Of Impact: Medium**
+
+`Schema::format(Lead::class)` sends a nullable property (`?int $seats`, with no default or a `null` one) as required, with `null` as a value Claude can give, where it used to be optional. Claude can skip an optional property whose value your input has, and `parse()` then gave `null` without an error. Nothing changes in your class or in `parse()`, which still takes a reply without the property. A class with more than 16 of them, the classes it holds counted, goes out as before, since the API takes no more on Claude 5.5 and earlier.
+
+`Schema::of(Lead::class)` now allows `null` for such a property (`'type' => ['integer', 'null']`), so a test that compares it, or the format, needs the new shape. If you send 16 of them beside strict tools whose own schemas have type lists or an `anyOf`, the request can pass the API's limit: give one a default, or split the class.
+
+### An Empty Object Inside A Tool Input Stays One
+
+**Likelihood Of Impact: Low**
+
+`toArray()` on a reply gives an empty object inside a `tool_use`, `server_tool_use` or `mcp_tool_use` block's `input` as an `ArrayObject`, which encodes as `{}`, as it already did for an input that is empty itself. It used to be `[]`, and Claude Opus 5.6, Sonnet 5.6 and Fable 5.2 refuse the thinking that follows a call sent back with it. An object whose keys count from 0 keeps them the same way. `$block->input` holds plain arrays, as before, so read the input there; code that passes `toArray()['content'][0]['input']['filter']` to a function that wants an array needs `(array)`.
+
+### Schema::sanitize() Moves Every Keyword That Isn't JSON Schema's
+
+**Likelihood Of Impact: Low**
+
+A keyword such as OpenAPI's `nullable` or an `x-order` goes into the property's description, as `minimum` does, since models later than Claude 5.5 refuse it. A list of types beside an `enum` or a `const` is dropped, which the API refuses on every model. The schema of a tool with `strict: true` changes the same way.
+
+### A Callback That Throws No Longer Ends The Stream
+
+**Likelihood Of Impact: Low**
+
+An exception from `onText()` or another of a Messages stream's callbacks still reaches your loop, but the stream isn't over: catch it and read on, and `withStreamCompletionHandler()` runs once, when the stream ends, with all of its usage. It used to run as the exception was thrown, with what had arrived. If you don't read on, the handler runs when the stream is dropped, or at `close()`, a new method that ends it at once. A subclass of `StreamResponse` with a `close()` of its own needs this signature: `public function close(): void`.
+
 ### parse() Throws On Replies That Aren't Finished
 
 **Likelihood Of Impact: Low**

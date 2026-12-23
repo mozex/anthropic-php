@@ -25,21 +25,38 @@ use UnitEnum;
  * A class's JSON schema, from its constructor's parameters, and the class built back from a reply. Each parameter is a
  * property: `string`, `int`, `float`, `bool`, a backed enum, a `DateTimeInterface` (a `date-time` string), another
  * such class, or an `array` typed by `#[ListOf]` or a `@param list<...>` (a scalar or a fully qualified class). One
- * that's nullable or has a default is optional, so a reply can leave it out. `#[Description]` and `#[Constraints]`
- * add to its schema.
+ * that has a default is optional, so a reply can leave it out, and one that's nullable (with no default, or null) is what
+ * the schema is for: `ARGUMENT`, `SENT` or `CHECKED`. `#[Description]` and `#[Constraints]` add to its schema.
  *
  * @internal
  */
 class ClassSchema
 {
+    /**
+     * A tool's arguments: a nullable one is optional, and its schema says nothing of null, since Claude leaves an argument out.
+     */
+    public const ARGUMENT = 'argument';
+
+    /**
+     * What Claude writes structured output to: a nullable property is required and can be null, as the docs ask for, since
+     * Claude can skip an optional property whose value the input has.
+     */
+    public const SENT = 'sent';
+
+    /**
+     * What a reply is checked against: a nullable property can be null, or missing.
+     */
+    public const CHECKED = 'checked';
+
     private const SCALARS = ['string' => 'string', 'int' => 'integer', 'float' => 'number', 'bool' => 'boolean'];
 
     /**
      * @param  class-string  $class
+     * @param  self::ARGUMENT|self::SENT|self::CHECKED  $for
      * @param  array<class-string, true>  $visiting  the classes above this one, so a class that holds itself throws
      * @return array<string, mixed>
      */
-    public static function of(string $class, array $visiting = []): array
+    public static function of(string $class, string $for = self::ARGUMENT, array $visiting = []): array
     {
         if (isset($visiting[$class])) {
             throw new InvalidArgumentException("[{$class}] holds itself: the API takes no recursive schema.");
@@ -53,7 +70,7 @@ class ClassSchema
         }
 
         $constructor = $reflection->getConstructor();
-        ['properties' => $properties, 'required' => $required] = $constructor === null ? ['properties' => [], 'required' => []] : self::parameters($constructor, $class, $visiting);
+        ['properties' => $properties, 'required' => $required] = $constructor === null ? ['properties' => [], 'required' => []] : self::parameters($constructor, $class, $for, $visiting);
 
         if ($properties === []) {
             throw new InvalidArgumentException("[{$class}] needs constructor parameters to make a schema of.");
@@ -73,10 +90,11 @@ class ClassSchema
      * `__invoke()` or closure.
      *
      * @param  string  $owner  what the parameters belong to, for the errors (`App\Tools\GetWeather`, `get_weather`)
+     * @param  self::ARGUMENT|self::SENT|self::CHECKED  $for
      * @param  array<class-string, true>  $visiting
      * @return array{properties: array<string, array<string, mixed>>, required: list<string>}
      */
-    public static function parameters(ReflectionFunctionAbstract $function, string $owner, array $visiting = []): array
+    public static function parameters(ReflectionFunctionAbstract $function, string $owner, string $for = self::ARGUMENT, array $visiting = []): array
     {
         $properties = [];
         $required = [];
@@ -86,14 +104,51 @@ class ClassSchema
                 throw new InvalidArgumentException("[{$owner}::\${$parameter->getName()}] is variadic: a schema property holds one value, so make it an array.");
             }
 
-            $properties[$parameter->getName()] = self::property($owner, $parameter, $visiting);
+            $property = self::property($owner, $parameter, $for, $visiting);
+            // null is what it's left at, so asking for null loses nothing; a default of its own would be
+            $nullable = $for !== self::ARGUMENT && $parameter->allowsNull() && (! $parameter->isDefaultValueAvailable() || $parameter->getDefaultValue() === null);
+            $properties[$parameter->getName()] = $nullable ? self::orNull($property) : $property;
 
-            if (! $parameter->isOptional() && ! $parameter->allowsNull()) {
+            if ($nullable ? $for === self::SENT : ! $parameter->isOptional() && ! $parameter->allowsNull()) {
                 $required[] = $parameter->getName();
             }
         }
 
         return ['properties' => $properties, 'required' => $required];
+    }
+
+    /**
+     * A property's schema that takes null too.
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private static function orNull(array $schema): array
+    {
+        $schema['type'] = [$schema['type'] ?? 'string', 'null'];
+
+        if (is_array($schema['enum'] ?? null)) {
+            $schema['enum'][] = null;
+        }
+
+        return $schema;
+    }
+
+    /**
+     * How many properties of a class's schema take null through a list of types, nested ones too: the API counts them. An
+     * enum's go without one.
+     *
+     * @param  array<array-key, mixed>  $schema
+     */
+    public static function nullables(array $schema): int
+    {
+        $count = is_array($schema['type'] ?? null) && ! isset($schema['enum']) ? 1 : 0;
+
+        foreach (is_array($schema['properties'] ?? null) ? $schema['properties'] : [] as $property) {
+            $count += is_array($property) ? self::nullables($property) : 0;
+        }
+
+        return $count + (is_array($schema['items'] ?? null) ? self::nullables($schema['items']) : 0);
     }
 
     /**
@@ -137,15 +192,16 @@ class ClassSchema
     }
 
     /**
+     * @param  self::ARGUMENT|self::SENT|self::CHECKED  $for
      * @param  array<class-string, true>  $visiting
      * @return array<string, mixed>
      */
-    private static function property(string $class, ReflectionParameter $parameter, array $visiting): array
+    private static function property(string $class, ReflectionParameter $parameter, string $for, array $visiting): array
     {
         $type = self::type($class, $parameter);
         $schema = $type === 'array'
-            ? ['type' => 'array', 'items' => self::schemaOf(self::itemType($class, $parameter), $class, $parameter, $visiting)]
-            : self::schemaOf($type, $class, $parameter, $visiting);
+            ? ['type' => 'array', 'items' => self::schemaOf(self::itemType($class, $parameter), $class, $parameter, $for, $visiting)]
+            : self::schemaOf($type, $class, $parameter, $for, $visiting);
 
         $constraints = $parameter->getAttributes(Constraints::class)[0] ?? null;
         $schema = [...$schema, ...self::description($parameter->getAttributes(Description::class)), ...($constraints?->newInstance()->toArray() ?? [])];
@@ -160,10 +216,11 @@ class ClassSchema
     }
 
     /**
+     * @param  self::ARGUMENT|self::SENT|self::CHECKED  $for
      * @param  array<class-string, true>  $visiting
      * @return array<string, mixed>
      */
-    private static function schemaOf(string $type, string $class, ReflectionParameter $parameter, array $visiting): array
+    private static function schemaOf(string $type, string $class, ReflectionParameter $parameter, string $for, array $visiting): array
     {
         if (isset(self::SCALARS[$type])) {
             return ['type' => self::SCALARS[$type]];
@@ -193,7 +250,7 @@ class ClassSchema
         }
 
         if (class_exists($type)) {
-            return self::of($type, $visiting);
+            return self::of($type, $for, $visiting);
         }
 
         throw new InvalidArgumentException("[{$class}::\${$parameter->getName()}] is a [{$type}], which has no schema: use a scalar, a backed enum, a date, a class or a typed array.");

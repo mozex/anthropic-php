@@ -903,12 +903,11 @@ class RefusalFallbackStream implements StreamInterface
      */
     private static function compact(stdClass $block, stdClass $delta): void
     {
-        if (is_string($delta->content ?? null)) {
-            self::append($block, 'content', $delta->content);
-        }
-
-        if (property_exists($delta, 'encrypted_content')) {
-            $block->encrypted_content = $delta->encrypted_content;
+        // the summary comes in one delta, whole, or null when there is none
+        foreach (['content', 'encrypted_content'] as $key) {
+            if (property_exists($delta, $key)) {
+                $block->{$key} = $delta->{$key};
+            }
         }
     }
 }

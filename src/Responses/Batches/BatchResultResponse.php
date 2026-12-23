@@ -8,6 +8,7 @@ use Anthropic\Contracts\ResponseHasMetaInformationContract;
 use Anthropic\Contracts\ResponseStreamContract;
 use Anthropic\Responses\Concerns\ReadsStreams;
 use Anthropic\Responses\Meta\MetaInformation;
+use Anthropic\Schema\EmptyObjects;
 use Anthropic\Testing\Responses\Concerns\Batches\FakeableForBatchResultResponse;
 use Generator;
 use Psr\Http\Message\ResponseInterface;
@@ -43,6 +44,11 @@ class BatchResultResponse implements ResponseHasMetaInformationContract, Respons
 
             /** @var array{custom_id: string, result: array{type: string, message?: array<string, mixed>, error?: array{type: string, request_id?: string|null, error: array{type: string, message: string}}|array{type: string, message: string, request_id?: string|null}}} $data */
             $data = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
+
+            // a reply that goes back in another request keeps its tool inputs as Claude wrote them
+            if (is_array($data['result']['message']['content'] ?? null)) {
+                $data['result']['message']['content'] = EmptyObjects::inputs($data['result']['message']['content'], $line, 'result', 'message');
+            }
 
             yield BatchIndividualResponse::from($data);
         }

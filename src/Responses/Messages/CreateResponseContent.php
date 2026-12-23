@@ -51,9 +51,9 @@ class CreateResponseContent
     {
         $input = $attributes['input'] ?? null;
 
-        // toArray() hands out an empty input as an ArrayObject
-        if ($input instanceof ArrayObject) {
-            $input = $input->getArrayCopy();
+        // `$input` is plain arrays, while the objects a tool input can't lose stay in the block for toArray()
+        if ($input !== null) {
+            $input = EmptyObjects::plain($input instanceof ArrayObject ? $input->getArrayCopy() : $input);
         }
 
         return new self(
@@ -87,12 +87,16 @@ class CreateResponseContent
     /**
      * Returns the block as the API sent it, with the known fields re-serialized, so it can be sent back unchanged.
      *
-     * An empty tool `input` comes back as an `ArrayObject`, which JSON-encodes as the object the API requires.
+     * An empty tool `input`, and an empty object inside one, comes back as an `ArrayObject`, which JSON-encodes as the
+     * object the API requires, and compares with the thinking it was written after.
      *
      * @return array{type: string, text?: string|null, id?: string|null, name?: string|null, input?: array<string, mixed>|ArrayObject<string, mixed>|null, thinking?: string|null, signature?: string|null, data?: string|null, tool_use_id?: string|null, content?: array<int|string, mixed>|string|null, citations?: array<int|string, mixed>|null, caller?: array{type: string, tool_id?: string|null}|null, file_id?: string|null, from?: array{model: string}|null, to?: array{model: string}|null, toolset_name?: string|null, server_name?: string|null, is_error?: bool|null, encrypted_content?: string|null, tool_changes?: array<int, array{type: string, tool: array<string, mixed>}>|null, mcp_server_name?: string|null, tools?: array<int, array{name: string, description?: string|null, input_schema: array<string, mixed>}>|null, trigger?: array{type: string, category?: string|null}|null}
      */
     public function toArray(): array
     {
+        /** @var array<string, mixed>|ArrayObject<string, mixed>|null $input */
+        $input = EmptyObjects::copy($this->attributes['input'] ?? null);
+
         $array = array_replace($this->attributes, match ($this->type) {
             'text' => array_filter([
                 'type' => $this->type,
@@ -112,7 +116,7 @@ class CreateResponseContent
                 'type' => $this->type,
                 'id' => $this->id,
                 'name' => $this->name,
-                'input' => $this->input === [] ? new ArrayObject : $this->input,
+                'input' => $this->input === [] ? new ArrayObject : $input,
                 'caller' => $this->caller?->toArray(),
             ], fn (mixed $value): bool => ! is_null($value)),
             'web_search_tool_result',

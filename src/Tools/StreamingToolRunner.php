@@ -141,13 +141,8 @@ class StreamingToolRunner extends BaseToolRunner
             $runner = WeakReference::create($this);
             $self = WeakReference::create($stream);
 
-            $stream->onEvent(static function (CreateStreamedResponse $event) use ($runner, $self): void {
-                $current = $self->get();
-
-                if ($current !== null) {
-                    $runner->get()?->track($event, $current);
-                }
-            })
+            // the reference goes on too, never the stream: the trace of an exception from a tool's hook keeps the arguments
+            $stream->onEvent(static fn (CreateStreamedResponse $event) => $runner->get()?->track($event, $self))
                 // the last call is moved on from at `message_delta`, which the caller is done with once the stream ends
                 ->onEnd(static fn (StreamResponse $ended) => $ended->completed() ? $runner->get()?->startReady() : null);
         }
@@ -203,11 +198,12 @@ class StreamingToolRunner extends BaseToolRunner
 
     /**
      * Follows the reply as it streams, before the caller gets each event: a call is ready once Claude moves on from it
-     * (the next block starts, or the reply stops with `tool_use`), and starts at the next event.
+     * (the next block starts, or the reply stops with `tool_use`), and starts at the next event. The event is noted before
+     * any call starts, so nothing of it is lost when a call's hook throws and the caller reads on.
      *
-     * @param  StreamResponse<CreateStreamedResponse>  $stream
+     * @param  WeakReference<StreamResponse<CreateStreamedResponse>>  $stream
      */
-    private function track(CreateStreamedResponse $event, StreamResponse $stream): void
+    private function track(CreateStreamedResponse $event, WeakReference $stream): void
     {
         // a refusal, or output that never matched its schema: none of the reply's calls run, those that waited either
         if ($event->type === 'message_delta' && in_array($event->delta->stop_reason, ['refusal', 'schema_enforcement_failed'], true)) {
@@ -216,18 +212,27 @@ class StreamingToolRunner extends BaseToolRunner
         }
 
         // the caller is done with the event that showed Claude had moved on from these
-        $this->startReady();
+        $moved = count($this->ready);
+        $this->note($event, $stream);
+        $this->startReady($moved);
+    }
 
+    /**
+     * @param  WeakReference<StreamResponse<CreateStreamedResponse>>  $stream
+     */
+    private function note(CreateStreamedResponse $event, WeakReference $stream): void
+    {
         if ($event->type === 'content_block_start' && $event->index !== null) {
             $this->types[$event->index] = $event->content_block_start->type;
         }
 
         // listed after a fallback too, so deferredToolCalls() shows a call the fallback model made
         $closed = $event->type === 'content_block_stop' && $event->index !== null && ($this->types[$event->index] ?? null) === 'tool_use'
-            ? ($stream->currentMessage()?->content[$event->index] ?? null)?->toArray()
+            ? ($stream->get()?->currentMessage()?->content[$event->index] ?? null)?->toArray()
             : null;
 
         if ($closed !== null) {
+            $closed = self::call($closed);
             $this->streamed[] = $closed;
         }
 
@@ -262,7 +267,10 @@ class StreamingToolRunner extends BaseToolRunner
         $this->fallback = false;
     }
 
-    private function startReady(): void
+    /**
+     * Starts the calls that are ready, the first `$count` of them.
+     */
+    private function startReady(?int $count = null): void
     {
         // a caller who took the turn over, or stopped the run, keeps the calls from running
         if ($this->over || $this->changedByCaller()) {
@@ -271,7 +279,8 @@ class StreamingToolRunner extends BaseToolRunner
             return;
         }
 
-        foreach ($this->ready as $call) {
+        // taken off first: a call whose hook throws isn't started again here, and the loop has its result
+        foreach (array_splice($this->ready, 0, $count) as $call) {
             $id = is_string($call['id'] ?? null) ? $call['id'] : '';
             $family = is_string($call['toolset_name'] ?? null) ? $call['toolset_name'] : null;
 
@@ -291,7 +300,5 @@ class StreamingToolRunner extends BaseToolRunner
                 $this->waiting[$family] = true;
             }
         }
-
-        $this->ready = [];
     }
 }

@@ -12,6 +12,7 @@ use Anthropic\Exceptions\RetryableException;
 use Anthropic\Exceptions\TimeoutException;
 use Anthropic\Exceptions\TransporterException;
 use Anthropic\Exceptions\UnserializableResponse;
+use Anthropic\Schema\EmptyObjects;
 use Anthropic\ValueObjects\ClientSettings;
 use Anthropic\ValueObjects\Transporter\BaseUri;
 use Anthropic\ValueObjects\Transporter\Headers;
@@ -83,10 +84,15 @@ class HttpTransporter implements TransporterContract
         }
 
         try {
-            /** @var array{error?: array{message: string, type: string}} $data */
+            /** @var array{error?: array{message: string, type: string}, content?: mixed} $data */
             $data = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
         } catch (JsonException $jsonException) {
             throw new UnserializableResponse($jsonException, $response);
+        }
+
+        // a Messages reply goes back with its tool inputs as Claude wrote them
+        if (is_array($data['content'] ?? null)) {
+            $data['content'] = EmptyObjects::inputs($data['content'], $contents);
         }
 
         return Response::from($data, $response->getHeaders());

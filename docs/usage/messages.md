@@ -83,7 +83,7 @@ $response->usage->rateLimitTokens();    // input + cache writes + output, withou
 
 They count across `usage->iterations` when the API lists them, since the top-level counts can leave work out: under compaction they skip the compaction step, and with the advisor tool its own calls. A call that compacted 180,000 tokens before a 23,000-token answer shows `inputTokens` 23,000 but `billedInputTokens()` 203,000. A server-side fallback lists each attempt there too. `rateLimitTokens()` leaves cache reads out, since they don't count toward the input-tokens-per-minute limit on most models.
 
-The helpers count tokens, not cost. Cache reads are billed at a fraction of the input price, and the advisor's iterations and a fallback's attempts at their own model's rates. For a stream, `CreateResponseUsage::from($stream->usage())` gives you the same helpers once it ends.
+The helpers count tokens, not cost. Cache reads are billed at a fraction of the input price, and the advisor's iterations and a fallback's attempts at their own model's rates. For a stream, `CreateResponseUsage::from($stream->usage())` gives you the same helpers once it ends. `usage()` is `[]` until the stream's first event is read, so check for that first in a handler that can get a stream nobody read.
 
 For cache breakdowns by window type:
 

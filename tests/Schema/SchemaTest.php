@@ -3,7 +3,10 @@
 declare(strict_types=1);
 
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Schema\Schema;
+use Anthropic\Testing\Blocks;
+use Anthropic\Tools\Tool;
 
 test('a class becomes the schema the structured outputs page shows', function () {
     expect(Schema::of(SchemaContact::class))->toBe([
@@ -19,11 +22,73 @@ test('a class becomes the schema the structured outputs page shows', function ()
     ]);
 });
 
-test('a nullable or defaulted property is optional', function () {
-    $schema = Schema::of(SchemaOrderedContact::class);
+test('a nullable property is asked for, null allowed, and one with a default of its own is optional', function () {
+    // the later models page: "keep the property required and allow null"
+    $sent = Schema::format(SchemaNullables::class)['schema'];
 
-    expect($schema['required'])->toBe(['name', 'email'])
-        ->and($schema['properties']['age'])->toBe(['type' => 'integer']);
+    expect($sent['required'])->toBe(['notes', 'age', 'plan', 'priority', 'company', 'tags', 'contacted_at', 'site'])
+        ->and($sent['properties']['notes'])->toBe(['type' => ['string', 'null'], 'description' => 'Anything else'])
+        ->and($sent['properties']['age'])->toBe(['type' => ['integer', 'null'], 'description' => '{minimum: 18}'])
+        // the API refuses an enum beside a list of types
+        ->and($sent['properties']['plan'])->toBe(['enum' => ['free', 'Enterprise', null]])
+        ->and($sent['properties']['priority'])->toBe(['enum' => [1, 2, null]])
+        ->and($sent['properties']['company'])->toBe(['type' => ['object', 'null'], 'properties' => ['name' => ['type' => 'string'], 'founded' => ['type' => ['integer', 'null']]], 'required' => ['name', 'founded'], 'additionalProperties' => false])
+        ->and($sent['properties']['tags'])->toBe(['type' => ['array', 'null'], 'items' => ['type' => 'string']])
+        ->and($sent['properties']['contacted_at'])->toBe(['type' => ['string', 'null'], 'format' => 'date-time'])
+        ->and($sent['properties']['seats'])->toBe(['type' => 'integer', 'default' => 5]);
+});
+
+test('a nullable property of a reply can be null or missing, at any depth', function (array $reply) {
+    $built = CreateResponse::fake(['content' => [Blocks::text(json_encode($reply))]])->parse(SchemaNullables::class);
+
+    expect($built->notes)->toBeNull()
+        ->and($built->plan)->toBeNull()
+        ->and($built->seats)->toBe(5)
+        ->and($built->company?->founded)->toBeNull()
+        ->and(Schema::errors($reply, SchemaNullables::class))->toBe([])
+        // the array of(), which parse() takes too
+        ->and(Schema::errors($reply, Schema::of(SchemaNullables::class)))->toBe([]);
+})->with([
+    'null' => [['notes' => null, 'age' => null, 'plan' => null, 'priority' => null, 'company' => ['name' => 'Acme', 'founded' => null], 'tags' => null, 'contacted_at' => null, 'site' => null]],
+    'a null class' => [['notes' => null, 'company' => null]],
+    'missing, as a reply made before could be' => [['company' => ['name' => 'Acme']]],
+]);
+
+test('a class with more nullable properties than the API takes keeps them all optional', function () {
+    // three of six, nested: the API takes 18 optional ones there, and 16 that allow null
+    $schema = Schema::format(SchemaManyNullables::class)['schema'];
+
+    expect($schema['properties']['first'])->toBe(['type' => 'object', 'properties' => array_fill_keys(['a', 'b', 'c', 'd', 'e', 'f'], ['type' => 'string']), 'required' => [], 'additionalProperties' => false])
+        ->and($schema['required'])->toBe(['first', 'second', 'third'])
+        ->and(Schema::of(SchemaManyNullables::class)['properties']['third']['properties']['f'])->toBe(['type' => 'string']);
+});
+
+test('a tool\'s nullable arguments stay optional, those of a class it takes too', function () {
+    $schema = Tool::make('book', fn (SchemaNullables $contact, ?string $note = null): string => '')->toArray()['input_schema'];
+
+    expect($schema['required'])->toBe(['contact'])
+        ->and($schema['properties']['note'])->toBe(['type' => 'string'])
+        ->and($schema['properties']['contact']['required'])->toBe([])
+        ->and($schema['properties']['contact']['properties']['age'])->toBe(['type' => 'integer', 'minimum' => 18]);
+});
+
+test('sanitize() moves what isn\'t JSON Schema\'s into the description, in a strict tool\'s schema too', function () {
+    // the later models page: OpenAPI's `nullable` and a custom `x-order`; a property can have a keyword's name
+    $schema = ['type' => 'object', 'properties' => [
+        'name' => ['type' => 'string', 'description' => 'The name', 'x-order' => 1, 'nullable' => true, 'examples' => ['Ann']],
+        'x-order' => ['type' => 'integer', 'example' => 3],
+        'plan' => ['type' => ['string', 'null'], 'enum' => ['free', null]],
+        'kind' => ['type' => ['string'], 'const' => 'lead'],
+    ]];
+    $sent = [
+        'name' => ['type' => 'string', 'description' => "The name\n\n{x-order: 1, nullable: true}", 'examples' => ['Ann']],
+        'x-order' => ['type' => 'integer', 'description' => '{example: 3}'],
+        'plan' => ['enum' => ['free', null]],
+        'kind' => ['const' => 'lead'],
+    ];
+
+    expect(Schema::sanitize($schema)['properties'])->toBe($sent)
+        ->and(Tool::make('save', fn (array $input): string => '', options: ['strict' => true, 'input_schema' => $schema])->toArray()['input_schema']['properties'])->toBe($sent);
 });
 
 test('enums, nested classes, lists, dates, descriptions, constraints and defaults become their schema', function () {
@@ -124,6 +189,15 @@ test('a date interface other than DateTimeInterface fails before anything is sen
     expect(fn () => Schema::of($class::class))->toThrow(InvalidArgumentException::class, "a reply can't be built as");
 });
 
+test('a date typed in lowercase, as PHP allows, is still a date', function () {
+    // eval() keeps the case, which the code style would fix
+    $typed = eval('return new class(new DateTimeImmutable) { public function __construct(public datetimeinterface $at) {} };');
+    $class = $typed::class;
+
+    expect(Schema::of($class)['properties']['at'])->toBe(['type' => 'string', 'format' => 'date-time'])
+        ->and(Schema::hydrate($class, ['at' => '2026-01-02T10:00:00Z'])->at)->toBeInstanceOf(DateTimeImmutable::class);
+});
+
 test('a list typed by a nullable or non-empty @param is still a list', function () {
     $properties = Schema::of(SchemaTagged::class)['properties'];
 
@@ -219,7 +293,7 @@ test('an enum value in its own case wins over one in another case', function () 
 
 test('a whole-number float builds an int, and one past an int is rejected', function () {
     expect(Schema::hydrate(SchemaOrderedContact::class, ['name' => 'John Smith', 'email' => 'john@example.com', 'age' => 5.0])->age)->toBe(5)
-        ->and(Schema::errors(['name' => 'John Smith', 'email' => 'john@example.com', 'age' => 1e20], SchemaOrderedContact::class))->toBe(['$.age: should be integer, float given']);
+        ->and(Schema::errors(['name' => 'John Smith', 'email' => 'john@example.com', 'age' => 1e20], SchemaOrderedContact::class))->toBe(['$.age: should be integer or null, float given']);
 });
 
 test('an int-backed enum sent as a whole float builds its case, alone, in a list or nullable', function () {

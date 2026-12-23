@@ -107,6 +107,12 @@ arch('schemas')->expect('Anthropic\Schema')->toOnlyUse([
     'Anthropic\Exceptions\InvalidArgumentException',
 ]);
 
+test('the schemas need no mbstring, which the package doesn\'t require', function () {
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__).'/src/Schema', FilesystemIterator::SKIP_DOTS)) as $file) {
+        expect(preg_match('/\bmb_\w+\(/', (string) file_get_contents((string) $file)))->toBe(0, "{$file} calls an mb_ function");
+    }
+});
+
 arch('threads')->expect('Anthropic\Threads')->toOnlyUse([
     'Anthropic\Contracts\Resources\MessagesContract',
     'Anthropic\Exceptions\ErrorException',

@@ -910,6 +910,24 @@ test('an error right after the start still sends the start, so its usage is read
     expect(array_column(splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [$failing]), 'type'))->toBe(['message_start', 'error']);
 });
 
+test('a claim says so when the refused answer\'s compaction wrote no summary', function () {
+    $sent = [];
+    // composed: the threshold compaction page's block, its delta without a summary, before the fixture's own blocks
+    $start = 'event: content_block_start'."\n".'data: {"type":"content_block_start","index":0,';
+    $fixture = (string) file_get_contents(__DIR__.'/Helpers/Streams/RefusalFallbackRefused.txt');
+    $shifted = (string) preg_replace_callback('/"index":(\d+)/', fn (array $match): string => '"index":'.($match[1] + 1), $fixture);
+    $position = (int) strpos($shifted, 'event: content_block_start');
+    $body = substr($shifted, 0, $position)
+        .$start.'"content_block":{"type":"compaction","content":""}}'."\n\n"
+        .'event: content_block_delta'."\n".'data: {"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":null}}'."\n\n"
+        .'event: content_block_stop'."\n".'data: {"type":"content_block_stop","index":0}'."\n\n"
+        .substr($shifted, $position);
+
+    splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [new Response(200, ['Content-Type' => 'text/event-stream'], $body), fallbackSse('RefusalFallbackServed')], $sent);
+
+    expect(splicedBodies($sent)[1]['messages'][1]['content'][0])->toBe(['type' => 'compaction', 'content' => null]);
+});
+
 test('a claim leaves out a client tool call, which nothing answers', function () {
     // composed: the refused fixture with its first block a client tool call, the docs' get_weather
     $refused = fallbackSse('RefusalFallbackRefused', ['{"type":"thinking","thinking":"","signature":""}' => '{"type":"tool_use","id":"toolu_01T1x1fJ34qAmk2tNTrN7Up6","name":"get_weather","input":{}}']);

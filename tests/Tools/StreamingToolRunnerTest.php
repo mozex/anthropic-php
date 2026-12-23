@@ -198,6 +198,46 @@ test('a call whose onToolCall() callback throws isn\'t run again when the caller
         ->and(array_column(end(runnerSent($fake)[1]['messages'])['content'], 'content'))->toBe(['15 degrees', '42']);
 })->with(['not streamed' => [false, false], 'streamed' => [true, false], 'streamed and eager' => [true, true]]);
 
+test('an eager call whose hook throws loses no event: the next call is still listed as held', function () {
+    // composed: the page's two calls, the second one's input coming with its start, so its stop is the event the throw is at
+    $calls = runnerCalls()->toArray();
+    $events = [
+        ['type' => 'message_start', 'message' => [...$calls, 'content' => [], 'stop_reason' => null]],
+        ['type' => 'content_block_start', 'index' => 0, 'content_block' => $calls['content'][0]],
+        ['type' => 'content_block_stop', 'index' => 0],
+        ['type' => 'content_block_start', 'index' => 1, 'content_block' => $calls['content'][1]],
+        ['type' => 'content_block_stop', 'index' => 1],
+        ['type' => 'message_delta', 'delta' => ['stop_reason' => 'tool_use', 'stop_sequence' => null], 'usage' => ['output_tokens' => 89]],
+        ['type' => 'message_stop'],
+    ];
+    $fake = new ClientFake([CreateStreamedResponse::fake($events), CreateStreamedResponse::fake(runnerAnswer())]);
+    $held = [];
+    $throws = true;
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()], stream: true, runToolsEagerly: true)
+        ->onToolCall(function () use (&$throws): void {
+            if ($throws) {
+                $throws = false;
+
+                throw new RuntimeException('the audit log is down');
+            }
+        });
+
+    foreach ($runner as $stream) {
+        $runner->deferToolCall('toolu_01T1x1fJ34qAmk2tNTrN7Up6');
+
+        try {
+            iterator_to_array($stream);
+        } catch (RuntimeException) {
+            iterator_to_array($stream);
+        }
+
+        $held[] = array_column($runner->deferredToolCalls(), 'name');
+    }
+
+    expect($held)->toBe([['calculate_sum'], []])
+        ->and(array_column(runnerSent($fake)[1]['messages'][0]['content'], 'tool_use_id'))->toBe(['toolu_01A09q90qw90lq917835lq9', 'toolu_01T1x1fJ34qAmk2tNTrN7Up6']);
+});
+
 test('a call that never ends its turn, cut off by max_tokens, never starts early', function () {
     $cut = runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'])], 'max_tokens');
 
@@ -305,7 +345,7 @@ test('no call starts early once the caller takes the turn over or stops the run'
 
     expect($runs)->toBe(0);
 
-    // stopped, then the stream read on
+    // stopped, which ends the stream the caller still holds
     $fake = new ClientFake([CreateStreamedResponse::fake(runnerCalls())]);
     $runner = $fake->messages()->toolRunner(runnerParameters(), [$counting, $sum], stream: true, runToolsEagerly: true);
 
@@ -313,9 +353,9 @@ test('no call starts early once the caller takes the turn over or stops the run'
         break;
     }
 
-    $stream->finalText();
-
-    expect($runs)->toBe(0);
+    expect(iterator_to_array($stream))->toBe([])
+        ->and($stream->completed())->toBeFalse()
+        ->and($runs)->toBe(0);
 });
 
 test('a turn whose stream fails stops the run, even when the caller catches the error', function () {
@@ -359,7 +399,9 @@ test('a compaction on a thread streams on a fork, and the history becomes the re
     [, $compaction, $after] = runnerSent($fake);
 
     expect($compaction['compaction'])->toBe(['type' => 'summarize'])
-        ->and($compaction['thread'])->toBe(['type' => 'create'])
+        // the API takes no `compaction` with a `thread`, nor the block it gives back
+        ->and($compaction)->not->toHaveKey('thread')
+        ->and($after)->not->toHaveKey('thread')
         ->and($after['messages'][0]['content'][0]['type'])->toBe('compaction')
         // while the compaction is handled, there's no call to answer or held
         ->and($answers[1])->toBeNull()

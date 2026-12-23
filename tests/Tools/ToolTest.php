@@ -240,7 +240,32 @@ test('a docblock loses its inline tags and keeps its list items on their own lin
 
     // composed: the page's description with a list
     expect($tool->description)->toBe("Get the current weather in a given location, as GetWeather does. Use it for:\n- the temperature\n- the conditions");
+
+    $empty = Tool::make(
+        'get_weather',
+        /**
+         * Get the current weather {@inheritDoc} in a given location, in the unit {@see
+         * WeatherUnit} names.
+         */
+        fn (string $location): string => '15 degrees',
+    );
+
+    // composed: a tag without text leaves one space, and one that wraps keeps its text
+    expect($empty->description)->toBe('Get the current weather in a given location, in the unit WeatherUnit names.');
 });
+
+test('a definition the API would refuse throws before the class is built', function (array $arguments, string $message) {
+    ToolCountingBuilds::$built = 0;
+
+    expect(fn () => Tool::fromClass(ToolCountingBuilds::class, ...$arguments))->toThrow(InvalidArgumentException::class, $message)
+        ->and(ToolCountingBuilds::$built)->toBe(0)
+        ->and(Tool::fromClass(ToolCountingBuilds::class)->call(['location' => 'Paris']))->toBe('Paris')
+        ->and(ToolCountingBuilds::$built)->toBe(1);
+})->with([
+    'a bad name' => [['name' => 'get weather'], "isn't a tool name"],
+    'a name among the options' => [['options' => ['name' => 'get_weather']], 'an argument of its own'],
+    'an input_schema that is no object' => [['options' => ['input_schema' => []]], 'is an object schema'],
+]);
 
 test('handles() matches a call by name, never a toolset member of the same name', function () {
     $tool = Tool::fromClass(GetWeather::class);

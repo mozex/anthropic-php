@@ -149,3 +149,43 @@ class SchemaTagged
         public ?array $flags = null,
     ) {}
 }
+
+class SchemaFoundedCompany
+{
+    public function __construct(public string $name, public ?int $founded) {}
+}
+
+class SchemaNullables
+{
+    /**
+     * @param  list<string>|null  $tags
+     */
+    public function __construct(
+        #[Description('Anything else')] public ?string $notes,
+        #[Constraints(minimum: 18)] public ?int $age,
+        public ?SchemaPlan $plan = null,
+        public ?SchemaPriority $priority = null,
+        public ?SchemaFoundedCompany $company = null,
+        public ?array $tags = null,
+        public ?DateTimeImmutable $contacted_at = null,
+        #[Constraints(pattern: '^https')] public ?string $site = null,
+        public ?int $seats = 5,
+    ) {}
+}
+
+class SchemaSixNullables
+{
+    public function __construct(
+        public ?string $a = null,
+        public ?string $b = null,
+        public ?string $c = null,
+        public ?string $d = null,
+        public ?string $e = null,
+        public ?string $f = null,
+    ) {}
+}
+
+class SchemaManyNullables
+{
+    public function __construct(public SchemaSixNullables $first, public SchemaSixNullables $second, public SchemaSixNullables $third) {}
+}

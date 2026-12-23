@@ -279,6 +279,15 @@ test('a threshold compaction adds only the keys its delta sends', function () {
     expect($accumulator->toArray()['content'][0] ?? null)->toBe(['type' => 'compaction', 'content' => 'Summary of the conversation: The user requested help building a web scraper']);
 });
 
+test('a threshold compaction that wrote no summary says so, whatever its block started with', function (?string $start) {
+    // composed: the reference's compaction_delta without a summary ("a failed compaction: null content")
+    $accumulator = startedAccumulator()
+        ->add(['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'compaction', 'content' => $start]])
+        ->add(['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'compaction_delta', 'content' => null, 'encrypted_content' => null]]);
+
+    expect($accumulator->toArray()['content'][0] ?? null)->toBe(['type' => 'compaction', 'content' => null, 'encrypted_content' => null]);
+})->with([null, '', 'Summary']);
+
 test('a tool call with no input comes out of toArray() as {}, as the API wants it back', function () {
     // composed: the docs tool use stream's tool call, with only its empty first delta
     $accumulator = startedAccumulator()

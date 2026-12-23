@@ -46,6 +46,8 @@ test('parse() with a schema array gives the checked value', function () {
 test('parse() reads the last text block, after thinking', function () {
     $response = CreateResponse::fake(['content' => [
         Blocks::thinking('I need to find the GCD of 1071 and 462 using the Euclidean algorithm.'),
+        // the later models page: "An earlier block can hold JSON or text that Claude wrote around a tool call"
+        Blocks::text('{"name":"Jane Doe","email":"jane@example.com","plan_interest":"Free","demo_requested":false}'),
         structuredReply()->toArray()['content'][0],
     ]]);
 

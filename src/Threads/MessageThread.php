@@ -45,7 +45,13 @@ class MessageThread
     /**
      * The blocks that call a tool, each needing its result in the history.
      */
-    private const CALLS = ['tool_use', 'server_tool_use', 'mcp_tool_use'];
+    private const CALLS = EmptyObjects::CALLS;
+
+    /**
+     * What can differ between a request and its replay without explaining a thread the API lost: what the threads page lets
+     * change from turn to turn, and what isn't a field of the conversation's own.
+     */
+    private const FREE = ['messages', 'thread', 'container', 'max_tokens', 'stop_sequences', 'stream', 'metadata', 'service_tier'];
 
     /**
      * Every field of `create()` but `messages` and `thread`.
@@ -77,12 +83,19 @@ class MessageThread
     private string $next = 'create';
 
     /**
-     * The reply the next turn continues from, the `system` and `tools` (as JSON) its thread was created with, and
-     * whether that thread replaced one the API didn't find.
+     * The reply the next turn continues from, the `system` and `tools` (as JSON) its thread was created with, and the
+     * fingerprint of the request that created it, when that thread replaced one the API didn't find.
      *
-     * @var array{id: string, created_with: array{system: string, tools: string}, after_not_found: bool}|null
+     * @var array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null}|null
      */
     private ?array $anchor = null;
+
+    /**
+     * Which of `system` and `tools` the turn in progress has seen updated.
+     *
+     * @var array<string, true>
+     */
+    private array $updatedDuringTurn = [];
 
     /**
      * The messages appended during the turn in progress, or null when no turn is in progress.
@@ -145,7 +158,8 @@ class MessageThread
      * The thread's fields with `messages` set to the whole history, the parameters `thread()` takes to rebuild it: the
      * answered messages without their cache breakpoints, as a request that sends the history again carries them, and
      * plain arrays only (an empty tool input as `[]`, which a request sends as `{}`), so it survives a cache that
-     * unserializes no classes, or JSON.
+     * unserializes no classes, or JSON. An empty object inside a tool input stays `[]`, and a model with preserved thinking
+     * can refuse the thinking after it: keep a conversation with `toArray()` and `restore()`.
      *
      * @return array<string, mixed>
      */
@@ -160,6 +174,19 @@ class MessageThread
     public function continuesUnthreaded(): bool
     {
         return $this->continueUnthreaded;
+    }
+
+    /**
+     * Whether the history ends in a turn the API handed back unfinished (`pause_turn`, or a threshold compaction that
+     * pauses), nothing staged after it: a turn with no messages goes on with it.
+     *
+     * @internal for the tool runner
+     */
+    public function isPaused(): bool
+    {
+        $last = $this->staged === [] ? $this->stored[count($this->stored) - 1] ?? null : null;
+
+        return $last instanceof CreateResponse && in_array($last->stop_reason, ['pause_turn', 'compaction'], true);
     }
 
     /**
@@ -258,6 +285,13 @@ class MessageThread
     {
         self::rejectThreadParameter($parameters);
 
+        // the turn in progress was sent with the old ones, and must not put them back as it ends
+        foreach ($this->deferred === null ? [] : ['system', 'tools'] as $field) {
+            if (array_key_exists($field, $parameters) && $parameters[$field] !== ($this->fields[$field] ?? null)) {
+                $this->updatedDuringTurn[$field] = true;
+            }
+        }
+
         $this->fields = self::overlay($this->fields, $parameters);
     }
 
@@ -297,7 +331,7 @@ class MessageThread
      * JSON keeps it. An MCP server's `authorization_token` is left out: give `mcp_servers` again with `update()`, and
      * `continueUnthreaded` when the thread is built.
      *
-     * @return array{parameters: array<array-key, mixed>, messages: list<array<array-key, mixed>>, staged: int, next: string, anchor: array{id: string, created_with: array{system: string, tools: string}, after_not_found: bool}|null}
+     * @return array{parameters: array<array-key, mixed>, messages: list<array<array-key, mixed>>, staged: int, next: string, anchor: array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null}|null}
      *
      * @throws LogicException while a turn is in progress
      */
@@ -311,13 +345,9 @@ class MessageThread
             $fields['tools'] = self::definitions($fields['tools']);
         }
 
-        // an MCP server's token is a credential, never kept with the history
-        if (is_array($fields['mcp_servers'] ?? null)) {
-            $fields['mcp_servers'] = array_map(fn (mixed $server): mixed => is_array($server) ? array_diff_key($server, ['authorization_token' => true]) : $server, $fields['mcp_servers']);
-        }
-
         return [
-            'parameters' => $fields,
+            // an MCP server's token is a credential, never kept with the history
+            'parameters' => self::withoutTokens($fields),
             'messages' => array_map(self::entry(...), [...$this->stored, ...$this->staged]),
             'staged' => count($this->staged),
             'next' => $this->next,
@@ -329,7 +359,7 @@ class MessageThread
      * Takes back the state `toArray()` gave, in place of this thread's fields and history, and returns the thread: its
      * JSON text, decoded with every empty object kept as `{}`, or the array, from JSON decoded into arrays too (then
      * `{}` comes back where the API needs it: a tool call's empty input, a tool definition's schema). The thread keeps
-     * its own `continueUnthreaded`.
+     * its own `continueUnthreaded`. The JSON text keeps every `{}` inside a tool call's input; an array only the empty input.
      *
      * @param  array<array-key, mixed>|string  $state
      *
@@ -442,7 +472,18 @@ class MessageThread
      */
     public static function sameMessage(array|CreateResponse $message, array|CreateResponse $other): bool
     {
-        return self::json(self::messageParam($message)) === self::json(self::messageParam($other));
+        return self::comparable($message) === self::comparable($other);
+    }
+
+    /**
+     * A message as text to compare it by. An empty object reads as an empty list, since a copy that went through JSON or a
+     * cache holds one, and it's the same message still.
+     *
+     * @param  array<array-key, mixed>|CreateResponse|PartialReply  $message
+     */
+    private static function comparable(array|CreateResponse|PartialReply $message): string
+    {
+        return self::json(EmptyObjects::plain(self::messageParam($message)));
     }
 
     /**
@@ -492,8 +533,8 @@ class MessageThread
     }
 
     /**
-     * Takes the history from `$messages`: a list that starts with what was sent keeps the thread and stages the rest;
-     * any other replaces the history, and the next turn starts a new thread with it.
+     * Takes the history from `$messages`: a list that starts with what was sent keeps the thread, and its own copy of
+     * those messages, and stages the rest; any other replaces the history, and the next turn starts a new thread with it.
      *
      * @internal for the tool runner
      *
@@ -503,16 +544,30 @@ class MessageThread
     {
         $this->assertIdle();
 
-        $sent = array_map(self::messageParam(...), $this->stored);
-        $given = array_slice(array_map(self::messageParam(...), $messages), 0, count($sent));
+        $sent = array_map(self::comparable(...), $this->stored);
 
-        if (self::json($given) !== self::json($sent)) {
+        if (array_map(self::comparable(...), array_slice($messages, 0, count($sent))) !== $sent) {
             $this->stored = [];
             $this->startNewThread();
         }
 
         $this->staged = [];
         $this->stage(array_slice($messages, count($this->stored)));
+    }
+
+    /**
+     * Goes back to what a fork made before holds, its history and its fields; the next turn starts a new thread.
+     *
+     * @internal for the tool runner and the Laravel package
+     */
+    public function rewindTo(self $before): void
+    {
+        $this->assertIdle();
+
+        $this->fields = $before->fields;
+        $this->stored = $before->stored;
+        $this->staged = $before->staged;
+        $this->startNewThread();
     }
 
     private function startNewThread(): void
@@ -526,7 +581,7 @@ class MessageThread
     /**
      * The anchor the next turn continues from, or null when it sends the whole history.
      *
-     * @return array{id: string, created_with: array{system: string, tools: string}, after_not_found: bool}|null
+     * @return array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null}|null
      */
     private function continuesFrom(): ?array
     {
@@ -563,7 +618,7 @@ class MessageThread
         $this->stage(self::messageList($messages));
         $this->givenToTurn = count($this->staged) - $staged;
         $this->retryPartialTurn();
-        $this->deferred = [];
+        $this->deferred = $this->updatedDuringTurn = [];
     }
 
     private function endTurn(): void
@@ -699,7 +754,7 @@ class MessageThread
      *
      * @param  Closure(array<string, mixed>): T  $send
      * @param  array<string, mixed>  $parameters
-     * @return array{T, array{fields: array{system: mixed, tools: mixed}, json: array{system: string, tools: string}}}
+     * @return array{T, array{fields: array{system: mixed, tools: mixed}, json: array{system: string, tools: string}, replayed_with: string|null}}
      */
     private function request(Closure $send, array $parameters): array
     {
@@ -712,6 +767,7 @@ class MessageThread
             }
 
             $anchor = $this->continuesFrom();
+            $fingerprint = $this->next === 'create_after_not_found' || isset($anchor['replayed_with']) ? self::fingerprint($arguments) : null;
 
             if ($anchor !== null) {
                 unset($arguments['system'], $arguments['tools']);
@@ -727,9 +783,9 @@ class MessageThread
             }
 
             try {
-                return [$send($arguments), $createdWith];
+                return [$send($arguments), [...$createdWith, 'replayed_with' => $this->next === 'create_after_not_found' ? $fingerprint : null]];
             } catch (ErrorException $e) {
-                if (! $this->recoversFrom($e)) {
+                if (! $this->recoversFrom($e, $fingerprint)) {
                     throw $e;
                 }
             }
@@ -737,9 +793,38 @@ class MessageThread
     }
 
     /**
+     * A request's fields as one text to compare, none of them readable in it: the thread's state holds it, and a database
+     * can keep that. The history isn't in it, nor what a turn can change without the API losing a thread for it.
+     *
+     * @param  array<string, mixed>  $arguments
+     */
+    private static function fingerprint(array $arguments): string
+    {
+        $fields = self::withoutTokens(array_diff_key($arguments, array_flip(self::FREE)));
+        ksort($fields);
+
+        return hash('sha256', self::json($fields));
+    }
+
+    /**
+     * The fields without their MCP servers' tokens: a credential, which can change from turn to turn.
+     *
+     * @param  array<string, mixed>  $fields
+     * @return array<string, mixed>
+     */
+    private static function withoutTokens(array $fields): array
+    {
+        if (is_array($fields['mcp_servers'] ?? null)) {
+            $fields['mcp_servers'] = array_map(fn (mixed $server): mixed => is_array($server) ? array_diff_key($server, ['authorization_token' => true]) : $server, $fields['mcp_servers']);
+        }
+
+        return $fields;
+    }
+
+    /**
      * Whether the request should go again because the API rejected its thread in a way the thread now adjusts for.
      */
-    private function recoversFrom(ErrorException $error): bool
+    private function recoversFrom(ErrorException $error, ?string $fingerprint): bool
     {
         $code = $error->getErrorCode();
         $anchor = $this->continuesFrom();
@@ -747,8 +832,9 @@ class MessageThread
         if ($anchor !== null && in_array($code, self::REPLAY_CODES, true)) {
             $this->next = match (true) {
                 $code !== 'thread_not_found' => 'create',
-                // the API kept neither the thread nor the one that replaced it, so it may be unable to keep this one
-                $anchor['after_not_found'] && $this->continueUnthreaded => 'unthreaded',
+                // the API kept neither the thread nor the one that replaced it, and no change to the request explains it, so
+                // it may be unable to keep this one
+                $this->continueUnthreaded && $anchor['replayed_with'] !== null && $anchor['replayed_with'] === $fingerprint => 'unthreaded',
                 default => 'create_after_not_found',
             };
             $this->anchor = null;
@@ -795,7 +881,7 @@ class MessageThread
      * A discarded reply isn't recorded: the API can hold the turn all the same, and a `continue` can't take it back, so the
      * next turn starts a new thread.
      *
-     * @param  array{fields: array{system: mixed, tools: mixed}, json: array{system: string, tools: string}}  $createdWith
+     * @param  array{fields: array{system: mixed, tools: mixed}, json: array{system: string, tools: string}, replayed_with: string|null}  $createdWith
      */
     private function recordReply(CreateResponse $reply, array $createdWith): void
     {
@@ -812,7 +898,7 @@ class MessageThread
 
         if ($this->isThreading()) {
             if ($this->next !== 'continue') {
-                $this->fields = self::overlay($this->fields, $createdWith['fields']);
+                $this->fields = self::overlay($this->fields, array_diff_key($createdWith['fields'], $this->updatedDuringTurn));
             }
 
             // a thread keeps one model, so the API doesn't keep a turn a fallback model wrote; one that ends on a cut call
@@ -820,7 +906,7 @@ class MessageThread
             if ($cut || self::isFromAFallbackModel($reply)) {
                 $this->startNewThread();
             } else {
-                $this->anchor = ['id' => $reply->id, 'created_with' => $createdWith['json'], 'after_not_found' => $this->next === 'create_after_not_found'];
+                $this->anchor = ['id' => $reply->id, 'created_with' => $createdWith['json'], 'replayed_with' => $createdWith['replayed_with']];
                 $this->next = 'continue';
             }
         }
@@ -961,7 +1047,7 @@ class MessageThread
         return match (true) {
             $reply === null => false,
             $message instanceof CreateResponse => $message->id === $reply->id,
-            default => self::json(self::messageParam($message)) === self::json(self::messageParam($reply)),
+            default => self::comparable($message) === self::comparable($reply),
         };
     }
 
@@ -1029,11 +1115,13 @@ class MessageThread
     }
 
     /**
-     * @return array{id: string, created_with: array{system: string, tools: string}, after_not_found: bool}|null
+     * @return array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null}|null
      */
     private static function anchorOf(mixed $anchor): ?array
     {
-        if (! is_array($anchor) || ! is_string($anchor['id'] ?? null) || ! is_array($anchor['created_with'] ?? null) || ! is_bool($anchor['after_not_found'] ?? null)) {
+        $replayedWith = is_array($anchor) ? $anchor['replayed_with'] ?? null : null;
+
+        if (! is_array($anchor) || ! is_string($anchor['id'] ?? null) || ! is_array($anchor['created_with'] ?? null) || ! ($replayedWith === null || is_string($replayedWith))) {
             return null;
         }
 
@@ -1041,7 +1129,7 @@ class MessageThread
         $tools = $anchor['created_with']['tools'] ?? null;
 
         return is_string($system) && is_string($tools)
-            ? ['id' => $anchor['id'], 'created_with' => ['system' => $system, 'tools' => $tools], 'after_not_found' => $anchor['after_not_found']]
+            ? ['id' => $anchor['id'], 'created_with' => ['system' => $system, 'tools' => $tools], 'replayed_with' => $replayedWith]
             : null;
     }
 

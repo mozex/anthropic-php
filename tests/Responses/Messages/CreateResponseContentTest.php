@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Responses\Messages\CreateResponseContentFallbackModel;
+use Anthropic\Responses\Messages\CreateStreamedResponse;
+use Anthropic\Tools\Tool;
 
 test('from', function () {
     $result = CreateResponseContent::from(messagesCompletion()['content'][0]);
@@ -101,4 +103,65 @@ test('to array from compaction block', function () {
 
     expect($result->toArray())
         ->toBe(messagesCompletionWithCompaction()['content'][0]);
+});
+
+/**
+ * A reply as the API sends it, its tool call's input this JSON. Composed in the docs tool use reply's envelope, its usage
+ * with an empty object too, since only a tool input keeps one.
+ */
+function replyWithInput(string $input): string
+{
+    return '{"id":"msg_01Aq9w938a90dw8q","type":"message","role":"assistant","model":"claude-opus-5","stop_sequence":null,"stop_reason":"tool_use","container":{},"usage":{"input_tokens":472,"output_tokens":89},"content":[{"type":"text","text":"{}"},{"type":"tool_use","id":"toolu_01A09q90qw90lq917835lq9","name":"get_weather","input":'.$input.'}]}';
+}
+
+test('a reply\'s tool input goes back as Claude wrote it, and reads as plain arrays', function (string $input, array $read) {
+    $history = [];
+    $response = historyClient($history, replyWithInput($input))->messages()->create(['model' => 'claude-opus-5', 'max_tokens' => 1024, 'messages' => []]);
+    $block = $response->toArray()['content'][1];
+
+    expect(json_encode($block['input']))->toBe($input)
+        ->and($response->content[1]->input)->toBe($read)
+        ->and($response->container)->toBe([]);
+
+    // a block handed out is a copy: writing to it changes nothing here
+    if (($block['input']['filter'] ?? null) instanceof ArrayObject) {
+        $block['input']['filter']['status'] = 'open';
+    }
+
+    expect(json_encode($response->toArray()['content'][1]['input']))->toBe($input);
+})->with([
+    'no input' => ['{}', []],
+    'nothing empty' => ['{"location":"Paris"}', ['location' => 'Paris']],
+    'an empty object and an empty list' => ['{"filter":{},"tags":[]}', ['filter' => [], 'tags' => []]],
+    'deep' => ['{"a":[{"b":{"c":{}}}]}', ['a' => [['b' => ['c' => []]]]]],
+    'names that count from 0' => ['{"0":"a","1":{}}', ['a', []]],
+]);
+
+test('a batch result and a stream keep a tool input too', function () {
+    $input = '{"filter":{},"page":1}';
+    $history = [];
+    $results = historyClient($history, '{"custom_id":"my-second-request","result":{"type":"succeeded","message":'.replyWithInput($input)."}}\n")
+        ->batches()->results('msgbatch_013Zva2CMHLNnXjNJJKqJ2EF');
+    $stream = CreateStreamedResponse::fake([
+        ['type' => 'message_start', 'message' => [...json_decode(replyWithInput('{}'), true), 'content' => []]],
+        ['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'tool_use', 'id' => 'toolu_01A09q90qw90lq917835lq9', 'name' => 'get_weather', 'input' => new ArrayObject]],
+        ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'input_json_delta', 'partial_json' => '{"filter":{},']],
+        ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'input_json_delta', 'partial_json' => '"page":1}']],
+        ['type' => 'content_block_stop', 'index' => 0],
+        ['type' => 'message_stop'],
+    ]);
+
+    foreach ($results as $result) {
+        expect(json_encode($result->toArray()['result']['message']['content'][1]['input']))->toBe($input);
+    }
+
+    expect(json_encode($stream->finalMessage()->toArray()['content'][0]['input']))->toBe($input)
+        ->and($stream->finalMessage()->content[0]->input)->toBe(['filter' => [], 'page' => 1]);
+});
+
+test('a tool gets plain arrays from a block toArray() gives, an empty object nested in it too', function () {
+    $block = CreateResponseContent::from(['type' => 'tool_use', 'id' => 'toolu_01A09q90qw90lq917835lq9', 'name' => 'search_orders', 'input' => ['filter' => new ArrayObject, 'page' => 1]])->toArray();
+    $tool = Tool::make('search_orders', fn (array $input): string => json_encode($input), options: ['input_schema' => ['type' => 'object', 'properties' => ['filter' => ['type' => 'object'], 'page' => ['type' => 'integer']]]]);
+
+    expect($tool->result($block))->toBe(['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => '{"filter":[],"page":1}']);
 });

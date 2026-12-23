@@ -138,3 +138,18 @@ class ScreenshotToolset implements ToolContract
         return ['type' => 'tool_result', 'tool_use_id' => $block['id'] ?? '', 'toolset_name' => 'computer', 'content' => 'A screenshot.'];
     }
 }
+
+class ToolCountingBuilds
+{
+    public static int $built = 0;
+
+    public function __construct()
+    {
+        self::$built++;
+    }
+
+    public function __invoke(string $location): string
+    {
+        return $location;
+    }
+}

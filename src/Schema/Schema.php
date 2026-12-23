@@ -12,6 +12,10 @@ use Anthropic\Exceptions\InvalidArgumentException;
  * its constructor (see `ClassSchema`), sanitized for the API: the keywords it refuses move into the description, and
  * every object gets `additionalProperties: false`. `parse()` then checks the reply against the schema as written, so
  * every constraint holds.
+ *
+ * A nullable property is sent as required and allowing null: the docs ask for it, since Claude can skip an optional
+ * property whose value the input has. The API takes 16 of those a request up to Claude 5.5, so a class with more, those of
+ * the classes it holds counted, sends them all as optional.
  */
 class Schema
 {
@@ -21,9 +25,23 @@ class Schema
     public const FORMATS = ['date-time', 'time', 'date', 'duration', 'email', 'hostname', 'uri', 'ipv4', 'ipv6', 'uuid'];
 
     /**
-     * The keywords the API refuses, which `sanitize()` moves into the description.
+     * The properties that take null through a list of types the API allows in a request, up to Claude 5.5.
      */
-    private const MOVED = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'minLength', 'maxLength', 'maxItems', 'minProperties', 'maxProperties', 'uniqueItems'];
+    private const MAX_NULLABLES = 16;
+
+    /**
+     * The keywords `sanitize()` leaves where they are. It moves every other into the description: JSON Schema's constraints
+     * the API refuses (`minimum`, `maxLength`, `uniqueItems`), and what isn't JSON Schema's (OpenAPI's `nullable`, a custom
+     * `x-order`), most of which models later than Claude 5.5 refuse.
+     */
+    private const KEYWORDS = [
+        '$schema', '$id', '$ref', '$defs', '$comment', '$anchor', '$dynamicRef', '$dynamicAnchor', '$recursiveRef', '$recursiveAnchor', '$vocabulary', 'definitions',
+        'type', 'enum', 'const', 'required', 'properties', 'additionalProperties', 'patternProperties', 'propertyNames', 'unevaluatedProperties', 'dependentRequired', 'dependentSchemas', 'dependencies',
+        'items', 'additionalItems', 'prefixItems', 'unevaluatedItems', 'contains', 'minContains', 'maxContains', 'minItems',
+        'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else',
+        'pattern', 'format', 'contentEncoding', 'contentMediaType', 'contentSchema',
+        'title', 'description', 'default', 'examples', 'deprecated', 'readOnly', 'writeOnly',
+    ];
 
     /**
      * The `output_config.format` for a class (its schema sanitized) or a schema of your own (sent as it is, as the
@@ -34,25 +52,39 @@ class Schema
      */
     public static function format(string|array $schema): array
     {
-        return ['type' => 'json_schema', 'schema' => is_string($schema) ? self::sanitize(self::of($schema)) : $schema];
+        return ['type' => 'json_schema', 'schema' => is_string($schema) ? self::sanitize(self::ofClass($schema, ClassSchema::SENT)) : $schema];
     }
 
     /**
-     * A class's schema as written, every constraint in it.
+     * A class's schema as written, every constraint in it, as `parse()` checks a reply against it: a nullable property can
+     * be null or left out, where `format()` asks Claude for it.
      *
      * @param  class-string  $class
      * @return array<string, mixed>
      */
     public static function of(string $class): array
     {
-        return ClassSchema::of($class);
+        return self::ofClass($class, ClassSchema::CHECKED);
+    }
+
+    /**
+     * @param  class-string  $class
+     * @param  ClassSchema::SENT|ClassSchema::CHECKED  $for
+     * @return array<string, mixed>
+     */
+    private static function ofClass(string $class, string $for): array
+    {
+        $schema = ClassSchema::of($class, $for);
+
+        return ClassSchema::nullables($schema) > self::MAX_NULLABLES ? ClassSchema::of($class) : $schema;
     }
 
     /**
      * The schema as the API takes it, as the official SDKs transform one: the keywords it refuses removed and added to
-     * the description (`{minimum: 0, maximum: 150}`), as are a format it doesn't support and `minItems` above 1; every
-     * object `additionalProperties: false`; a `oneOf` made an `anyOf`, which the API takes. Nested objects, items,
-     * unions and `$defs` too.
+     * the description (`{minimum: 0, maximum: 150}`), as are a format it doesn't support, `minItems` above 1 and any keyword
+     * that isn't JSON Schema's; every object `additionalProperties: false`; a `oneOf` made an `anyOf`, which the API takes;
+     * a list of types dropped beside an `enum` or `const`, whose values say as much and which the API refuses with one.
+     * Nested objects, items, unions and `$defs` too.
      *
      * @param  array<array-key, mixed>  $schema
      * @return array<array-key, mixed>
@@ -62,7 +94,7 @@ class Schema
         $notes = [];
 
         foreach ($schema as $key => $value) {
-            if (in_array($key, self::MOVED, true)
+            if (! in_array($key, self::KEYWORDS, true)
                 || ($key === 'minItems' && is_int($value) && $value > 1)
                 || ($key === 'format' && ! in_array($value, self::FORMATS, true))) {
                 $notes[] = "{$key}: ".json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -77,6 +109,10 @@ class Schema
 
         if (($schema['type'] ?? null) === 'object' || (is_array($schema['type'] ?? null) && in_array('object', $schema['type'], true)) || isset($schema['properties'])) {
             $schema['additionalProperties'] = false;
+        }
+
+        if (is_array($schema['type'] ?? null) && (isset($schema['enum']) || array_key_exists('const', $schema))) {
+            unset($schema['type']);
         }
 
         // as the official Python SDK's transform does: a oneOf becomes the anyOf, or goes beside one

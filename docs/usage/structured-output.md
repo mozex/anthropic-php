@@ -49,7 +49,11 @@ $contact->demo_requested; // true
 | Another class | A nested object, built the same way |
 | `array` | A list of what `#[ListOf(Item::class)]` names, or a `@param list<string>` (`list<string>\|null` and `non-empty-list<string>` too) in the constructor's docblock |
 
-A nullable parameter, or one with a default, is optional: the reply can leave it out, and you get `null` or the default. Every other one is required. Up to Claude 5.5, the API takes at most 24 optional parameters in a request, across every strict schema in it. Models later than that have no such limit, but they can leave an optional property out even when your input has its value, and you'd get `null` without an error. For a value you can't miss there, use a schema array with the property in `required` and `'type' => ['integer', 'null']`. A class that holds itself, an untyped or `mixed` parameter, a pure enum, an array with no item type, a variadic parameter and a class that can't be built (abstract, or with a private constructor) throw an `InvalidArgumentException` as the schema is built, before anything is sent.
+A parameter with a default is optional: the reply can leave it out, and you get the default. Every other one is required. A nullable one (`?int $seats`, or `?int $seats = null`) is required too, with `null` as a value Claude can give, because Claude can leave an optional property out even when your input has its value, and you'd get `null` without an error. A reply without it still parses, as `null`.
+
+Up to Claude 5.5, the API takes 16 properties that allow `null` in a request, so a class with more than that, the classes it holds counted, is sent with all of them optional. Split it if you can't miss a value. A tool's parameters are different: a nullable one stays optional there, since an argument Claude has nothing for is one it leaves out.
+
+A class that holds itself, an untyped or `mixed` parameter, a pure enum, an array with no item type, a variadic parameter and a class that can't be built (abstract, or with a private constructor) throw an `InvalidArgumentException` as the schema is built, before anything is sent.
 
 ```php
 use Anthropic\Schema\Attributes\Constraints;
@@ -74,7 +78,7 @@ In a docblock, a list holds a scalar or a fully qualified class (`list<\App\Data
 
 ## Constraints Claude doesn't take
 
-The API takes `format` (one of `date-time`, `time`, `date`, `duration`, `email`, `hostname`, `uri`, `ipv4`, `ipv6` and `uuid`), `pattern` and `minItems` of 0 or 1. It refuses the rest. `Schema::format()` does what the official SDKs do with a class's schema. It removes each refused keyword and adds it to the property's description, so `minimum: 1, maximum: 500` reaches Claude as `{minimum: 1, maximum: 500}` in the description, closes every object with `additionalProperties: false`, and makes a `oneOf` an `anyOf`. `parse()` then checks the reply against the schema as you wrote it, so every constraint holds.
+The API takes `format` (one of `date-time`, `time`, `date`, `duration`, `email`, `hostname`, `uri`, `ipv4`, `ipv6` and `uuid`), `pattern` and `minItems` of 0 or 1. It refuses the rest. `Schema::format()` does what the official SDKs do with a class's schema. It removes each refused keyword and adds it to the property's description, so `minimum: 1, maximum: 500` reaches Claude as `{minimum: 1, maximum: 500}` in the description, closes every object with `additionalProperties: false`, and makes a `oneOf` an `anyOf`. A keyword that isn't JSON Schema's, such as OpenAPI's `nullable` or an `x-order`, goes into the description too, since models later than Claude 5.5 refuse most of them, and a list of types beside an `enum` is dropped, which every model refuses. `parse()` then checks the reply against the schema as you wrote it, so every constraint holds.
 
 A schema array of your own goes to the API as it is, as the docs say a raw schema does. `Schema::sanitize($schema)` transforms one the same way when you want it to.
 
@@ -111,7 +115,7 @@ You're billed for both. When it keeps failing, check that the prompt and the sch
 
 ## Arrays, streams and token counts
 
-`parse()` takes a schema array as well as a class, and returns the decoded value once it passes, with each `enum` or `const` string in the case the schema declares. `Schema::errors($value, $schema)` checks a value yourself, and `Schema::of(Lead::class)` is a class's schema before it's sanitized.
+`parse()` takes a schema array as well as a class, and returns the decoded value once it passes, with each `enum` or `const` string in the case the schema declares. `Schema::errors($value, $schema)` checks a value yourself, and `Schema::of(Lead::class)` is the schema a class's reply is checked against: every constraint in it, and a nullable property allowed to be `null` or missing.
 
 A stream's `parse()` reads the rest of the stream and parses its final message:
 

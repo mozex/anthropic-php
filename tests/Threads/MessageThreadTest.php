@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 use Anthropic\Exceptions\BadRequestException;
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Exceptions\NotFoundException;
 use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Resources\Messages;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
+use Anthropic\Responses\Meta\MetaInformation;
+use Anthropic\Schema\EmptyObjects;
 use Anthropic\Testing\Blocks;
 use Anthropic\Testing\ClientFake;
 use Anthropic\Tools\Tool;
@@ -93,6 +96,74 @@ test('a thread lost twice in a row goes on without one, when asked to', function
         ->and($thread->isThreading())->toBeFalse();
 });
 
+test('a thread lost twice goes on threaded when the request changed between the two, and only then', function (Closure $change, bool $threads) {
+    // the reply's container goes on later turns, which explains nothing
+    $replay = threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF', overrides: ['container' => ['id' => 'container_011CRrLVTn2mHGgrjvFXRUvj', 'expires_at' => '2025-08-14T20:20:42.574Z']]);
+    $fake = new ClientFake([threadReply(), threadNotFound(), $replay, threadNotFound(), threadReply('msg_01XFDUDYJgAACzvnptvVoYEL')]);
+    $thread = threadOn($fake, ['mcp_servers' => [['type' => 'url', 'url' => 'https://mcp.example.com', 'name' => 'crm', 'authorization_token' => 'token-1']]], continueUnthreaded: true);
+
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+    // the state holds the fingerprint, and never what it was made of
+    $state = json_encode($thread->toArray());
+    $restored = threadOn($fake, continueUnthreaded: true)->restore($state);
+    $change($restored);
+    $restored->send(['role' => 'user', 'content' => 'And again']);
+
+    expect($restored->isThreading())->toBe($threads)
+        ->and($state)->toMatch('/"replayed_with":"[0-9a-f]{64}"/')->not->toContain('token-1');
+})->with([
+    'nothing changed' => [fn () => null, false],
+    'a limit, which changes from turn to turn' => [fn ($thread) => $thread->update(['max_tokens' => 2048]), false],
+    'a server\'s token' => [fn ($thread) => $thread->update(['mcp_servers' => [['type' => 'url', 'url' => 'https://mcp.example.com', 'name' => 'crm', 'authorization_token' => 'token-2']]]), false],
+    // the threads page: "The request adds, changes, or leaves out a passthrough user profile ID"
+    'the user profile' => [fn ($thread) => $thread->update(['user_profile_id' => 'uprof_011CZCjj9iuk6tExBFpaqnCZ']), true],
+]);
+
+test('system updated while the turn that creates the thread runs stands, so the next turn throws', function () {
+    $fake = new ClientFake([CreateStreamedResponse::fake(threadReply()), threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
+    $thread = threadOn($fake);
+    $stream = $thread->sendStream(['role' => 'user', 'content' => 'Hello']);
+    $thread->update(['system' => 'Answer in French.']);
+    iterator_to_array($stream);
+
+    expect($thread->parameters()['system'])->toBe('Answer in French.')
+        ->and(fn () => $thread->send(['role' => 'user', 'content' => 'And again']))->toThrow(LogicException::class, 'A thread keeps the `system`');
+
+    // one updated to what it was is no change, and a turn's own field goes on as the thread's
+    $fake = new ClientFake([CreateStreamedResponse::fake(threadReply())]);
+    $thread = threadOn($fake);
+    $stream = $thread->sendStream(['role' => 'user', 'content' => 'Hello'], ['system' => 'Answer in French.']);
+    $thread->update(['system' => 'Answer in one short sentence.', 'max_tokens' => 2048]);
+    iterator_to_array($stream);
+
+    expect($thread->parameters()['system'])->toBe('Answer in French.');
+});
+
+test('a tool input goes back with every {} Claude wrote, from a reply, a stream or a stored thread', function (bool $stream, Closure $store) {
+    // the shape the API sends for a call with an empty filter; composed in the default fake's envelope
+    $json = str_replace('"INPUT"', '{"filter":{},"page":1,"options":{"0":"a"}}', json_encode([...threadReply()->toArray(), 'content' => [['type' => 'tool_use', 'id' => 'toolu_01A09q90qw90lq917835lq9', 'name' => 'search_orders', 'input' => 'INPUT']], 'stop_reason' => 'tool_use']));
+    $reply = CreateResponse::from([...json_decode($json, true), 'content' => EmptyObjects::inputs(json_decode($json, true)['content'], $json)], MetaInformation::from([]));
+    $fake = new ClientFake([$stream ? CreateStreamedResponse::fake($reply) : $reply, threadNotFound(), threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
+    $thread = threadOn($fake);
+    $sent = $stream ? $thread->sendStream(['role' => 'user', 'content' => 'Hello'])->finalMessage() : $thread->send(['role' => 'user', 'content' => 'Hello']);
+
+    $store($thread, $fake)->send(['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => 'none']]]);
+
+    expect(json_encode(sentTurns($fake)[2]['messages'][1]['content'][0]['input']))->toBe('{"filter":{},"page":1,"options":{"0":"a"}}')
+        // what your code reads stays plain arrays
+        ->and($sent->content[0]->input)->toBe(['filter' => [], 'page' => 1, 'options' => ['a']]);
+})->with(['whole' => false, 'streamed' => true])->with([
+    'the thread itself' => [fn ($thread) => $thread],
+    'stored as JSON' => [fn ($thread, $fake) => threadOn($fake)->restore(json_encode($thread->toArray()))],
+    // a copy of the reply pushed back as arrays is the reply still, and the thread's own copy goes
+    'the reply appended again as arrays' => [function ($thread) {
+        $thread->append(json_decode(json_encode($thread->messages()[1]), true));
+
+        return $thread;
+    }],
+]);
+
 test('a request the API cannot thread throws, or goes on without a thread when asked to', function () {
     $unsupported = fn () => BadRequestException::fake(['details' => ['error_code' => 'thread_unsupported_request']]);
     $fake = new ClientFake([$unsupported(), $unsupported(), threadReply()]);
@@ -115,6 +186,22 @@ test('any other error reaches the caller, and the turn takes its messages back',
 
     expect(sentTurns($fake)[1]['messages'])->toBe([['role' => 'user', 'content' => 'And again']]);
 });
+
+test('a continue refused with another code, or with none, reaches the caller', function (Closure $error, string $class) {
+    $fake = new ClientFake([threadReply(), $error()]);
+    $thread = threadOn($fake, continueUnthreaded: true);
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+
+    expect(fn () => $thread->send(['role' => 'user', 'content' => 'And again']))->toThrow($class)
+        ->and(sentTurns($fake))->toHaveCount(2)
+        // the thread stands, for the turn to go again
+        ->and($thread->previousMessageId())->toBe('msg_011CgZT9wyRuVTS1vFiVBniU');
+})->with([
+    // the threads page: a model that doesn't exist is a 404 too, and a request without `previous_message_id` a 400
+    'a 404 without a code' => [fn () => NotFoundException::fake(), NotFoundException::class],
+    'a 400 without a code' => [fn () => BadRequestException::fake(), BadRequestException::class],
+    'a changed field' => [fn () => BadRequestException::fake(['details' => ['error_code' => 'thread_fingerprint_mismatch']]), BadRequestException::class],
+]);
 
 test('a turn that would change the system or tools of the thread it continues throws before any request', function () {
     $fake = new ClientFake([threadReply()]);
@@ -300,6 +387,26 @@ test('a stream that ends early records what finished, and the next turn sends it
             ['role' => 'assistant', 'content' => [['type' => 'text', 'text' => 'Hello']]],
             ['role' => 'user', 'content' => 'And again'],
         ]);
+});
+
+test('a streamed turn read on after a callback threw is recorded whole, and the next turn continues from it', function () {
+    $fake = new ClientFake([CreateStreamedResponse::fake(threadReply()), threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
+    $thread = threadOn($fake);
+    $throws = true;
+    $stream = $thread->sendStream(['role' => 'user', 'content' => 'Hello'])->onText(function () use (&$throws): void {
+        if ($throws) {
+            $throws = false;
+
+            throw new RuntimeException('the cache is down');
+        }
+    });
+
+    expect(fn () => iterator_to_array($stream))->toThrow(RuntimeException::class)
+        ->and($stream->finalText())->toBe('Hello!');
+
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    expect(sentTurns($fake)[1]['thread'])->toBe(['type' => 'continue', 'previous_message_id' => 'msg_011CgZT9wyRuVTS1vFiVBniU']);
 });
 
 test('a stream holds the turn until it ends or is dropped, and what is appended meanwhile waits for it', function () {

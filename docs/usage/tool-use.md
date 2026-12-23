@@ -147,7 +147,7 @@ Calls Claude makes in parallel get their results in one message, and a call from
 
 The runner works over a [message thread](./threads.md) by default, so each request after the first sends only its new messages. Pass `thread: false` to send the whole history every time, or a thread of your own to run over it (its own `tools` run when you give none; tools you give replace them). `tools` takes `Tool` objects (or anything implementing `Anthropic\Contracts\ToolContract`) and plain definitions (a server tool, say), which are sent but never run. A `ToolContract` whose definition has no name, a toolset's handler, answers the calls its `handles()` accepts.
 
-A tool that throws answers its call with `is_error: true` and `Error: ` plus the exception's message, as the official SDKs' runners do, so don't put a secret in one. A `ToolError` sends its own content. A call to a tool the runner doesn't have, or to a computer or browser toolset member with no handler, answers with an error too, its `toolset_name` echoed. `onToolCall()` sees every call, its result and the exception, so you can log or report it:
+A tool that throws answers its call with `is_error: true` and `Error: ` plus the exception's message, as the official SDKs' runners do, so don't put a secret in one. The file and line PHP names in a `TypeError`'s message are left out. A `ToolError` sends its own content. A call to a tool the runner doesn't have, or to a computer or browser toolset member with no handler, answers with an error too, its `toolset_name` echoed. `onToolCall()` sees every call, its result and the exception, so you can log or report it:
 
 ```php
 $runner->onToolCall(function (array $call, array $result, ?Throwable $error) use ($logger): void {
@@ -161,13 +161,17 @@ Between replies you can change what the runner sends:
 
 | Method | What it does |
 |--------|--------------|
-| `pushMessages(...)` | Appends to the history. Called while handling a reply, it takes that turn over: the runner adds neither the reply nor its tool results, so push both yourself (the results with `cache_control`, say) |
-| `setMessagesParams($array or fn)` | Changes the parameters: the keys you pass replace the current ones (`null` removes a field, or the tools), `messages` and `max_iterations` included. Called while handling a reply, it takes the turn over as `pushMessages()` does, and the `messages` the closure gets don't hold that reply yet: add the reply and the results yourself, or make the change before the run |
+| `pushMessages(...)` | Appends to the history. Called while handling a reply, it takes that turn over: the runner adds neither the reply nor its tool results, so push both yourself (the results with `cache_control`, say). Called from a tool or an `onToolCall()` callback, it takes nothing over: the message goes right after the turn's results |
+| `setMessagesParams($array or fn)` | Changes the parameters: the keys you pass replace the current ones (`null` removes a field, or the tools), `messages` and `max_iterations` included. Called while handling a reply, it takes the turn over as `pushMessages()` does, and the `messages` the closure gets don't hold that reply yet: add the reply and the results yourself, or make the change before the run. A tool that changes a field as it runs, and not `messages`, takes nothing over |
 | `getParams()` | The parameters as they stand, in the same snake case |
 | `addTools(...)`, `removeTools(...)` | Change what Claude may call without touching `tools`, which would miss the prompt cache, through `tool_addition` and `tool_removal` blocks in a `system` message (pass the `inline-tools-2026-09-15` beta) |
-| `compactBeforeNextTurn()` | Compacts the conversation once the current turn is done (pass the `compact-2026-09-04` beta): the response is yielded with a `compaction` stop reason and becomes the history. Asked for on the last turn, it runs after it, so `runUntilDone()` then returns the compaction response |
+| `compactBeforeNextTurn()` | Compacts the conversation once the current turn is done (pass the `compact-2026-09-04` beta): the response is yielded with a `compaction` stop reason and becomes the history. The API compacts nothing on a message thread, so the run goes on without one from there, a thread of your own too. Asked for on the last turn, it runs after it, so `runUntilDone()` then returns the compaction response |
 
-On a thread, `system` and `tools` stay as the first request had them, so `setMessagesParams()` can't change them mid-run: use `addTools()`, or `thread: false`. Structured output works inside the runner: put the format in `output_config` and `parse()` the final reply.
+On a thread, `system` and `tools` stay as the first request had them, so `setMessagesParams()` can't change them mid-run (the run stops with a `LogicException`): use `addTools()`, or `thread: false`.
+
+A message a tool pushes, and a tool change, wait a turn when only results may follow the reply: after a call from code execution, or beside a server tool that's still running. If the turn's results are never sent, as when a fallback model takes the reply over, what its tools pushed isn't either.
+
+A run over a thread of your own that ends in a refusal is taken back whole: the thread's history and fields are what they were before the run, or the refused message would go with every later turn. That includes what you appended to the thread while the run was going, and the turns the run had finished, whose tools did run. Structured output works inside the runner: put the format in `output_config` and `parse()` the final reply.
 
 In tests, the fake's queue scripts the replies, and the requests it records show the tool results each turn sent. Queue `CreateStreamedResponse::fake($reply)` for a streamed run.
 
@@ -189,7 +193,7 @@ A streamed reply can change models partway, when Claude refuses and a [fallback 
 
 Add `runToolsEagerly: true` to start each tool call while the reply is still streaming, as soon as Claude has moved on from it: when the next block starts, or when the reply stops with `tool_use`. A call never starts before your loop and the stream's callbacks are done with that event. The last call of a reply that `max_tokens` cuts off never starts early, since its input can be incomplete, and once a reply is handed to a [fallback model](./messages.md#falling-back-to-another-model) no call does.
 
-No call starts early once you take the turn over (`pushMessages()`, `setMessagesParams()`) or stop the run. A turn whose stream fails ends the run, even when your loop catches the error. Starting early is optimistic: if the reply changes course, a tool may already have run, and when a fallback model took over, or the reply stopped with `schema_enforcement_failed`, its result isn't sent. Hold the calls that aren't safe to run twice with `deferToolCall()`. They run once the reply is done, and `deferredToolCalls()` lists them so you can ask before the loop goes on:
+No call starts early once you take the turn over (`pushMessages()`, `setMessagesParams()`) or stop the run. Leaving the loop closes the stream of the turn it was on, so read what you need of it first. A turn whose stream fails ends the run, even when your loop catches the error. Starting early is optimistic: if the reply changes course, a tool may already have run, and when a fallback model took over, or the reply stopped with `schema_enforcement_failed`, its result isn't sent. Hold the calls that aren't safe to run twice with `deferToolCall()`. They run once the reply is done, and `deferredToolCalls()` lists them so you can ask before the loop goes on:
 
 ```php
 $runner = $client->messages()->toolRunner($parameters, $tools, stream: true, runToolsEagerly: true);
@@ -209,7 +213,18 @@ foreach ($runner as $stream) {
 }
 ```
 
-`generateToolResponse()` gives the user message of `tool_result` blocks that will answer the current reply, in either mode. Each call runs once, whether it started early, ran here or ran in the loop, so you can send the results yourself with `pushMessages($reply, $runner->generateToolResponse())`. It's `null` for a reply that calls no tool, and for one to discard: a refusal, or output that never matched its schema.
+`generateToolResponse()` gives the user message of `tool_result` blocks that will answer the current reply, in either mode. Each call runs once, whether it started early, ran here or ran in the loop, so you can send the results yourself. It's `null` unless the reply stopped with `tool_use`: a call in a reply cut off at `max_tokens` can be incomplete, and one in a refusal or in output that never matched its schema must not run. So check it first:
+
+```php
+foreach ($runner as $reply) {
+    $results = $runner->generateToolResponse();
+
+    if ($results !== null) {
+        $results['content'][array_key_last($results['content'])]['cache_control'] = ['type' => 'ephemeral'];
+        $runner->pushMessages($reply, $results);
+    }
+}
+```
 
 ### Tracing a run
 

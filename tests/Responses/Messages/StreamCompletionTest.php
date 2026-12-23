@@ -103,6 +103,78 @@ test('a handler that throws doesn\'t replace the API\'s error, nor fail the code
     expect(true)->toBeTrue();
 });
 
+test('a callback that throws ends nothing: the caller reads on, and the stream reports once, whole', function () {
+    $completed = [];
+    $throws = true;
+    $stream = completingClient(messagesCompletionStream(), $completed)->messages()->createStreamed(['model' => 'claude-sonnet-4-6'])
+        ->onText(function () use (&$throws): void {
+            if ($throws) {
+                $throws = false;
+
+                throw new RuntimeException('the cache is down');
+            }
+        });
+
+    expect(fn () => iterator_to_array($stream))->toThrow(RuntimeException::class, 'the cache is down')
+        ->and($completed)->toBe([])
+        ->and($stream->finalText())->toBe('Hello!')
+        ->and($completed)->toHaveCount(1)
+        ->and($completed[0]->completed())->toBeTrue();
+});
+
+test('a stream dropped after a callback threw ends, though the exception and its trace are kept', function () {
+    $ignored = ini_set('zend.exception_ignore_args', '0');
+    $ends = [];
+    $stream = (new StreamResponse(CreateStreamedResponse::class, new Response(200, [], messagesCompletionStream())))
+        ->onEnd(function (StreamResponse $stream) use (&$ends): void {
+            $ends[] = $stream->completed();
+        })
+        ->onText(fn () => throw new RuntimeException('the cache is down'))
+        ->onContentBlock(fn () => null);
+
+    try {
+        foreach ($stream as $event) {
+            // up to the first text
+        }
+    } catch (RuntimeException $kept) {
+        unset($stream, $event);
+    } finally {
+        ini_set('zend.exception_ignore_args', (string) $ignored);
+    }
+
+    expect($kept->getTrace()[0]['args'] ?? null)->not->toBeNull()
+        ->and($ends)->toBe([false]);
+});
+
+test('close() ends a stream at once, once, and from inside a callback too', function () {
+    $completed = [];
+    $stream = completingClient(messagesCompletionStream(), $completed)->messages()->createStreamed(['model' => 'claude-sonnet-4-6']);
+    $texts = [];
+    $stream->onText(function (string $text) use (&$texts, $stream): void {
+        $texts[] = $text;
+        $stream->close();
+    });
+
+    $events = iterator_to_array($stream, false);
+
+    expect($texts)->toBe(['Hello'])
+        ->and(end($events)->delta->text)->toBe('Hello')
+        ->and($completed)->toHaveCount(1)
+        ->and($completed[0]->completed())->toBeFalse()
+        ->and($stream->currentMessage()?->content[0]->text)->toBe('Hello')
+        ->and(iterator_to_array($stream))->toBe([]);
+
+    $stream->close();
+
+    $read = completingClient(messagesCompletionStream(), $completed)->messages()->createStreamed(['model' => 'claude-sonnet-4-6']);
+    $text = $read->finalText();
+    $read->close();
+
+    expect($completed)->toHaveCount(2)
+        ->and($completed[1]->completed())->toBeTrue()
+        ->and($read->finalText())->toBe($text);
+});
+
 test('a copy of a stream reports nothing of its own', function () {
     $reports = 0;
     $stream = new StreamResponse(CreateStreamedResponse::class, new Response(200, [], ''), function () use (&$reports): void {

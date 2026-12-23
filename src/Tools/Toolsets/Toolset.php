@@ -8,6 +8,7 @@ use Anthropic\Contracts\ToolContract;
 use Anthropic\Exceptions\ToolError;
 use Anthropic\Exceptions\ToolsetException;
 use Anthropic\Responses\Messages\CreateResponseContent;
+use Anthropic\Schema\EmptyObjects;
 use ArrayObject;
 use Closure;
 use ReflectionMethod;
@@ -186,7 +187,7 @@ abstract class Toolset implements ToolContract
         $input = $block['input'] ?? [];
         $call = new ToolsetCall(
             is_string($block['name'] ?? null) ? $block['name'] : '',
-            $input instanceof ArrayObject ? $input->getArrayCopy() : (is_array($input) ? $input : []),
+            EmptyObjects::plain($input instanceof ArrayObject ? $input->getArrayCopy() : (is_array($input) ? $input : [])),
             is_string($block['id'] ?? null) ? $block['id'] : '',
             static::family(),
         );
@@ -307,7 +308,7 @@ abstract class Toolset implements ToolContract
             $blocks = self::errorBlocks($e->resultContent());
             $error = true;
         } catch (Throwable $e) {
-            $blocks = self::errorBlocks('Error: '.$e->getMessage());
+            $blocks = self::errorBlocks(ToolError::messageOf($e));
             $error = true;
         }
 
