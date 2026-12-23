@@ -445,21 +445,25 @@ test('a held call of a reply that never matched its schema is not listed for the
     expect($runner->deferredToolCalls())->toBe([]);
 });
 
-test('without a thread, a streamed reply\'s container goes on the next request, unless the caller set one', function (?string $own, string $sent) {
+test('without a thread, a streamed reply\'s container goes on the next request, unless the caller set one or took it away', function (array $given, array $change, ?string $sent) {
     // composed: the programmatic tool calling page's container
     $call = CreateResponse::fake(['content' => [Blocks::toolUse('get_weather', ['location' => 'Paris'])], 'stop_reason' => 'tool_use', 'container' => ['id' => 'container_011CRrLVTn2mHGgrjvFXRUvj', 'expires_at' => '2025-01-15T14:30:00Z']]);
     $fake = new ClientFake([CreateStreamedResponse::fake($call), CreateStreamedResponse::fake(runnerAnswer())]);
-    $runner = $fake->messages()->toolRunner(runnerParameters(), [Tool::make('get_weather', function (string $location) use (&$runner, $own): string {
-        if ($own !== null) {
-            $runner->setMessagesParams(['container' => $own]);
+    $runner = $fake->messages()->toolRunner([...runnerParameters(), ...$given], [Tool::make('get_weather', function (string $location) use (&$runner, $change): string {
+        if ($change !== []) {
+            $runner->setMessagesParams($change);
         }
 
         return '20°C';
     })], thread: false, stream: true, runToolsEagerly: true);
     $runner->runUntilDone();
 
-    expect(runnerSent($fake)[1]['container'])->toBe($sent);
-})->with(['the reply\'s' => [null, 'container_011CRrLVTn2mHGgrjvFXRUvj'], 'the caller\'s' => ['container_of_mine', 'container_of_mine']]);
+    expect(runnerSent($fake)[1]['container'] ?? null)->toBe($sent);
+})->with([
+    'the reply\'s' => [[], [], 'container_011CRrLVTn2mHGgrjvFXRUvj'],
+    'the caller\'s' => [[], ['container' => 'container_of_mine'], 'container_of_mine'],
+    'none, the caller\'s taken away' => [['container' => 'container_of_mine'], ['container' => null], null],
+]);
 
 test('the last call of a reply whose stream fails never starts', function () {
     $ran = [];
