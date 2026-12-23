@@ -595,7 +595,7 @@ class MessageThread
             $keep -= self::replyOf($last) === null ? 0 : 1;
 
             // a paused turn was under way, but nothing answered the message before a compaction's pause or a stream cut off
-            while ($keep > $started && ! ($last instanceof CreateResponse && $last->stop_reason === 'pause_turn') && self::messageParam($recorded[$keep - 1])['role'] !== 'assistant') {
+            while ($keep > $started && ! ($last instanceof CreateResponse && $last->stop_reason === 'pause_turn') && self::replyOf($recorded[$keep - 1]) === null) {
                 $keep--;
             }
         }
@@ -907,7 +907,7 @@ class MessageThread
 
             if ($anchor !== null) {
                 unset($arguments['system'], $arguments['tools']);
-                $arguments['messages'] = array_map(self::messageParam(...), $this->staged);
+                $arguments['messages'] = self::withSystemAfterUser(array_map(self::messageParam(...), $this->staged));
                 $arguments['thread'] = ['type' => 'continue', 'previous_message_id' => $anchor['id']];
             } else {
                 $arguments['messages'] = $this->wholeHistory($this->staged);

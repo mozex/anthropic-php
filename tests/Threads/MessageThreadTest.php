@@ -731,6 +731,20 @@ test('a system message nothing answered goes after the next user message, which 
         ->and($thread->messages()[1])->toBe($system);
 });
 
+test('a thread that continues puts a system message after the user message that follows it too', function () {
+    // composed: a tool taken away while its call's result waited, then the user's next message
+    $fake = new ClientFake([threadReply(overrides: ['stop_reason' => 'tool_use', 'content' => [Blocks::toolUse('get_weather', ['location' => 'Paris'], 'toolu_1')]]), threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
+    $thread = threadOn($fake);
+    $result = ['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => 'toolu_1', 'content' => '15 degrees']]];
+    $removal = ['role' => 'system', 'content' => [['type' => 'tool_removal', 'tool' => ['type' => 'tool_reference', 'name' => 'get_weather']]]];
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+    $thread->append($result, $removal);
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    expect(sentTurns($fake)[1]['thread']['type'])->toBe('continue')
+        ->and(sentTurns($fake)[1]['messages'])->toBe([$result, ['role' => 'user', 'content' => 'And again'], $removal]);
+});
+
 test('what a refused turn sent without being given it comes off, back to where a user message can follow', function (array $history, CreateResponse $reply, ?array $staged, array $roles) {
     $fake = new ClientFake([$reply]);
     $thread = threadOn($fake);
@@ -754,6 +768,8 @@ test('what a refused turn sent without being given it comes off, back to where a
         'a call the caller wrote, answered, stays' => [[$user, ['role' => 'assistant', 'content' => [$call('toolu_0')]], $result('toolu_0')], $replied([$call('toolu_1')]), $result('toolu_1'), ['user', 'assistant', 'user']],
         'a round whose code execution never ended goes too' => [[$user, ['role' => 'assistant', 'content' => [$code, $call('toolu_0', $caller)]], $result('toolu_0')], $replied([$call('toolu_1', $caller)]), $result('toolu_1'), ['user']],
         'a paused turn, not the message it was answering' => [[$user], $replied([$code], 'pause_turn'), null, ['user']],
+        // composed: a threshold compaction set to pause after it, so nothing answered the turn's messages, a call the caller wrote among them
+        'every message before a compaction\'s pause' => [[$user, ['role' => 'assistant', 'content' => [$call('toolu_0')]], $result('toolu_0')], $replied([['type' => 'compaction', 'content' => 'The user said hello.']], 'compaction'), null, []],
         'a finished exchange stays' => [[$user], $replied([Blocks::text('Hello!')], 'end_turn'), null, ['user', 'assistant']],
     ];
 });
