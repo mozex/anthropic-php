@@ -64,7 +64,7 @@ foreach ($profile->enforcementActions ?? [] as $action) {
 }
 ```
 
-While an action is open, Anthropic refuses some or all of the requests that carry the profile's ID. `programs` holds the profile's standing in Anthropic's programs (`cyber` and `efs`), as an array; only `retrieve()` reports it in full.
+While an action is open, Anthropic refuses some or all of the requests that carry the profile's ID. On [Claude Platform on AWS](../reference/platforms.md#claude-platform-on-aws) these fields don't always report one: a profile can read `unrestricted`, with no action listed, while a restriction or a ban is open. `programs` holds the profile's standing in Anthropic's programs (`cyber` and `efs`), as an array; only `retrieve()` reports it in full.
 
 To find the profiles that need attention, filter a list by status. A filtered page can be short, or even empty, and still have a next page, so walk it with `iterate()`:
 
@@ -104,7 +104,7 @@ $url->url;       // 'https://platform.claude.com/user-profiles/enrollment/M3J0bG
 $url->expiresAt; // '2026-03-15T10:15:00Z'
 ```
 
-Anyone holding the URL can open it until it expires, so give it only to the customer. `createEnrollmentUrl($id)` calls the beta's older endpoint for the same, with the `user-profiles-2026-08-18` header.
+Anyone holding the URL can open it until it expires, so give it only to the customer. Claude Platform on AWS has no action URLs: call `createEnrollmentUrl($id)` there, which gives the enrollment link through the beta's own endpoint, with the `user-profiles-2026-08-18` header.
 
 ## Testing
 

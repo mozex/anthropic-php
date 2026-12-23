@@ -19,7 +19,7 @@ $response = $client->messages()->create([
 ]);
 ```
 
-The platform's URL, credential and workspace replace the factory's base URI, API key, auth token and workspace, wherever you set them, along with any `x-api-key`, `Authorization` or `anthropic-workspace-id` header you added, and each platform takes the credential header it doesn't use off every request (one in `withOptions()`'s `headers` too), so an Anthropic key never reaches the platform's host. Everything else on the factory still applies: headers, timeouts, retries, middleware (a platform's own request step runs after yours, on the request as it's sent).
+The platform's URL, credential and workspace replace the factory's base URI, API key, auth token and workspace, wherever you set them, along with any `x-api-key`, `Authorization` or `anthropic-workspace-id` header you added, and each platform takes the credential header it doesn't use off every request (one in `withOptions()`'s `headers` too), so the Anthropic key you set there never reaches the platform's host. Two things do go out as you give them: a request's own header for the credential the platform does use (`x-api-key` on Foundry with a key, say), which replaces the platform's for that request, and the default headers of an HTTP client you bring. Everything else on the factory still applies: headers, timeouts, retries, middleware (a platform's own request step runs after yours, on the request as it's sent).
 
 | Platform | Class | Credential |
 |----------|-------|------------|
@@ -40,9 +40,9 @@ new Foundry(tokenProvider: fn () => $entraTokens->current(), baseUrl: 'https://e
 Foundry::fromEnvironment(); // ANTHROPIC_FOUNDRY_API_KEY, ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL
 ```
 
-Pass one credential: the resource's Azure API key (sent as `x-api-key`), a Microsoft Entra ID token (`Authorization: Bearer`), or a `tokenProvider` closure the client calls for a token on every request. Entra ID tokens typically expire after an hour, so a fixed `authToken` suits a short script, and a long-running process wants the provider (keep the token cached in it, since it runs on every attempt). Then pass the resource name or the full base URL, not both; a base URL ending in `/v1` or `/v1/messages` is trimmed back to the root.
+Pass one credential: the resource's Azure API key (sent as `x-api-key`), a Microsoft Entra ID token (`Authorization: Bearer`), or a `tokenProvider` closure the client calls for a token on every request. Entra ID tokens typically expire after an hour, so a fixed `authToken` suits a short script, and a long-running process wants the provider (keep the token cached in it, since it runs on every attempt). Then pass the resource's name (`example-resource`, never its URL) or the full base URL, not both; a base URL ending in `/v1` or `/v1/messages` is trimmed back to the root. On every platform, a base URL with a query or a fragment throws.
 
-A request's `model` is the deployment's name. Foundry serves no Models API and no Message Batches, so `models()` and `batches()` calls fail there. Responses carry Azure's `apim-request-id` beside Anthropic's `request-id`: Microsoft's support asks for both, so log `$response->meta()->custom->headers['apim-request-id']` with `requestId`.
+A request's `model` is the deployment's name. Foundry has no Models API, Message Batches, Admin API or user profile endpoints, so `models()`, `batches()`, `organization()` and `userProfiles()` calls fail there; create profiles with a client of the Claude API. A deployment hosted on Azure, rather than on Anthropic, refuses Skills and Files too, with a `400`. Responses carry Azure's `apim-request-id` beside Anthropic's `request-id`: Microsoft's support asks for both, so log `$response->meta()->custom->headers['apim-request-id']` with `requestId`.
 
 ## Signing with AWS credentials
 
@@ -69,7 +69,7 @@ Aws::fromEnvironment(); // ANTHROPIC_AWS_API_KEY, ANTHROPIC_AWS_WORKSPACE_ID, AW
 
 Requests go to `https://aws-external-anthropic.{region}.api.aws` with the API key from the AWS console as `Authorization: Bearer`, or signed for the `aws-external-anthropic` service without one. Every request names its workspace in `anthropic-workspace-id`; `withOptions(['workspace_id' => ...])` sends another for one request. The workspace is required, and so is the region, unless a `baseUrl` replaces it and an API key is given. Responses carry AWS's `x-amzn-requestid` (the ID AWS support asks for) beside Anthropic's `request-id`, which `requestId` reads first; the AWS one stays in `$response->meta()->custom`.
 
-The gateway serves no user profile action URLs, so `createActionUrl()` throws before anything is sent. Create those with a client of the Claude API.
+The gateway serves no user profile action URLs, so `createActionUrl()` throws before anything is sent. `$client->userProfiles()->createEnrollmentUrl($id)` gives the customer's enrollment link there.
 
 ## Claude in Amazon Bedrock
 
@@ -92,10 +92,10 @@ use Anthropic\Platforms\Bedrock;
 new Bedrock(apiKey: $bearerToken, region: 'us-west-2');
 Bedrock::fromEnvironment(); // AWS_BEARER_TOKEN_BEDROCK, AWS_REGION or AWS_DEFAULT_REGION (else AWS's config file, else us-east-1), ANTHROPIC_BEDROCK_BASE_URL
 
-$client->messages()->create(['model' => 'global.anthropic.claude-opus-4-6-v1', ...]);
+$client->messages()->create(['model' => 'global.anthropic.claude-opus-5-6', ...]);
 ```
 
-The earlier Bedrock integration, for the ARN-versioned model IDs, at `https://bedrock-runtime.{region}.amazonaws.com`. It serves Messages and token counting only; any other call throws before it's sent. The client reshapes each request as `InvokeModel` takes it: the model moves into the path, the `anthropic-beta` header into the body's `anthropic_beta`, a user profile's ID into its `user_profile_id` (not on a token count), and the body gets `anthropic_version: bedrock-2023-05-31` (or the API version you set with `withApiVersion()`). A stream's AWS event stream frames come back as the Messages API's events, so `createStreamed()`, `finalMessage()` and the rest work as usual, and a Bedrock exception mid-stream throws the matching exception (`throttlingException` a `RateLimitException`). A bearer token goes as `Authorization: Bearer`; without one, requests are signed for the `bedrock` service.
+Bedrock's `InvokeModel` API, at `https://bedrock-runtime.{region}.amazonaws.com`. It has models the Messages endpoint above doesn't, such as Claude Fable 5.2. A model ID is an inference profile's: a prefix that says where AWS may route the request (`global.`, `us.`, `eu.`), then the model's own ID. Pass the profile's full ARN if you have one. The client sends Messages and token counting only; any other call throws before it's sent. The client reshapes each request as `InvokeModel` takes it: the model moves into the path, the `anthropic-beta` header into the body's `anthropic_beta`, a user profile's ID into its `user_profile_id` (not on a token count), and the body gets `anthropic_version: bedrock-2023-05-31` (or the API version you set with `withApiVersion()`). A stream's AWS event stream frames come back as the Messages API's events, so `createStreamed()`, `finalMessage()` and the rest work as usual, and a Bedrock exception mid-stream throws the matching exception (`throttlingException` a `RateLimitException`). A bearer token goes as `Authorization: Bearer`; without one, requests are signed for the `bedrock` service.
 
 ## Google Cloud (Anthropic managed)
 
@@ -106,9 +106,9 @@ new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', 
 GoogleCloud::fromEnvironment(); // ANTHROPIC_GOOGLE_CLOUD_PROJECT, _WORKSPACE_ID, _LOCATION, _BASE_URL
 ```
 
-Each request carries a Google access token as `Authorization: Bearer`, never an API key. The token comes from your `tokenProvider` closure, called for every request (and every retry, so keep the token cached in it), or, without one, from the [`google/auth`](https://github.com/googleapis/google-auth-library-php) package: install it with `composer require google/auth` and the client uses your application default credentials (or the `credentials` you pass), keeping each token until five minutes before it expires. `fromEnvironment()` falls back to `GOOGLE_CLOUD_PROJECT` for the project, and with no project and no `tokenProvider` the client asks the `google/auth` credentials for theirs.
+Each request carries a Google access token as `Authorization: Bearer`, never an API key. The token comes from your `tokenProvider` closure, called for every request (and every retry, so keep the token cached in it), or, without one, from the [`google/auth`](https://github.com/googleapis/google-auth-library-php) package: install it with `composer require google/auth` and the client uses your application default credentials (or the `credentials` you pass), keeping each token until five minutes before it expires. When Google can't give another one then, the client goes on with the token it has until its last 30 seconds, trying again every 10 seconds; after that, a refusal throws an `OAuthException` with Google's status. `fromEnvironment()` falls back to `GOOGLE_CLOUD_PROJECT` for the project, and with no project and no `tokenProvider` the client asks the `google/auth` credentials for theirs.
 
-A workspace's requests go to `https://claude.googleapis.com/v1/projects/{project}/locations/{location}/workspaces/{workspace}/invoke`, and the organization's (`organizations/...`, `user_profiles`) to the project's `claudeOrganization/invoke` route, so one client reaches both. `withOptions(['workspace_id' => ...])` sends one request to another workspace's route, and without a workspace, the platform's or the request's, only the organization's routes work. The workspace is in the URL, so the `anthropic-workspace-id` header never goes out. The location defaults to `global`. A `baseUrl` of your own takes every route as it is, so a request's `workspace_id` throws there rather than going to the wrong workspace.
+A workspace's requests go to `https://claude.googleapis.com/v1/projects/{project}/locations/{location}/workspaces/{workspace}/invoke`, and the organization's (`organizations/...`, `compliance/...`, `user_profiles`) to the project's `claudeOrganization/invoke` route, so one client reaches both. `withOptions(['workspace_id' => ...])` sends one request to another workspace's route, and without a workspace, the platform's or the request's, only the organization's routes work. The workspace is in the URL, so the `anthropic-workspace-id` header never goes out. The location defaults to `global`. A `baseUrl` of your own takes every route as it is, so a request's `workspace_id` throws there rather than going to the wrong workspace.
 
 ## Google Cloud (Google managed)
 
@@ -116,13 +116,13 @@ A workspace's requests go to `https://claude.googleapis.com/v1/projects/{project
 use Anthropic\Platforms\Vertex;
 
 new Vertex(region: 'global', project: 'MY_PROJECT_ID'); // google/auth's application default credentials
-new Vertex(region: 'us-east5', project: 'MY_PROJECT_ID', tokenProvider: fn () => $accessToken);
+new Vertex(region: 'us', project: 'MY_PROJECT_ID', tokenProvider: fn () => $accessToken);
 Vertex::fromEnvironment(); // CLOUD_ML_REGION, GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT), ANTHROPIC_VERTEX_BASE_URL
 
 $client->messages()->create(['model' => 'claude-opus-5-5', ...]);
 ```
 
-Google's Agent Platform endpoint for the region: `global` goes to `aiplatform.googleapis.com`, `us` and `eu` to their multi-region hosts, any other region to `{region}-aiplatform.googleapis.com`. The token comes as on the Anthropic managed platform above. It serves Messages and token counting only. The model moves into the path (`:rawPredict`, or `:streamRawPredict` for a stream) and the body gets `anthropic_version: vertex-2023-10-16`, or the API version you set.
+Google's Agent Platform endpoint for the region: `global` goes to `aiplatform.googleapis.com`, `us` and `eu` to their multi-region hosts, any other region to `{region}-aiplatform.googleapis.com`. A single region such as `us-east5` serves Claude Sonnet 4.6 and earlier models only, so newer ones need `global`, `us` or `eu`. The token comes as on the Anthropic managed platform above. It serves Messages and token counting only. The model moves into the path (`:rawPredict`, or `:streamRawPredict` for a stream) and the body gets `anthropic_version: vertex-2023-10-16`, or the API version you set.
 
 ## Message threads
 

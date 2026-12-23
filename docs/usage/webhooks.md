@@ -3,7 +3,7 @@ title: Webhooks
 weight: 10
 ---
 
-Anthropic can tell your app when something happens instead of you polling for it: a Managed Agents session goes idle, an agent or a vault changes, or Anthropic opens or resolves an enforcement action on one of your [user profiles](./user-profiles.md). You register an HTTPS endpoint in the Console for Managed Agents events, or with the Admin API's organization webhooks for user profile events (which Anthropic doesn't send yet), and Anthropic posts each event to it, signed with the endpoint's `whsec_` secret. Webhooks are in beta.
+Anthropic can tell your app when something happens instead of you polling for it: a Managed Agents session goes idle, an agent or a vault changes, your KMS starts refusing one of your encryption keys, or Anthropic opens or resolves an enforcement action on one of your [user profiles](./user-profiles.md). You register an HTTPS endpoint in the Console for Managed Agents events, or with the Admin API's organization webhooks for the events about your encryption keys (`external_key.*`), your storage buckets (`external_storage.*`) and your user profiles (which Anthropic doesn't send yet), and Anthropic posts each event to it, signed with the endpoint's `whsec_` secret. Webhooks are in beta.
 
 ## Verifying a delivery
 
@@ -56,6 +56,8 @@ if (str_starts_with($event->data->type, 'user_profile.')) {
     $profile->enforcementStatus; // 'restricted'
 }
 ```
+
+A resource deleted since the event answers with a `NotFoundException`, so catch it where you delete your own.
 
 Answer with any `2xx` quickly and do slow work afterwards: organization webhooks give you five seconds. A redirect disables the endpoint at once, and an endpoint that keeps failing is disabled too.
 
