@@ -6,6 +6,7 @@ use Anthropic\Contracts\TransporterContract;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Resources\Models;
 use Anthropic\Resources\Raw;
+use Anthropic\Tools\Sessions\SessionToolRunner;
 use Anthropic\ValueObjects\Transporter\BaseUri;
 use Anthropic\ValueObjects\Transporter\Headers;
 use Anthropic\ValueObjects\Transporter\Payload;
@@ -31,7 +32,8 @@ function resourceIds(): array
 
         foreach ((new ReflectionClass($class))->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
             foreach ($method->isStatic() || $method->isConstructor() ? [] : $method->getParameters() as $parameter) {
-                if (preg_match('/\bstring\b/', (string) $parameter->getType()) === 1) {
+                // finish()'s call is named in the body
+                if ($parameter->getName() !== 'callId' && preg_match('/\bstring\b/', (string) $parameter->getType()) === 1) {
                     $ids[substr($class, 20)."::{$method->getName()}(\${$parameter->getName()})"] = [$class, $method->getName(), $parameter->getName()];
                 }
             }
@@ -71,6 +73,7 @@ function sentTo(string $class, string $method, string $parameter, string $id): s
     try {
         $result = (new $class($transporter))->{$method}(...$arguments);
         $result instanceof Generator && $result->current();
+        $result instanceof SessionToolRunner && $result->runWaiting();
     } catch (LogicException $exception) {
         if ($exception->getMessage() !== 'sent') {
             throw $exception;

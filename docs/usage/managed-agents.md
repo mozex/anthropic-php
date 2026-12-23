@@ -52,7 +52,7 @@ $agent = $client->agents()->create([
 ]);
 ```
 
-A custom tool takes only those five keys. The API refuses `strict` and `cache_control`, which the Messages API takes, and a schema with a `$ref`. `permission_policy` says who decides on a call: `always_allow` (the default for custom tools and the built-in set), `always_ask` (you confirm each one, the default for an `mcp_toolset`) or `auto` (Anthropic checks each call: it allows it, denies one it judges high-risk, or asks you when it can't tell). A toolset takes its policy in `default_config`.
+A [`Tool`](#running-your-own-tools) you've defined gives this array with `toAgentTool()`. A custom tool takes only those five keys. The API refuses `strict` and `cache_control`, which the Messages API takes, and a schema with a `$ref`. `permission_policy` says who decides on a call: `always_allow` (the default for custom tools and the built-in set), `always_ask` (you confirm each one, the default for an `mcp_toolset`) or `auto` (Anthropic checks each call: it allows it, denies one it judges high-risk, or asks you when it can't tell). A toolset takes its policy in `default_config`.
 
 Create an agent once, keep its ID, and start every session with it.
 
@@ -246,7 +246,7 @@ The loop ends by itself when the session is archived, deleted or `terminated`. A
 | `stopReason` | What the session waits for |
 |--------------|----------------------------|
 | `end_turn` | Your next message. The agent finished, or you interrupted it |
-| `requires_action` | An answer to the tool calls in `$event->callsToAnswer()` |
+| `requires_action` | An answer to the tool calls in `$event->callsToAnswer()`, which a [tool runner](#running-your-own-tools) gives |
 | `budget_reached` | A higher budget, or none (`['budget' => null]`) |
 | `retries_exhausted` | A new message, after an error that wouldn't go away. The `session.error` before it says which |
 | `refusal` | A new message. `$event->stopDetails` has the reason |
@@ -277,39 +277,6 @@ Every event is a `SessionEvent`. `type` says what happened, and a property its t
 
 The [reference](https://platform.claude.com/docs/en/managed-agents/reference#event-types) lists all of them, and an event of a type added later works the same way. `toArray()` has everything the API sent.
 
-### Answering tool calls
-
-Your own tools run in your code. Send the result as soon as the call arrives:
-
-```php
-$answer = fn (array $event) => $client->sessions()->events()->send($session->id, ['events' => [$event]]);
-
-foreach ($events as $event) {
-    if ($event->type === 'agent.custom_tool_use' && $event->evaluatedPermission === 'allow') {
-        $answer([
-            'type' => 'user.custom_tool_result',
-            'custom_tool_use_id' => $event->id,
-            'content' => [['type' => 'text', 'text' => findOrder($event->input['number'])]],
-        ]);
-    }
-
-    if ($event->isToolCall() && $event->evaluatedPermission === 'ask') {
-        $answer([
-            'type' => 'user.tool_confirmation',
-            'tool_use_id' => $event->id,
-            'result' => 'deny',
-            'deny_message' => 'Refunds need a person.',
-        ]);
-    }
-
-    // ...
-}
-```
-
-A call with `ask` waits for your confirmation, whoever runs the tool. After you allow one of your own tools, run it and send the result; the call doesn't come again. A call with `deny` is already answered. When you follow from the history, calls answered long ago come by as well, so check for their `user.custom_tool_result` or `user.tool_confirmation` before you answer one again.
-
-While you answer calls, don't leave the loop at an idle whose `stopReason` is `requires_action`. One can come even for a call you've just answered, and the agent goes on after it.
-
 ### Interrupting
 
 An interrupt stops the agent where it is, and a message sent with it gives the agent something else to do:
@@ -334,6 +301,168 @@ foreach ($client->sessions()->events()->iterate($session->id, ['types' => ['user
 `types` and `created_at` narrow it down, and `'order' => 'desc'` starts with the newest. A page holds up to 1,000 events.
 
 `events()->stream()` is the bare connection, for code that reconnects in its own way. It has only what happens after it opens, so open it before you send. It ends when the connection does, and throws an `ErrorException` for an error the API sends on it.
+
+## Running your own tools
+
+The calls of a custom tool come to your code, and the agent waits until it has the result. Define the tool once, and give it to both the agent and a runner:
+
+```php
+use Anthropic\Tools\Tool;
+
+$findOrder = Tool::make(
+    'find_order',
+    fn (string $number): string => $orders->find($number)->status,
+    'Finds an order by its number and gives its status.',
+);
+
+$agent = $client->agents()->create([
+    'name' => 'Support',
+    'model' => 'claude-opus-5-6',
+    'tools' => [$findOrder->toAgentTool()],
+]);
+```
+
+Any [tool from a class or a closure](./tool-use.md#tools-from-classes-and-closures) works, and one [from an MCP server](./tool-use.md#tools-from-an-mcp-server) too. `toAgentTool()` leaves out the options an agent's tool can't have, and throws for a tool without a description, which the API requires. `toAgentTool('always_ask')` sets the permission policy.
+
+Then send the session its message and loop over `toolRunner()`:
+
+```php
+$events = $client->sessions()->events();
+
+$events->send($session->id, ['events' => [
+    ['type' => 'user.message', 'content' => [['type' => 'text', 'text' => 'Where is order 1234?']]],
+]]);
+
+$runner = $events->toolRunner($session->id, [$findOrder]);
+
+foreach ($runner as $call) {
+    echo "{$call->event->name}: {$call->outcome}\n"; // 'find_order: answered'
+}
+
+$runner->endedBy();    // 'idle'
+$runner->stopReason(); // 'end_turn'
+```
+
+It runs each call the session waits for and sends the result. Then it looks at the session again, every second at first and every 5 seconds once it has been quiet for a while, until there's nothing left to do. An exception in a tool reaches the agent as an error with its message, and so does a [`ToolError`](./tool-use.md#error-results), whose text you choose. `onToolCall()` gets every call with its result and the exception, as it does on the [Messages runner](./tool-use.md#the-tool-runner). If you don't need the calls one by one, `runUntilDone()` runs the loop and returns what `endedBy()` says:
+
+| `endedBy()` | What happened |
+|-------------|---------------|
+| `idle` | The agent's turn ended. `stopReason()` says why, as in the table [above](#talking-to-a-session) |
+| `requires_action` | Every call left waits for someone else. `waiting()` has them |
+| `terminated` | The session failed, or was archived or deleted |
+| `timeout` | The `timeout` you gave it passed |
+
+`outcome` is `answered` for a call that got its result. A call it can't answer comes as `waiting`, once. `$call->needsConfirmation()` is true for one that needs a person, and false for one whose tool the runner doesn't have, so a call that a person allowed can come a second time. If the agent seems stuck, check for a `waiting` call whose name doesn't match your tool's.
+
+### Calls that need a person
+
+A call whose `evaluatedPermission` is `ask` never runs until someone allows it. `confirm` gets each one, those of built-in and MCP tools included:
+
+```php
+$runner = $events->toolRunner($session->id, [$findOrder, $refund], confirm: fn ($call) => match (true) {
+    $call->name !== 'refund' => false,               // deny
+    $call->input['amount'] > 100 => 'Over the limit.', // deny, and tell the agent why
+    default => true,                                 // allow
+});
+```
+
+Return `null` while nobody has decided. The runner asks again each time it looks, so `confirm` can read the answer from your database. By default it ends when only such calls are left. `wait: 600` keeps it there for 10 minutes more. Someone can also answer from another process, by sending the decision itself:
+
+```php
+$events->send($sessionId, ['events' => [
+    ['type' => 'user.tool_confirmation', 'tool_use_id' => $callId, 'result' => 'allow'],
+]]);
+```
+
+Run the tools again after that. When two decisions reach the API, the first one counts, and the runner goes by what the session's history says.
+
+### Showing the session at the same time
+
+`runWaiting()` does what waits right now and returns, without a pause. Call it in a `follow()` loop, and one process shows the text and answers the tools:
+
+```php
+$runner = $events->toolRunner($session->id, [$findOrder]);
+
+foreach ($events->follow($session->id, send: [$message]) as $event) {
+    echo $event->type === 'agent.message' ? $event->text() : '';
+
+    $runner->runWaiting($event);
+
+    if ($event->type === 'session.status_idle' && $event->stopReason !== 'requires_action') {
+        break;
+    }
+}
+```
+
+Give it every event: it makes no request for one that can't need an answer. Go on past a `requires_action` idle, since one can come even for a call you've just answered. When the API can't be reached, `runWaiting()` throws. Catch that, pause, and call it again until it gets through before you read on. The session sends nothing more while it waits for a result, so no later event would bring you back to it.
+
+### Running each call once
+
+A runner remembers which calls it ran for as long as its process lives. After a crash, the next one would run a call that was already under way again, and two runners on one session would both run it. For a tool that charges a card, keep a `record` that outlives the process:
+
+```php
+use Anthropic\Contracts\SessionCallRecordContract;
+
+class CallsInDatabase implements SessionCallRecordContract
+{
+    public function __construct(private PDO $db) {}
+
+    public function start(string $callId, array $state): bool
+    {
+        // the unique key decides which of two processes gets the call
+        $insert = $this->db->prepare('INSERT INTO session_calls (id, state) VALUES (?, ?) ON CONFLICT DO NOTHING');
+        $insert->execute([$callId, json_encode($state)]);
+
+        return $insert->rowCount() === 1;
+    }
+
+    public function find(string $callId): ?array
+    {
+        $select = $this->db->prepare('SELECT state FROM session_calls WHERE id = ?');
+        $select->execute([$callId]);
+        $state = $select->fetchColumn();
+
+        return $state === false ? null : json_decode($state, true);
+    }
+
+    public function put(string $callId, array $state): void
+    {
+        $this->db->prepare('UPDATE session_calls SET state = ? WHERE id = ?')->execute([json_encode($state), $callId]);
+    }
+}
+
+$runner = $events->toolRunner($session->id, [$refund], record: new CallsInDatabase($db));
+```
+
+A result is stored before it's sent, so a later run sends one that never went out. A call that was started and has no result after `lostAfter` seconds (900 by default) gets an error that says its outcome is unknown, and the agent decides what to do about it. Set that above the time your slowest tool takes, or a second runner gives up on a call the first is still running.
+
+Only `toolRunner()`'s own loop waits for such a lost call. A `follow()` loop hears nothing more from a session that waits, so after a crash call `runUntilDone()` once before you follow again.
+
+### Work that takes longer
+
+The runner runs one call at a time. When a tool starts a long job, return a `ToolRunning`, and give the result later from wherever the job ends:
+
+```php
+use Anthropic\Exceptions\ToolError;
+use Anthropic\Tools\ToolCall;
+use Anthropic\Tools\ToolRunning;
+
+$export = Tool::make('export_orders', function (string $month, ToolCall $call) use ($queue): ToolRunning {
+    $queue->push('export', ['month' => $month, 'session' => $call->sessionId, 'call' => $call->id]);
+
+    return new ToolRunning('Started.');
+}, 'Exports a month of orders and gives the link.');
+
+// in the job
+$events->finish($sessionId, $callId, $url);
+
+// or when it fails
+$events->finish($sessionId, $callId, new ToolError('The export failed. Try a shorter period.'));
+```
+
+Run the tools again after `finish()`, as the agent goes on from there. A session's call takes one result, so there's no progress to report and nothing to send at the start. Finish each call, even a failed one, because the agent waits for it. In a session with [async tools](https://platform.claude.com/docs/en/managed-agents/async-tools) it does other work in the meantime, and the same runner answers its calls.
+
+`timeout: 300` ends a run after 5 minutes, never in the middle of a tool. Each look takes at least two requests, so a session at work costs 24 reads a minute or more, out of the 1,200 your organization has.
 
 ## Files, repositories and memory stores
 

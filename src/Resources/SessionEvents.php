@@ -13,6 +13,7 @@ use Anthropic\Responses\Sessions\SessionResponse;
 use Anthropic\ValueObjects\ResourceUri;
 use Anthropic\ValueObjects\Transporter\Payload;
 use Anthropic\ValueObjects\Transporter\Response;
+use Closure;
 use Generator;
 
 /**
@@ -24,6 +25,7 @@ class SessionEvents implements SessionEventsContract
     use Concerns\FollowsSessions;
     use Concerns\ManagesAgents;
     use Concerns\Paginates;
+    use Concerns\RunsSessionTools;
     use Concerns\Transportable;
 
     /**
@@ -99,6 +101,16 @@ class SessionEvents implements SessionEventsContract
 
     private function session(string $sessionId): SessionResponse
     {
-        return (new Sessions($this->transporter))->retrieve($sessionId);
+        return $this->sessions()->retrieve($sessionId);
+    }
+
+    private function sessions(): Sessions
+    {
+        return new Sessions($this->transporter);
+    }
+
+    private function pausing(?Closure $sleep): ?Closure
+    {
+        return $sleep;
     }
 }

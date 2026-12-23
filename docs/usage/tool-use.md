@@ -91,6 +91,8 @@ $forecast = Tool::make(
 
 `options` takes any other key of the definition as it is: `strict`, `cache_control`, `input_examples`, `defer_loading`, `allowed_callers`. A strict tool's schema is sanitized on the way out, as structured output's is: `minimum: 1, maximum: 5` reaches Claude in the description, and the input is still checked against the bounds. An `input_schema` of your own replaces the one from the parameters (sanitized too when the tool is strict), and the handler then gets the input as an array. A name the API won't take (1 to 128 letters, digits, `_` and `-`) throws as the tool is built, and so does an anonymous class without `name:`.
 
+For an agent of [Managed Agents](./managed-agents.md#running-your-own-tools), `toAgentTool()` gives the same tool in the form its `tools` take.
+
 ### Answering a call
 
 `result()` runs the tool on a `tool_use` block and gives back its `tool_result`, with the matching `tool_use_id`. The input is checked against the schema first, then each parameter is built as its type says: `unit` arrives as the enum.

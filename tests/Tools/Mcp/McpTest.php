@@ -352,3 +352,12 @@ test('a resource becomes a file to upload, named by its URI and typed by its MIM
         ->and(Mcp::resourceToFile(['contents' => ['not an item', ['uri' => 'file:///project/src/main.rs', 'text' => 'fn main() {}']]])->filename)->toBe('main.rs')
         ->and(fn () => Mcp::resourceToFile(['contents' => [['uri' => 'file:///project/src/main.rs', 'blob' => '#not base64#']]]))->toThrow(UnsupportedMcpValueException::class, 'Resource blob is not valid base64. URI: file:///project/src/main.rs');
 });
+
+test('an MCP tool becomes an agent\'s, under its own name where the server describes nothing', function () {
+    $send = fn (string $name, array $arguments): array => [];
+    $tool = fn (array $definition): array => Mcp::tool(['name' => 'search', 'inputSchema' => ['type' => 'object'], ...$definition], $send)->toAgentTool('always_ask');
+
+    expect($tool(['description' => 'Searches the docs.']))->toBe(['type' => 'custom', 'name' => 'search', 'description' => 'Searches the docs.', 'input_schema' => ['type' => 'object'], 'permission_policy' => ['type' => 'always_ask']])
+        ->and($tool([])['description'])->toBe('search')
+        ->and($tool(['description' => ''])['description'])->toBe('search');
+});

@@ -155,7 +155,7 @@ class ToolOutput
         return is_array($value) && is_string($value['text'] ?? null) ? [...$value, 'text' => self::utf8($value['text'])] : $value;
     }
 
-    private static function utf8(string $text): string
+    public static function utf8(string $text): string
     {
         return preg_match('//u', $text) === 1 ? $text : htmlspecialchars_decode(htmlspecialchars($text, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8'), ENT_NOQUOTES);
     }

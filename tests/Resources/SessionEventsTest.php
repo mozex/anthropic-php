@@ -12,6 +12,7 @@ use Anthropic\Exceptions\OAuthException;
 use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Exceptions\TimeoutException;
+use Anthropic\Exceptions\ToolError;
 use Anthropic\Resources\SessionEvents;
 use Anthropic\Resources\Sessions;
 use Anthropic\Responses\Sessions\SentSessionEventsResponse;
@@ -21,6 +22,7 @@ use Anthropic\Responses\Sessions\SessionEventStream;
 use Anthropic\Responses\Sessions\SessionPreviews;
 use Anthropic\Responses\Sessions\SessionResponse;
 use Anthropic\Testing\ClientFake;
+use Anthropic\Tools\Tool;
 use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
@@ -455,4 +457,28 @@ test('a timeout while a stream is read by hand is the caller\'s', function () {
     $client = scriptedClient($history, sessionStream(stallingBody([sessionFrames([]), null, null], timesOut: true)));
 
     expect(fn () => sessionEventIds($client->sessions()->events()->stream('sesn_1')))->toThrow(TimeoutException::class);
+});
+
+test('a fake\'s tool runner answers the call its history holds, without its pauses, and ends', function () {
+    $fake = new ClientFake;
+    $fake->respondTo([SessionEvents::class, 'list'], SessionEventListResponse::fake(['data' => [
+        sessionEvent('agent.custom_tool_use', 'sevt_1', ['name' => 'find_order', 'input' => ['number' => '1234'], 'evaluated_permission' => 'allow']),
+        sessionEvent('session.status_idle', 'sevt_2', ['stop_reason' => ['type' => 'requires_action', 'event_ids' => ['sevt_1']]]),
+    ]]));
+    $started = microtime(true);
+    $runner = $fake->sessions()->events()->toolRunner('sesn_1', [Tool::make('find_order', fn (string $number): string => "Order {$number} has shipped.")]);
+
+    expect($runner->runUntilDone())->toBe('requires_action')
+        ->and(microtime(true) - $started)->toBeLessThan(2);
+
+    $fake->assertSentTimes(SessionEvents::class, 1, fn (string $method, string $sessionId, array $parameters): bool => $method === 'send' && $sessionId === 'sesn_1' && $parameters['events'] === [
+        ['type' => 'user.custom_tool_result', 'custom_tool_use_id' => 'sevt_1', 'content' => [['type' => 'text', 'text' => 'Order 1234 has shipped.']], 'is_error' => false],
+    ]);
+
+    // one with nothing set up, and one that never ends
+    expect((new ClientFake)->sessions()->events()->toolRunner('sesn_1')->runUntilDone())->toBe('idle')
+        ->and(fn () => (new ClientFake)->respondTo(Sessions::class, SessionResponse::fake(['status' => 'running']))->sessions()->events()->toolRunner('sesn_1')->runUntilDone())->toThrow(RuntimeException::class, 'looked at the session 1,000 times');
+
+    $fake->sessions()->events()->finish('sesn_1', 'sevt_9', new ToolError('It failed.'));
+    $fake->assertSent(SessionEvents::class, fn (string $method, string $sessionId, array $parameters): bool => $method === 'send' && ($parameters['events'][0]['is_error'] ?? null) === true && $parameters['events'][0]['content'][0]['text'] === 'It failed.');
 });

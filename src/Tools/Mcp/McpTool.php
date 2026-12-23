@@ -61,6 +61,14 @@ class McpTool extends Tool
     }
 
     /**
+     * Its name where the server describes nothing, as the guide on wrapping an MCP server has it.
+     */
+    protected function agentDescription(): ?string
+    {
+        return ($this->description ?? '') === '' ? $this->name : $this->description;
+    }
+
+    /**
      * @param  CreateResponseContent|array<array-key, mixed>  $toolUse
      * @return array<string, mixed>
      */

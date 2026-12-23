@@ -7,6 +7,7 @@ namespace Anthropic\Testing\Resources;
 use Anthropic\Contracts\Resources\SessionEventsContract;
 use Anthropic\Resources\Concerns\FollowsSessions;
 use Anthropic\Resources\Concerns\Paginates;
+use Anthropic\Resources\Concerns\RunsSessionTools;
 use Anthropic\Resources\SessionEvents;
 use Anthropic\Responses\Sessions\SentSessionEventsResponse;
 use Anthropic\Responses\Sessions\SessionEvent;
@@ -24,6 +25,7 @@ class SessionEventsTestResource implements SessionEventsContract
         follow as private reconnect;
     }
     use Paginates;
+    use RunsSessionTools;
     use Testable;
 
     protected function resource(): string
@@ -86,6 +88,26 @@ class SessionEventsTestResource implements SessionEventsContract
 
     private function session(string $sessionId): SessionResponse
     {
-        return (new SessionsTestResource($this->fake))->retrieve($sessionId);
+        return $this->sessions()->retrieve($sessionId);
+    }
+
+    private function sessions(): SessionsTestResource
+    {
+        return new SessionsTestResource($this->fake);
+    }
+
+    /**
+     * A tool runner of the fake doesn't sleep, and gives up after 1,000 pauses, more than an hour of them, where the client's
+     * would go on.
+     */
+    private function pausing(?Closure $sleep): Closure
+    {
+        $pauses = 0;
+
+        return $sleep ?? static function (int $seconds) use (&$pauses): void {
+            if (++$pauses === 1000) {
+                throw new RuntimeException('The tool runner looked at the session 1,000 times, and it never ended: give the fake a session whose status is idle, or the runner a timeout.');
+            }
+        };
     }
 }

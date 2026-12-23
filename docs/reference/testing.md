@@ -305,6 +305,25 @@ $client->assertSent(SessionEvents::class, fn (string $method, string $sessionId,
 
 A list that doesn't end the session gets a `session.status_terminated` after its last event, so `follow()` ends in a test even when your loop doesn't. On the fake it never sleeps, and it throws after 100 connections. A stream can be read once, so give `respondTo()` a closure, as above, that makes a new one each time. To queue the responses instead, give each connection its stream, a `SessionResponse` and a `SessionEventListResponse`, in that order, and the first one a `SentSessionEventsResponse` after them when it sends something.
 
+A [session's tool runner](../usage/managed-agents.md#running-your-own-tools) reads the history over and over, so give `respondTo()` one that holds a call and the idle that waits for it:
+
+```php
+use Anthropic\Responses\Sessions\SessionEventListResponse;
+
+$client = new ClientFake;
+$client->respondTo([SessionEvents::class, 'list'], SessionEventListResponse::fake(['data' => [
+    ['type' => 'agent.custom_tool_use', 'id' => 'sevt_1', 'processed_at' => '2026-03-15T10:00:00Z', 'name' => 'find_order', 'input' => ['number' => '1234'], 'evaluated_permission' => 'allow'],
+    ['type' => 'session.status_idle', 'id' => 'sevt_2', 'processed_at' => '2026-03-15T10:00:01Z', 'stop_reason' => ['type' => 'requires_action', 'event_ids' => ['sevt_1']]],
+]]));
+
+$client->sessions()->events()->toolRunner('sesn_1', [$findOrder])->runUntilDone();
+
+$client->assertSent(SessionEvents::class, fn (string $method, string $sessionId, array $parameters): bool => $method === 'send'
+    && $parameters['events'][0]['custom_tool_use_id'] === 'sevt_1');
+```
+
+The tool runs once, though the history never shows its result, and the runner doesn't sleep between two looks. It throws after 1,000 of them, which a fake session whose `status` stays `running` gets to.
+
 ## Record and replay
 
 `Recorder` runs a test against the real API once and saves what came back to a cassette file, then replays the file on every later run, with no HTTP call and no key. Add it as the client's last middleware, so any middleware before it runs on replays too:

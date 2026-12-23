@@ -48,6 +48,8 @@ arch('resources')->expect('Anthropic\Resources')->toOnlyUse([
     // Messages alone: what its threads and runners know a client that resumes turns by itself by
     'Anthropic\Resumption\AutoResume',
     'Anthropic\Resumption\AutoResumes',
+    // the session tool runner, finish(), and which failures follow() goes on through
+    'Anthropic\Tools\Sessions',
     // the {} of a tool's schema in an agent sent back
     'Anthropic\Schema\EmptyObjects',
 ]);
@@ -147,6 +149,14 @@ arch('threads')->expect('Anthropic\Threads')->toOnlyUse([
 arch('tools')->expect('Anthropic\Tools')->toOnlyUse([
     'Anthropic\Contracts\Resources\MessagesContract',
     'Anthropic\Contracts\ToolContract',
+    // the session tool runner
+    'Anthropic\Contracts\Resources\SessionsContract',
+    'Anthropic\Contracts\SessionCallRecordContract',
+    'Anthropic\Responses\Sessions\SessionEvent',
+    'Anthropic\Exceptions\OAuthException',
+    'Anthropic\Exceptions\RetryableException',
+    'Anthropic\Exceptions\TransporterException',
+    'Anthropic\Exceptions\UnserializableResponse',
     'Anthropic\Responses\Messages\CreateResponse',
     'Anthropic\Responses\Messages\CreateStreamedResponse',
     'Anthropic\Responses\Messages\StreamResponse',

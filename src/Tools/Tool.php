@@ -139,6 +139,59 @@ class Tool implements ToolContract
     }
 
     /**
+     * The definition for the `tools` of a Managed Agents agent: a custom tool, which takes only its name, its description, its
+     * schema and who decides on a call (`$permission`: `always_allow`, the API's default, `always_ask` or `auto`). The options
+     * the Messages API takes (`strict`, `cache_control`, ...) are left out, since an agent's tool refuses them.
+     * `sessions()->events()->toolRunner()` answers its calls.
+     *
+     * @return array<string, mixed>
+     */
+    public function toAgentTool(?string $permission = null): array
+    {
+        $description = $this->agentDescription();
+
+        if ($description === null || trim($description) === '') {
+            throw new InvalidArgumentException("The [{$this->name}] tool needs a description to be an agent's: the API refuses a custom tool without one.");
+        }
+
+        if (self::hasReference($this->inputSchema)) {
+            throw new InvalidArgumentException("The [{$this->name}] tool's schema has a \$ref, which the API refuses in an agent's tool: write out what it refers to in its place.");
+        }
+
+        return [
+            'type' => 'custom',
+            'name' => $this->name,
+            'description' => $description,
+            'input_schema' => EmptyObjects::schema($this->inputSchema),
+            ...($permission === null ? [] : ['permission_policy' => ['type' => $permission]]),
+        ];
+    }
+
+    /**
+     * The description an agent's tool goes by, which it can't do without.
+     */
+    protected function agentDescription(): ?string
+    {
+        return $this->description;
+    }
+
+    /**
+     * Whether a schema refers to another, at any depth; a property called `$ref` has a schema there, not a text.
+     *
+     * @param  array<array-key, mixed>  $schema
+     */
+    private static function hasReference(array $schema): bool
+    {
+        foreach ($schema as $key => $value) {
+            if (($key === '$ref' && is_string($value)) || (is_array($value) && self::hasReference($value))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Runs the tool on a call's input: checked against the schema as written (an input that fails throws a `ToolError`
      * listing what's wrong, so Claude can call again), then each parameter built as its type says. A handler that takes the
      * call itself (a `ToolCall`) runs through `result()` alone.
@@ -207,7 +260,7 @@ class Tool implements ToolContract
             }
 
             // through call() where it can, which a subclass can override
-            $value = $this->callParameter === null ? $this->call($input) : $this->run($input, new ToolCall($block['id'], is_string($block['name'] ?? null) ? $block['name'] : $this->name, EmptyObjects::plain($input)));
+            $value = $this->callParameter === null ? $this->call($input) : $this->run($input, new ToolCall($block['id'], is_string($block['name'] ?? null) ? $block['name'] : $this->name, EmptyObjects::plain($input), is_string($block['session_id'] ?? null) ? $block['session_id'] : null));
 
             if ($value instanceof ToolRunning) {
                 return [...$result, 'content' => $value->content, 'status' => 'running', ...$toolset];

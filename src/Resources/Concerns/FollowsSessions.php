@@ -13,6 +13,7 @@ use Anthropic\Responses\Sessions\SentSessionEventsResponse;
 use Anthropic\Responses\Sessions\SessionEvent;
 use Anthropic\Responses\Sessions\SessionEventStream;
 use Anthropic\Responses\Sessions\SessionResponse;
+use Anthropic\Tools\Sessions\SessionFailure;
 use Closure;
 use Generator;
 use JsonException;
@@ -99,27 +100,20 @@ trait FollowsSessions
                 if ($connection->getReturn()) {
                     return;
                 }
-            } catch (ConnectionException|RetryableException $exception) {
-                // the request or the stream got no answer
-                if ($sending) {
-                    throw $exception;
-                }
-            } catch (OAuthException $exception) {
-                // a token that couldn't be had now can be later, as the credentials themselves go by
-                if ($sending || ($exception->statusCode !== 0 && $exception->statusCode !== 429 && $exception->statusCode < 500)) {
-                    throw $exception;
-                }
-            } catch (ErrorException $exception) {
+            } catch (ConnectionException|RetryableException|OAuthException|ErrorException $exception) {
+                $status = $exception instanceof ErrorException ? $exception->getStatusCode() : null;
+
                 // deleted between two connections, where nothing could say so
-                if ($wasRead && $send === [] && $exception->getStatusCode() === 404) {
+                if ($wasRead && $send === [] && $status === 404) {
                     return;
                 }
 
-                if (($sending && $exception->getStatusCode() !== 429) || self::isRefused($exception)) {
+                // what was sent may have arrived, but for a rate limit's 429
+                if ($sending && $status !== 429) {
                     throw $exception;
                 }
 
-                $asked = $exception->getRetryAfter() ?? 0;
+                $asked = SessionFailure::wait($exception) ?? throw $exception;
             }
 
             $sleep(max($pause, $asked));
@@ -245,20 +239,5 @@ trait FollowsSessions
     private static function isLast(SessionEvent $event): bool
     {
         return in_array($event->type, ['session.status_terminated', 'session.deleted'], true);
-    }
-
-    /**
-     * Whether the API answered and won't change its mind; an `error` event in a stream, whose status is 200, is no answer.
-     */
-    private static function isRefused(ErrorException $exception): bool
-    {
-        // a 429 every retry gets until the month is over
-        if ($exception->getErrorCode() === 'enforced_spend_limit_reached') {
-            return true;
-        }
-
-        $status = $exception->getStatusCode();
-
-        return $status >= 300 && $status < 500 && ! in_array($status, [408, 409, 429], true);
     }
 }

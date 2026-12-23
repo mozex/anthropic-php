@@ -362,3 +362,28 @@ test('the wait tool is the docs\' definition, with its limit and its cache break
         ->and(fn () => $wait->result(waits()))->toThrow(LogicException::class, 'answers its calls')
         ->and(fn () => new WaitTool(options: ['max_wait_seconds' => 600]))->toThrow(InvalidArgumentException::class, 'maxSeconds');
 });
+
+test('a tool is defined for an agent too, without what an agent\'s tool refuses', function () {
+    $tool = Tool::make('find_order', fn (string $number, ?string $email = null): string => $number, 'Finds an order by its number.', ['strict' => true, 'cache_control' => ['type' => 'ephemeral']]);
+
+    // the live API refuses `strict` and `cache_control`, an unknown field each
+    expect($tool->toAgentTool())->toBe([
+        'type' => 'custom',
+        'name' => 'find_order',
+        'description' => 'Finds an order by its number.',
+        'input_schema' => $tool->inputSchema,
+    ])
+        ->and($tool->toAgentTool('always_ask')['permission_policy'])->toBe(['type' => 'always_ask'])
+        // a tool without parameters, whose `properties` the API refuses as a list
+        ->and(json_encode(Tool::make('get_time', fn (): string => '10:42', 'Gives the time.')->toAgentTool()['input_schema']))->toContain('"properties":{}');
+});
+
+test('a tool an agent can\'t have says why', function () {
+    $schema = ['type' => 'object', 'properties' => ['item' => ['anyOf' => [['$ref' => '#/$defs/item']]]], '$defs' => ['item' => ['type' => 'string']]];
+
+    expect(fn () => Tool::make('get_time', fn (): string => '10:42')->toAgentTool())->toThrow(InvalidArgumentException::class, 'needs a description')
+        ->and(fn () => Tool::make('get_time', fn (): string => '10:42', ' ')->toAgentTool())->toThrow(InvalidArgumentException::class, 'needs a description')
+        ->and(fn () => Tool::make('buy', fn (array $input): string => 'ok', 'Buys it.', ['input_schema' => $schema])->toAgentTool())->toThrow(InvalidArgumentException::class, 'has a $ref')
+        // a property of that name refers to nothing
+        ->and(Tool::make('buy', fn (array $input): string => 'ok', 'Buys it.', ['input_schema' => ['type' => 'object', 'properties' => ['$ref' => ['type' => 'string']]]])->toAgentTool())->toHaveKey('type', 'custom');
+});
