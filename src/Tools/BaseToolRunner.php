@@ -157,8 +157,8 @@ abstract class BaseToolRunner implements IteratorAggregate
     private array|CreateResponse|null $answeredFor = null;
 
     /**
-     * The calls of replies the API says to discard, by `tool_use` id: they never run, whoever puts a copy of one in the
-     * history, whole or changed.
+     * The current reply's calls when the API says to discard it, by `tool_use` id, those before a `fallback` block too:
+     * they never run, whoever puts a copy of it in the history, whole or changed.
      *
      * @var array<string, true>
      */
@@ -282,7 +282,7 @@ abstract class BaseToolRunner implements IteratorAggregate
             $iterations++;
 
             $this->messagesWithoutReply = $this->thread?->messages();
-            $this->ran = [];
+            $this->ran = $this->discardedCalls = [];
             $this->forgetAnswer();
             $item = $this->current = $this->sendTurn();
 
@@ -307,8 +307,10 @@ abstract class BaseToolRunner implements IteratorAggregate
             $callerMessages = $this->history();
             $this->messagesWithoutReply = null;
 
-            if (MessageThread::discards($message)) {
-                $this->discardedCalls += array_fill_keys(array_filter(array_column(self::toolCalls($message->content), 'id'), is_string(...)), true);
+            foreach (MessageThread::discards($message) ? $message->content : [] as $block) {
+                if ($block->type === 'tool_use' && $block->id !== null) {
+                    $this->discardedCalls[$block->id] = true;
+                }
             }
 
             $next = self::nextStep($message->stop_reason);

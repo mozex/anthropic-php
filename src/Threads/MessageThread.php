@@ -829,7 +829,7 @@ class MessageThread
 
     /**
      * Whether a turn's output is held to a schema: structured output (a fallback's own too), or a strict tool, given in
-     * `tools` or added by a message along the way.
+     * `tools` or added along the way by a message, or by a compaction that kept its addition.
      *
      * @param  array<string, mixed>  $fields
      * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $messages
@@ -847,10 +847,18 @@ class MessageThread
         $tools = isset($fields['tools']) ? self::definitions($fields['tools']) : [];
 
         foreach ($messages as $message) {
-            foreach (is_array($message) && is_array($message['content'] ?? null) ? $message['content'] : [] as $block) {
-                $block = is_array($block) ? $block : [];
+            $content = self::messageParam($message)['content'] ?? null;
 
-                foreach (($block['type'] ?? null) === 'mid_conv_system' && is_array($block['content'] ?? null) ? $block['content'] : [$block] as $change) {
+            foreach (is_array($content) ? $content : [] as $block) {
+                $block = is_array($block) ? $block : [];
+                $changes = match ($block['type'] ?? null) {
+                    'tool_addition' => [$block],
+                    'mid_conv_system' => $block['content'] ?? null,
+                    'compaction' => $block['tool_changes'] ?? null,
+                    default => null,
+                };
+
+                foreach (is_array($changes) ? $changes : [] as $change) {
                     $tool = is_array($change) && ($change['type'] ?? null) === 'tool_addition' ? $change['tool'] ?? null : null;
                     $tools[] = is_array($tool) ? $tool['definition'] ?? null : null;
                 }

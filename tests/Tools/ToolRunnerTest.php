@@ -506,14 +506,14 @@ test('a discarded reply ends the run without its calls running or the reply stay
         ->and(array_column($runner->getParams()['messages'], 'role'))->toBe(['user', 'assistant', 'user']);
 })->with(['refusal', 'schema_enforcement_failed'])->with(['threaded' => true, 'unthreaded' => false]);
 
-test('a discarded reply pushed onto the history has none of its calls run, changed or not', function (string $stopReason, Closure $copy, bool $thread) {
+test('a discarded reply pushed onto the history has none of its calls run, changed or not', function (string $stopReason, bool $thread, Closure $copy, ?array $after = null) {
     $ran = 0;
     $tool = Tool::make('get_weather', function (string $location) use (&$ran): string {
         $ran++;
 
         return 'Sunny';
     });
-    $fake = new ClientFake([runnerReply([Blocks::text('Let me check.'), Blocks::toolUse('get_weather', ['location' => 'Paris'])], $stopReason), runnerAnswer()]);
+    $fake = new ClientFake([runnerReply([Blocks::text('Let me check.'), Blocks::toolUse('get_weather', ['location' => 'Paris']), ...($after === null ? [] : [$after])], $stopReason), runnerAnswer()]);
     $runner = $fake->messages()->toolRunner(runnerParameters(), [$tool], maxIterations: 2, thread: $thread);
 
     foreach ($runner as $reply) {
@@ -523,12 +523,42 @@ test('a discarded reply pushed onto the history has none of its calls run, chang
     }
 
     expect($ran)->toBe(0);
-})->with(['refusal', 'schema_enforcement_failed'])->with([
+})->with(['refusal', 'schema_enforcement_failed'])->with(['threaded' => true, 'unthreaded' => false])->with([
     'the reply' => [fn (CreateResponse $reply) => $reply],
     'with a cache breakpoint' => [fn (CreateResponse $reply) => ['role' => 'assistant', 'content' => [$reply->toArray()['content'][0], [...$reply->toArray()['content'][1], 'cache_control' => ['type' => 'ephemeral']]]]],
     'without its text' => [fn (CreateResponse $reply) => ['content' => [$reply->toArray()['content'][1]], 'role' => 'assistant']],
     'its block objects' => [fn (CreateResponse $reply) => ['role' => 'assistant', 'content' => $reply->content]],
-])->with(['threaded' => true, 'unthreaded' => false]);
+    'without its fallback block' => [fn (CreateResponse $reply) => ['role' => 'assistant', 'content' => array_values(array_filter($reply->toArray()['content'], fn (array $block): bool => $block['type'] !== 'fallback'))], ['type' => 'fallback', 'from' => ['model' => 'claude-fable-5'], 'to' => ['model' => 'claude-opus-4-8']]],
+]);
+
+test('a turn tried again in the run after a failed schema runs its calls, one with the same ID too', function (bool $thread) {
+    $ran = 0;
+    $tool = Tool::make('get_weather', function (string $location) use (&$ran): string {
+        $ran++;
+
+        return 'Sunny';
+    });
+    // the block builder gives every call the docs' ID unless told another
+    $call = Blocks::toolUse('get_weather', ['location' => 'Paris']);
+    $fake = new ClientFake([runnerReply([$call], 'schema_enforcement_failed'), runnerReply([$call]), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$tool], thread: $thread);
+    $answers = [];
+
+    foreach ($runner as $reply) {
+        $answers[] = $runner->generateToolResponse();
+
+        if ($reply->stop_reason === 'schema_enforcement_failed') {
+            // takes the turn over with the history as it was, so the request goes again
+            $runner->setMessagesParams(fn (array $parameters): array => $parameters);
+        }
+    }
+
+    expect($ran)->toBe(1)
+        ->and($reply->stop_reason)->toBe('end_turn')
+        ->and($answers[0])->toBeNull()
+        ->and($answers[1])->not->toBeNull()
+        ->and(runnerSent($fake)[1]['messages'])->toBe(runnerSent($fake)[0]['messages']);
+})->with(['threaded' => true, 'unthreaded' => false]);
 
 test('a compaction after a discarded reply leaves the reply out, a call in it no reason to skip it', function (array $content, bool $thread) {
     $failed = runnerReply($content, 'schema_enforcement_failed');
