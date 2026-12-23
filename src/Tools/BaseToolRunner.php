@@ -1050,7 +1050,7 @@ abstract class BaseToolRunner implements IteratorAggregate
             $result = $this->ran[$id] ??= $this->run($call, $available);
 
             // a toolset nobody handles (its not-found answer) halts nothing
-            if ($family !== null && ($result['is_error'] ?? false) === true && $this->handler($call, $available) !== null) {
+            if ($family !== null && ($result['is_error'] ?? false) === true && $this->handler(self::call($call), $available) !== null) {
                 $failed[$family] = true;
             }
 

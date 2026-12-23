@@ -33,12 +33,12 @@ class LazyFileStream implements StreamInterface
 
     public function read(int $length): string
     {
-        if ($this->ended) {
+        if ($this->ended || $length < 1) {
             return '';
         }
 
         $handle = $this->handle();
-        $bytes = fread($handle, max(1, $length));
+        $bytes = fread($handle, $length);
 
         if ($bytes === false) {
             throw new RuntimeException('The file ['.basename($this->path).'] couldn\'t be read for the upload.');

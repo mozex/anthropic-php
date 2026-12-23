@@ -304,8 +304,8 @@ abstract class StoredMemoryTool extends MemoryTool
         $characters = -1;
 
         foreach ($lines as $index => $line) {
-            // each UTF-8 character has one byte that isn't a continuation
-            $characters += (int) preg_match_all('/[^\x80-\xBF]/', $line) + 1;
+            // each character of the text as sent has one byte that isn't a continuation
+            $characters += (int) preg_match_all('/[^\x80-\xBF]/', self::text($line)) + 1;
 
             if ($characters > self::MAX_CHARACTERS && $index > 0) {
                 return $index;

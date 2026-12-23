@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use Anthropic\Contracts\ToolContract;
 use Anthropic\Exceptions\ToolError;
 use Anthropic\Exceptions\ToolsetException;
 use Anthropic\Resources\Messages;
 use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Testing\Blocks;
 use Anthropic\Testing\ClientFake;
@@ -619,6 +621,37 @@ test('an execute() override serves every member and still runs confirm first; a 
         ->and($off->toArray()['cache_control'])->toBe(['type' => 'ephemeral']);
 });
 
+test('a handler of your own gets plain arrays each time the runner asks it, after a failed call too', function () {
+    $handler = new class implements ToolContract
+    {
+        /** @var list<mixed> */
+        public array $seen = [];
+
+        public function toArray(): array
+        {
+            return ['type' => 'computer_toolset_20260801'];
+        }
+
+        public function handles(CreateResponseContent|array $toolUse): bool
+        {
+            $this->seen[] = $toolUse['input']['options'];
+
+            return true;
+        }
+
+        public function result(CreateResponseContent|array $toolUse): array
+        {
+            $this->seen[] = $toolUse['input']['options'];
+
+            return ['type' => 'tool_result', 'tool_use_id' => $toolUse['id'], 'toolset_name' => 'computer', 'content' => 'Error: no display.', 'is_error' => true];
+        }
+    };
+    $fake = new ClientFake([CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [toolsetCall('computer', 'left_click', ['options' => new ArrayObject])]]), CreateResponse::fake()]);
+    $fake->messages()->toolRunner(runnerParameters(), [$handler], thread: false)->runUntilDone();
+
+    expect($handler->seen)->toBe([[], [], []]);
+});
+
 test('a toolset nobody handles halts nothing, and a browser\'s skipped call reads the browser\'s text and reaches onToolCall()', function () {
     $seen = [];
     $browser = new class extends DocsBrowser
@@ -884,5 +917,12 @@ test('a browser_state block lists at most 100 tabs, the active one among them, a
         ->and($first['state_changes'][199])->toBe($download(199))
         // the tab the block doesn't list isn't reported opened, which the API refuses
         ->and($second['state_changes'])->toBe(array_map($download, range(200, 250)))
+        ->and(end($browser->result(toolsetCall('browser', 'read_page'))['content']))->not->toHaveKey('state_changes');
+
+    // tabs close, and the one opened past the hundredth is listed, so it's reported, once
+    $browser->tabs = array_slice($browser->tabs, 100);
+    $third = end($browser->result(toolsetCall('browser', 'read_page'))['content']);
+
+    expect($third['state_changes'])->toBe([['type' => 'tab_opened', 'tab_id' => 'tab-150']])
         ->and(end($browser->result(toolsetCall('browser', 'read_page'))['content']))->not->toHaveKey('state_changes');
 });

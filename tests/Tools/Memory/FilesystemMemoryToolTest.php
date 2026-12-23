@@ -411,6 +411,8 @@ test('view stops at 16,000 characters, whole lines, and says where to read on', 
     file_put_contents($this->root.DIRECTORY_SEPARATOR.'long.txt', implode("\n", array_fill(0, 400, $line)));
     file_put_contents($this->root.DIRECTORY_SEPARATOR.'fits.txt', implode("\n", array_fill(0, 160, $line)).'!');
     file_put_contents($this->root.DIRECTORY_SEPARATOR.'one.txt', str_repeat('x', 20000)."\nlast");
+    // composed: a file in an old encoding, each byte of which Claude gets as U+FFFD
+    file_put_contents($this->root.DIRECTORY_SEPARATOR.'old.txt', implode("\n", array_fill(0, 400, str_repeat("\xA0", 99))));
 
     $view = fn (string $file, ?array $range = null): string => memoryCall($this->memory, ['command' => 'view', 'path' => "/memories/{$file}", ...($range === null ? [] : ['view_range' => $range])])['content'];
 
@@ -421,7 +423,8 @@ test('view stops at 16,000 characters, whole lines, and says where to read on', 
         // 16,000 characters are within the limit, and a longer line is never cut
         ->and($view('fits.txt'))->toEndWith("   160\t{$line}!")
         ->and($view('one.txt'))->toContain("     1\t".str_repeat('x', 20000)."\n\n[Lines 1 to 1 of 2: ")
-        ->and($view('one.txt', [2, -1]))->toEndWith("     2\tlast");
+        ->and($view('one.txt', [2, -1]))->toEndWith("     2\tlast")
+        ->and($view('old.txt'))->toContain('[Lines 1 to 160 of 400: ');
 });
 
 test('a blank base path is refused, where /memories at the root of the filesystem would take its place', function (string $blank) {

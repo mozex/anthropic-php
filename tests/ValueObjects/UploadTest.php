@@ -156,10 +156,11 @@ test('a directory\'s files are opened one at a time as the request reaches them,
             ->and([$stream->eof(), $stream->read(5), $stream->tell(), $stream->getSize(), $stream->getMetadata('uri')])->toBe([true, '', 5, 5, $files[4]]);
 
         $stream->seek(1);
+        $none = [$stream->read(0), $stream->tell()];
         $read = $stream->read(2);
         $stream->seek(-2, SEEK_CUR);
 
-        expect([$read, $stream->getContents(), $open()])->toBe(['in', 'inal', 0]);
+        expect([$none, $read, $stream->getContents(), $open()])->toBe([['', 1], 'in', 'inal', 0]);
 
         unlink($files[0]);
 

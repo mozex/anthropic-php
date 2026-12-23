@@ -207,9 +207,12 @@ abstract class BrowserToolset extends Toolset
             ...($tab->active ? ['active' => true] : []),
         ], $tabs)];
 
-        $changes = $this->shown($changes, $tabs);
+        // a tab opened past the ones listed is reported once it's among them
+        $unlisted = array_filter($changes, fn (array $change): bool => ($change['type'] ?? null) === 'tab_opened'
+            && in_array($change['tab_id'] ?? null, $this->tabIds($this->tabs), true) && ! in_array($change['tab_id'] ?? null, $this->tabIds($tabs), true));
+        $changes = $this->shown(array_values(array_diff_key($changes, $unlisted)), $tabs);
         // the rest goes with the next answer, each change once
-        $this->held = [...$this->held, ...array_splice($changes, self::MAX_CHANGES)];
+        $this->held = [...$this->held, ...array_values($unlisted), ...array_splice($changes, self::MAX_CHANGES)];
 
         return [[...$blocks, ...$notices, $changes === [] ? $block : [...$block, 'state_changes' => $changes]], false];
     }
@@ -639,6 +642,15 @@ abstract class BrowserToolset extends Toolset
     }
 
     /**
+     * @param  list<Tab>  $tabs
+     * @return list<string>
+     */
+    private function tabIds(array $tabs): array
+    {
+        return array_map(fn (Tab $tab): string => $tab->tabId, $tabs);
+    }
+
+    /**
      * The tabs one block may list: all of them, or the first ones and the active one, which a block needs.
      *
      * @return list<Tab>
@@ -661,7 +673,7 @@ abstract class BrowserToolset extends Toolset
      */
     private function shown(array $changes, array $tabs): array
     {
-        $listed = array_flip(array_map(fn (Tab $tab): string => $tab->tabId, $tabs));
+        $listed = array_flip($this->tabIds($tabs));
         $shown = [];
 
         foreach ($changes as $change) {

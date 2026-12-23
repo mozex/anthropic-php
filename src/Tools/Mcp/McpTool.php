@@ -14,7 +14,8 @@ use Closure;
 /**
  * A tool on an MCP server, for the tool runner (`Mcp::tool()` builds it). Its definition is the server's, and each call
  * goes to the server as Claude made it, unchecked here, since the server checks its own input. The server's result
- * becomes the `tool_result`: its content as blocks, an error with `is_error`.
+ * becomes the `tool_result`: its content as blocks, an error with `is_error`. To log or guard its calls, wrap the closure
+ * they go through: the runner gives any other `ToolContract`, one around this tool too, plain arrays, where `{}` is `[]`.
  */
 class McpTool extends Tool
 {

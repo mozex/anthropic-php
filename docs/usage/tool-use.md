@@ -314,7 +314,7 @@ $urlPolicy = function (ToolsetCall $call, string $url): void {
 
 The policy sees only what Claude passes to `navigate`. A link Claude clicks, a redirect and a script on the page can all take the browser elsewhere, so limit the hosts it can reach at the network layer too, as the browser tool page advises.
 
-A `browser_state` block lists at most 100 tabs and 200 changes, the API's limits. The active tab is always listed, and the changes past 200 go with the next answer.
+A `browser_state` block lists at most 100 tabs and 200 changes, the API's limits. The active tab is always listed, and the changes past 200 go with the next answer. A tab opened while more than 100 are open is reported once it's among the ones listed.
 
 `configs` turns members on or off (`['zoom' => ['enabled' => false]]`), and `toolConfigs` adds `cache_control` to the entry. A setup mistake, such as a `confirm` a toolset needs and lacks, or a `browserState()` that throws, is a `ToolsetException`, which stops the run. A toolset can't be added or removed mid-run with `addTools()`; give it in the runner's tools.
 
@@ -333,7 +333,7 @@ $reply = $client->messages()->toolRunner($parameters, $tools)->runUntilDone();
 
 Each tool goes to Claude with the server's name, description and `inputSchema`. Decoding JSON into arrays turns an empty object into `[]`, so the schema goes out with `{}` back wherever JSON Schema takes an object. The third argument takes the definition's other keys for every tool (`defer_loading`, `strict`, which sanitizes the schema as it does for any tool). A `cache_control` breakpoint belongs on the last tool only, since a request takes four: build that one with `Mcp::tool()` and the option.
 
-Claude's input goes to the server unchecked, since the server checks its own. It reaches the closure decoded into arrays, each empty object in it an `ArrayObject`, which encodes as `{}` again. Send it as a JSON object, `(object) $arguments`, since a call without arguments is `[]`. To answer a call yourself, pass the reply's block to `$tool->result($block)`: `$block->input` holds plain arrays, where `{}` and `[]` are the same. An exception from the closure reaches Claude as `Error: <message>` (a `ToolError` as its own content), so rethrow a client failure whose message names the server's URL as a `ToolError` with a text that doesn't.
+Claude's input goes to the server unchecked, since the server checks its own. It reaches the closure decoded into arrays, each empty object in it an `ArrayObject`, which encodes as `{}` again. Send it as a JSON object, `(object) $arguments`, since a call without arguments is `[]`. To answer a call yourself, pass the reply's block to `$tool->result($block)`: `$block->input` holds plain arrays, where `{}` and `[]` are the same. To log or guard the calls, wrap the closure rather than the tool, since the runner gives a `ToolContract` of your own plain arrays. An exception from the closure reaches Claude as `Error: <message>` (a `ToolError` as its own content), so rethrow a client failure whose message names the server's URL as a `ToolError` with a text that doesn't.
 
 The server's result becomes the `tool_result`:
 
