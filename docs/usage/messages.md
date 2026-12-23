@@ -11,7 +11,7 @@ Pass an array of parameters to `create()`. At minimum, you need a `model`, `max_
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello, world'],
@@ -29,7 +29,7 @@ The `create()` method returns a `CreateResponse` object. Here's what you get bac
 $response->id;            // 'msg_01BSy0WCV7QR2adFBauynAX7'
 $response->type;          // 'message'
 $response->role;          // 'assistant'
-$response->model;         // 'claude-sonnet-5-5'
+$response->model;         // 'claude-sonnet-5-6'
 $response->stop_reason;   // 'end_turn'
 $response->stop_sequence; // null
 ```
@@ -139,7 +139,7 @@ To have a back-and-forth conversation, include the full message history in each 
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'What is PHP?'],
@@ -157,7 +157,7 @@ Use the `system` parameter to give Claude instructions, persona, or context that
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'system' => 'You are a helpful PHP expert. Answer concisely.',
     'messages' => [
@@ -170,11 +170,11 @@ The system message isn't part of the `messages` array. It's a separate top-level
 
 ### Mid-conversation system messages
 
-On newer models you can also add instructions partway through a conversation, as a message with the `system` role inside `messages`. No beta header is needed. It works on Claude Fable 5.1, Mythos 5.1, Fable 5, Mythos 5, Opus 5.5, Opus 5, Sonnet 5.5, Haiku 5.5 and Opus 4.8, but not on Sonnet 5:
+On newer models you can also add instructions partway through a conversation, as a message with the `system` role inside `messages`. No beta header is needed. It works on Claude Opus 4.8 and on every Claude 5 model except Sonnet 5:
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'system' => 'You are a helpful PHP expert.',
     'messages' => [
@@ -191,7 +191,7 @@ A `system` message can't be the first entry in `messages`. It goes right after a
 Three betas extend these messages:
 
 - **Turn-scoped instructions** (`mid-conversation-system-clear-at-2026-08-21`): `'clear_at' => 'next_user_message'` makes the message apply to one reply only. It takes text only. Keep sending it in the history as it was.
-- **Effort per message** (`mid-conversation-output-config-2026-07-01`): `['role' => 'system', 'content' => [], 'output_config' => ['effort' => 'low']]` changes the [effort level](./thinking.md#effort-levels) from that point, on Fable 5.1, Mythos 5.1, Opus 5.5, Opus 5, Sonnet 5.5 and Haiku 5.5.
+- **Effort per message** (`mid-conversation-output-config-2026-07-01`): `['role' => 'system', 'content' => [], 'output_config' => ['effort' => 'low']]` changes the [effort level](./thinking.md#effort-levels) from that point, on Opus 5 and every model from Claude 5.1 on.
 - **Tool changes** (`mid-conversation-tool-changes-2026-07-01` for changes by reference, which is also the header on Bedrock and Google Cloud; `inline-tools-2026-09-15` on the Claude API covers those and inline definitions): `tool_addition` and `tool_removal` blocks add or remove tools without editing `tools`, which would break the cache. They aren't accepted right after a paused `assistant` turn:
 
 ```php
@@ -213,7 +213,7 @@ Claude can read images in the same request as text. Instead of a string, pass an
 $imagePath = '/path/to/photo.jpg';
 
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         [
@@ -263,7 +263,7 @@ Pass a `metadata` object with a `user_id` to associate each request with a user 
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'metadata' => [
         'user_id' => $user->uuid,
@@ -297,7 +297,7 @@ $response = $client->messages()->create([
 ]);
 ```
 
-Sampling parameters are on their way out. Claude Fable 5.1, Mythos 5.1, Fable 5, Mythos 5, Opus 5.5, Opus 5, Opus 4.8, Opus 4.7, Sonnet 5.5, Sonnet 5 and Haiku 5.5 return a 400 for any non-default `temperature`, `top_p` or `top_k`, and for `temperature` and `top_p` sent together. Older models accept them while thinking is off, though Sonnet 4.5 and Haiku 4.5 reject `temperature` and `top_p` sent together. Under API version `2026-10-21` (see [Configuration](../reference/configuration.md#api-version)), all three are rejected on every model.
+Sampling parameters are on their way out. Every Claude 5 model, Opus 4.8 and Opus 4.7 return a 400 for any non-default `temperature`, `top_p` or `top_k`, and for `temperature` and `top_p` sent together. Older models accept them while thinking is off, though Sonnet 4.5 and Haiku 4.5 reject `temperature` and `top_p` sent together. Under API version `2026-10-21` (see [Configuration](../reference/configuration.md#api-version)), all three are rejected on every model.
 
 ## Stop sequences
 
@@ -305,7 +305,7 @@ You can tell Claude to stop generating when it produces a specific string:
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'stop_sequences' => ['```'],
     'messages' => [
@@ -325,7 +325,7 @@ When safety classifiers intervene mid-generation, the API returns `stop_reason: 
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => $userPrompt],
@@ -355,7 +355,7 @@ Sending the same conversation to the same model again usually gets another refus
 
 ### Falling back to another model
 
-On Claude Fable 5 and Opus 5, the API can retry a refused request on another model instead of handing you the refusal. This is in beta. Pass the `fallbacks` parameter with the matching beta header:
+On every Claude 5 model except Sonnet 5 and Haiku 5.5, the API can retry a refused request on another model instead of handing you the refusal. This is in beta. Pass the `fallbacks` parameter with the matching beta header:
 
 ```php
 $response = $client->messages()->create([
@@ -456,7 +456,7 @@ Long-running turns that hit internal limits come back with `stop_reason: 'pause_
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 8192,
     'messages' => $messages,
 ]);
@@ -468,7 +468,7 @@ while ($response->stop_reason === 'pause_turn') {
     ];
 
     $response = $client->messages()->create([
-        'model' => 'claude-sonnet-5-5',
+        'model' => 'claude-sonnet-5-6',
         'max_tokens' => 8192,
         'messages' => $messages,
     ]);
@@ -497,7 +497,7 @@ The `compact-2026-01-12` beta compacts automatically once the input passes a tok
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 4096,
     'betas' => ['compact-2026-01-12'],
     'context_management' => [
@@ -530,7 +530,7 @@ The `compact-2026-09-04` beta compacts when you ask. Send the conversation with 
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 4096,
     'betas' => ['compact-2026-09-04'],
     'compaction' => ['type' => 'summarize'],
@@ -565,14 +565,14 @@ If your prompt cache hit rate drops and you don't know why, cache diagnostics te
 
 ```php
 $first = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'diagnostics' => ['previous_message_id' => null], // opt in on the first turn
     'messages' => $messages,
 ]);
 
 $second = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'diagnostics' => ['previous_message_id' => $first->id],
     'messages' => $updatedMessages,
@@ -588,7 +588,7 @@ When streaming, `diagnostics` arrives on the `message_start` event's message obj
 
 ## Fast mode
 
-Claude Opus 5.5 can answer faster at a higher price with `speed` set to `fast`. It's generally available on that model, with no beta header:
+Claude Fable 5.2 and Opus 5.5 can answer faster at a higher price with `speed` set to `fast`, with no beta header. Opus 5.6 has it on Google Cloud only:
 
 ```php
 $response = $client->messages()->create([
@@ -601,7 +601,7 @@ $response = $client->messages()->create([
 $response->usage->speed; // 'fast'
 ```
 
-On Claude Opus 5 and Opus 4.8 it's a research preview behind the `fast-mode-2026-02-01` header, on the Claude API only. Opus 4.6 accepts the header but answers at standard speed, which `usage->speed` reports as `'standard'`. Fast requests have their own rate limits, read through [`meta()`](../reference/meta-information.md#fast-mode-limits); when they run out you get a 429 or a 529 rather than a slower answer, so retry without `speed` if you'd rather wait less. Fast mode isn't available with Message Batches or Priority Tier.
+On Claude Opus 5 it's a research preview behind the `fast-mode-2026-02-01` header, on the Claude API only, and Opus 4.8 returns an error for it. Opus 4.6 accepts the header but answers at standard speed, which `usage->speed` reports as `'standard'`. Fast requests have their own rate limits, read through [`meta()`](../reference/meta-information.md#fast-mode-limits); when they run out you get a 429 or a 529 rather than a slower answer, so retry without `speed` if you'd rather wait less. Fast mode isn't available with Message Batches or Priority Tier.
 
 ---
 

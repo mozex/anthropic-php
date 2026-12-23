@@ -14,7 +14,7 @@ use Anthropic\Exceptions\ErrorException;
 
 try {
     $response = $client->messages()->create([
-        'model' => 'claude-sonnet-5-5',
+        'model' => 'claude-sonnet-5-6',
         'max_tokens' => 1024,
         'messages' => [
             ['role' => 'user', 'content' => 'Hello'],

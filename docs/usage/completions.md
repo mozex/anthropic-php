@@ -53,7 +53,7 @@ A completion prompt maps to a single user message, and `max_tokens_to_sample` be
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 100,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello, Claude'],

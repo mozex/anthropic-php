@@ -22,7 +22,7 @@ $client = new ClientFake([
 ]);
 
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
@@ -150,7 +150,7 @@ $client = new ClientFake([
 ]);
 
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Write a long story.'],
@@ -174,7 +174,7 @@ $client = new ClientFake([
 ]);
 
 $stream = $client->messages()->createStreamed([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
@@ -312,7 +312,7 @@ $client->assertSent(Messages::class);
 // Assert with a callback for specific parameters
 $client->assertSent(Messages::class, function (string $method, array $parameters): bool {
     return $method === 'create'
-        && $parameters['model'] === 'claude-sonnet-5-5';
+        && $parameters['model'] === 'claude-sonnet-5-6';
 });
 
 // Assert a specific number of requests
@@ -331,7 +331,7 @@ $client->assertNotSent(Batches::class);
 
 // With a callback: assert no request matched this condition
 $client->assertNotSent(Messages::class, function (string $method, array $parameters): bool {
-    return $parameters['model'] === 'claude-opus-5-5';
+    return $parameters['model'] === 'claude-opus-5-6';
 });
 
 // With a number: assert the resource wasn't called exactly that many times

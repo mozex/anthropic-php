@@ -58,7 +58,7 @@ Once you have an `id`, drop it into a content block. For a PDF or text file, tha
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'messages' => [
         [

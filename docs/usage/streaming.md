@@ -11,7 +11,7 @@ Use `createStreamed()` instead of `create()`. The parameters are the same:
 
 ```php
 $stream = $client->messages()->createStreamed([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
@@ -117,7 +117,7 @@ Here's a practical example that prints text as it arrives:
 
 ```php
 $stream = $client->messages()->createStreamed([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Tell me a short story.'],
@@ -145,7 +145,7 @@ Here's what a complete streamed text response looks like when you call `toArray(
         'type' => 'message',
         'role' => 'assistant',
         'content' => [],
-        'model' => 'claude-sonnet-5-5',
+        'model' => 'claude-sonnet-5-6',
         'stop_reason' => null,
         'stop_sequence' => null,
     ],
@@ -199,7 +199,7 @@ When Claude calls a tool during streaming, you'll see `tool_use` content blocks 
 
 ```php
 $stream = $client->messages()->createStreamed([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => [
         [
@@ -261,7 +261,7 @@ When [extended thinking](./thinking.md) is enabled, the stream includes `thinkin
 
 ```php
 $stream = $client->messages()->createStreamed([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'thinking' => [
         'type' => 'adaptive',
@@ -383,7 +383,7 @@ $client = Anthropic::factory()
     ->withStreamCompletionHandler(function (StreamResponse $stream) {
         $usage = $stream->usage();   // ['input_tokens' => 25, 'output_tokens' => 15]
 
-        $stream->model();            // 'claude-sonnet-5-5'
+        $stream->model();            // 'claude-sonnet-5-6'
         $stream->completed();        // true when it was read to its message_stop
         $stream->durationMs();       // from the response's headers until now
         $stream->meta()->requestId;  // 'req_018EeWyXxfu5pfWkrYcMdjWG'
@@ -399,7 +399,7 @@ You can access rate limit headers and request metadata on the stream object itse
 
 ```php
 $stream = $client->messages()->createStreamed([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],

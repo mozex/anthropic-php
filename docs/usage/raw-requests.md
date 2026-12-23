@@ -21,7 +21,7 @@ For `GET` and `DELETE`, the parameters go in the query string, with a list sent 
 
 ```php
 $response = $client->request('POST', 'messages/count_tokens', [
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'messages' => [
         ['role' => 'user', 'content' => 'Hello, world'],
     ],

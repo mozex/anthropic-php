@@ -13,7 +13,7 @@ Web search lets Claude search the internet and cite sources in its response. Add
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => [
         ['type' => 'web_search_20250305', 'name' => 'web_search'],
@@ -100,7 +100,7 @@ Code execution gives Claude a sandboxed environment where it can write and run c
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 4096,
     'tools' => [
         ['type' => 'code_execution_20250825', 'name' => 'code_execution'],
@@ -141,7 +141,7 @@ To reuse the same container in a follow-up request, pass the container ID as a t
 
 ```php
 $followUp = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 4096,
     'container' => $response->container['id'],
     'tools' => [
@@ -204,7 +204,7 @@ Run the tool as you would a direct call, and answer before the pending call time
 
 ```php
 $followUp = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 4096,
     'container' => $response->container['id'],
     'tools' => $tools,
@@ -258,7 +258,7 @@ You can mix server tools and your own custom tools in the same request:
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 4096,
     'tools' => [
         // Server tool
@@ -291,7 +291,7 @@ The MCP connector lets the API call tools on a remote MCP server for you, with n
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'betas' => ['mcp-client-2025-11-20'],
     'mcp_servers' => [
@@ -321,7 +321,7 @@ use Anthropic\Tools\Mcp\McpServer;
 $server = new McpServer('https://example-server.modelcontextprotocol.io/sse', 'example-mcp', $token);
 
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'betas' => [McpServer::BETA],
     'mcp_servers' => [$server->toArray()],
@@ -367,14 +367,14 @@ The advisor tool lets the model you call consult a stronger model mid-answer. It
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 4096,
     'betas' => ['advisor-tool-2026-03-01'],
     'tools' => [
         [
             'type' => 'advisor_20260301',
             'name' => 'advisor',
-            'model' => 'claude-opus-5-5',
+            'model' => 'claude-opus-5-6',
             'max_uses' => 3,
         ],
     ],

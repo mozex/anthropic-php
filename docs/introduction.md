@@ -39,7 +39,7 @@ Create a client with your API key and send a message:
 $client = Anthropic::client('your-api-key');
 
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
@@ -53,7 +53,7 @@ That's the simplest case. The `create` method returns a `CreateResponse` object 
 
 ```php
 $response->id;          // 'msg_01BSy0WCV7QR2adFBauynAX7'
-$response->model;       // 'claude-sonnet-5-5'
+$response->model;       // 'claude-sonnet-5-6'
 $response->stop_reason; // 'end_turn'
 $response->usage->inputTokens;  // 10
 $response->usage->outputTokens; // 19

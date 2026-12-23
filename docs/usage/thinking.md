@@ -13,7 +13,7 @@ Adaptive thinking is the default on every Claude 5 model, and you opt into it on
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'thinking' => [
         'type' => 'adaptive',
@@ -54,7 +54,7 @@ Three content block types can appear:
 
 Control how thinking content appears in responses with the `display` option. The default depends on the model: `omitted` on every Claude 5 model, Opus 4.8 and Opus 4.7, and `summarized` on Opus 4.6, Sonnet 4.6 and earlier.
 
-**Summarized**: Thinking blocks contain a summary of Claude's reasoning.
+**Summarized**: Thinking blocks contain a summary of Claude's reasoning. On Opus 5.6 and Sonnet 5.6, a stream sends each block's summary once the reasoning in that block has ended, so show the user something else while Claude thinks.
 
 ```php
 'thinking' => [
@@ -67,7 +67,7 @@ Control how thinking content appears in responses with the `display` option. The
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 16000,
     'thinking' => [
         'type' => 'adaptive',
@@ -84,11 +84,11 @@ $response->content[0]->signature; // 'EosnCkYICxIMMb3LzNrMu...' (always present)
 $response->content[1]->text;      // 'The answer is 12,231.'
 ```
 
-**Updates** (beta): Short progress notes before tool calls, on Fable 5.1, Mythos 5.1, Fable 5, Opus 5.5 and Sonnet 5.5:
+**Updates** (beta): Short progress notes before tool calls, on Fable 5 and on every Fable, Mythos, Opus and Sonnet model from Claude 5.1 on:
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'betas' => ['thinking-display-updates-2026-08-18'],
     'thinking' => [
@@ -110,7 +110,7 @@ Use `output_config.effort` to guide how much the model thinks. Lower effort mean
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'thinking' => [
         'type' => 'adaptive',
@@ -132,7 +132,7 @@ $response = $client->messages()->create([
 | `medium` | Moderate thinking. May skip for simple queries. | Balanced speed and quality |
 | `low` | Minimal thinking. Skips entirely for trivial queries. | Simple questions, high-throughput use cases |
 
-The default depends on the model: `high` on Sonnet 5.5 and Fable 5.1, `medium` on Opus 5.5 and Haiku 5.5. Not every model accepts every level; the [Models API](./models.md#effort-levels) tells you which ones a model takes. With the `mid-conversation-output-config-2026-07-01` beta you can also change effort partway through a conversation, as the [Messages page](./messages.md#mid-conversation-system-messages) shows.
+The default depends on the model: `medium` on Opus 5.6, Sonnet 5.6, Opus 5.5 and Haiku 5.5, `high` on the others, Fable 5.2 and Sonnet 5.5 among them. A level isn't the same amount of thinking on every model, so test it again when you switch. Not every model accepts every level; the [Models API](./models.md#effort-levels) tells you which ones a model takes. With the `mid-conversation-output-config-2026-07-01` beta you can also change effort partway through a conversation, as the [Messages page](./messages.md#mid-conversation-system-messages) shows.
 
 ## Turning thinking off
 
@@ -140,7 +140,7 @@ The models differ here:
 
 | Model | `'type' => 'disabled'` | `'type' => 'enabled'` with `budget_tokens` |
 |-------|------------------------|--------------------------------------------|
-| Fable 5.1, Mythos 5.1, Fable 5, Mythos 5, Opus 5.5 | 400 error | 400 error |
+| Every Fable and Mythos model, Opus 5.6, Opus 5.5, Sonnet 5.6 | 400 error | 400 error |
 | Sonnet 5.5 | 400 error: send `between_tools` | 400 error |
 | Opus 5, Haiku 5.5 | Only at effort `high` or below | 400 error |
 | Sonnet 5, Opus 4.8, Opus 4.7 | Allowed | 400 error |
@@ -203,7 +203,7 @@ Pass the full content array (thinking blocks included) as the assistant's messag
 ```php
 // First turn
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'thinking' => ['type' => 'adaptive'],
     'messages' => [
@@ -213,7 +213,7 @@ $response = $client->messages()->create([
 
 // Second turn: include the full response content (with thinking blocks)
 $followUp = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'thinking' => ['type' => 'adaptive'],
     'messages' => [
@@ -228,11 +228,11 @@ This is why the `signature` field exists even when `display` is set to `'omitted
 
 ### Replayed thinking that the API drops
 
-On Claude Fable 5.1, Mythos 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5, a thinking block is tied to the model and the conversation that produced it. When a replayed block doesn't match (sent to another model, or after the history before it changed), the API can drop it, and the model answers without that reasoning. The `thinking-binding-controls-2026-08-01` beta lets you choose what happens, and reports what it did in `input_transformations`:
+From Claude 5.1 on, a thinking block is tied to the model and the conversation that produced it. A block sent to a model that can't read it is dropped, and that model answers without the reasoning. A block sent back after `system`, `tools` or an earlier message changed gets the request a 400 on Fable 5.2, Mythos 5.2, Mythos 5.1, Opus 5.6 and Sonnet 5.6, and can on the others. The `thinking-binding-controls-2026-08-01` beta lets you choose what happens instead, and reports what it did in `input_transformations`:
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'betas' => ['thinking-binding-controls-2026-08-01'],
     'thinking' => [

@@ -134,14 +134,14 @@ Anthropic's beta features are opt-in via the `anthropic-beta` header. This SDK l
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
     ],
     'betas' => [
         'interleaved-thinking-2025-05-14',
-        'extended-cache-ttl-2025-04-11',
+        'context-management-2025-06-27',
     ],
 ]);
 ```
@@ -157,7 +157,7 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-Global and per-request combine. If you set `anthropic-beta: interleaved-thinking-2025-05-14` globally and pass `betas: ['extended-cache-ttl-2025-04-11']` on one call, that call sends both, de-duplicated.
+Global and per-request combine. If you set `anthropic-beta: interleaved-thinking-2025-05-14` globally and pass `betas: ['context-management-2025-06-27']` on one call, that call sends both, de-duplicated.
 
 Some resources require a specific beta header to work at all. The SDK auto-injects those for you, so you never have to type the version string for the resource you're already using. You only pass `betas` when you want to add additional ones on top.
 
@@ -366,8 +366,8 @@ $tenant = $client->withOptions([
     'headers' => ['X-Request-Source' => 'billing-report'],
 ]);
 
-$tenant->models()->retrieve('claude-sonnet-5-5'); // carries all three
-$client->models()->retrieve('claude-sonnet-5-5'); // carries none of them
+$tenant->models()->retrieve('claude-sonnet-5-6'); // carries all three
+$client->models()->retrieve('claude-sonnet-5-6'); // carries none of them
 ```
 
 | Option | What it sets |

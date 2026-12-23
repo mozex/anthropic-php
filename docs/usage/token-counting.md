@@ -11,7 +11,7 @@ Use `countTokens()` with the same parameters you'd pass to `create()`:
 
 ```php
 $response = $client->messages()->countTokens([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'messages' => [
         ['role' => 'user', 'content' => 'Hello, world'],
     ],
@@ -28,7 +28,7 @@ If your request includes [tools](./tool-use.md), include them in the count. Tool
 
 ```php
 $response = $client->messages()->countTokens([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'tools' => [
         [
             'name' => 'get_weather',
@@ -56,7 +56,7 @@ System messages also contribute to the count:
 
 ```php
 $response = $client->messages()->countTokens([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'system' => 'You are a helpful PHP expert.',
     'messages' => [
         ['role' => 'user', 'content' => 'Explain generators.'],
@@ -70,7 +70,7 @@ With the context editing beta, the count reflects the edits the API would apply,
 
 ```php
 $response = $client->messages()->countTokens([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'betas' => ['context-management-2025-06-27'],
     'context_management' => [
         'edits' => [
@@ -92,7 +92,7 @@ $response->contextManagement; // ['original_input_tokens' => 70000]
 
 ```php
 $parameters = [
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => $conversationHistory,
 ];
@@ -118,11 +118,11 @@ $response = $client->messages()->create($parameters);
 
 It only cuts before a user turn that answers no tool call, so every `tool_use` keeps its `tool_result` and the conversation still starts with the user. The system prompt, the tools and every other parameter stay as they were, but a `role: system` message among the dropped turns goes with them, so keep lasting instructions in `system`. A request that already fits comes back unchanged after one count; otherwise it counts a few more times, halving its way to a cut that fits. When even the last turn it can start from is over the limit, it throws `Anthropic\Exceptions\InvalidArgumentException` with the request's count from that turn, system prompt and tools included.
 
-Thinking blocks need one more setting. Each kept turn's thinking was produced while the dropped turns were still there, and Claude 5.1 models reject such blocks with a 400 unless you tell the API to drop them, with the `thinking-binding-controls-2026-08-01` beta:
+Thinking blocks need one more setting. Each kept turn's thinking was produced while the dropped turns were still there, and models from Claude 5.1 on can reject such blocks with a 400 (Opus 5.6 and Sonnet 5.6 always do) unless you tell the API to drop them, with the `thinking-binding-controls-2026-08-01` beta:
 
 ```php
 $parameters = $client->messages()->trimToFit([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'betas' => ['thinking-binding-controls-2026-08-01'],
     'thinking' => ['type' => 'adaptive', 'block_binding' => ['prefix_mismatch_behavior' => 'drop_block']],
