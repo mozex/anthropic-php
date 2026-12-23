@@ -143,6 +143,15 @@ test('a stream silent for longer than the timeout goes on, and one silent for tw
     ],
 ]);
 
+test('a download that goes silent throws the timeout, and one whose connection broke what the HTTP client said', function () {
+    $download = fn (bool $timesOut): StreamInterface => Anthropic::factory()->withApiKey('foo')
+        ->withStreamHandler(fn (): ResponseInterface => new Response(200, ['Content-Type' => 'application/pdf'], stallingBody(['%PDF', null], $timesOut)))->make()
+        ->files()->downloadStream('file_011CNha8iCJcU1wXNR6q4V8w');
+
+    expect(fn () => $download(true)->getContents())->toThrow(TimeoutException::class, 'The download timed out')
+        ->and(fn () => $download(false)->getContents())->toThrow(RuntimeException::class, 'Unable to read from stream');
+});
+
 test('a Bedrock stream that goes silent throws the timeout, not an error of the API', function () {
     $body = stallingBody([bedrockEventStream(liveStreamEvents()[0]), null, null], timesOut: true);
     $stream = Anthropic::factory()->withPlatform(new Bedrock(apiKey: 'bedrock-token', region: 'us-east-1'))

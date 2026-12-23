@@ -116,11 +116,11 @@ public function userProfiles(): UserProfilesContract;
 
 `parse()` throws a `StructuredOutputException` before it reads the reply when `stop_reason` is `schema_enforcement_failed` (new on models later than Claude 5.5: the output never matched the schema), `pause_turn`, or `model_context_window_exceeded`, whose `reason` is `max_tokens`. The last two used to be parsed, and mostly ended as `no_json`. Code that matches on `reason` may want an arm for the two new values, `schema_enforcement_failed` and `pause_turn`.
 
-### A Stream That Goes Silent Throws TimeoutException
+### A Stream Or A Download That Goes Silent Throws TimeoutException
 
 **Likelihood Of Impact: Low**
 
-A stream that sends nothing for twice the HTTP client's timeout throws `Anthropic\Exceptions\TimeoutException` out of your loop, as a request that times out does. It used to throw the HTTP client's own `RuntimeException` ("Unable to read from stream"), and on Amazon Bedrock an `InternalServerException`, as if the API had failed. `TimeoutException` isn't a `RuntimeException`, so a `catch` for that around a stream needs `TransporterException` beside it.
+A stream that sends nothing for twice the HTTP client's timeout throws `Anthropic\Exceptions\TimeoutException` out of your loop, as a request that times out does, and so does a `downloadStream()` that sends nothing for the timeout. Both used to throw the HTTP client's own `RuntimeException` ("Unable to read from stream"), and on Amazon Bedrock an `InternalServerException`, as if the API had failed. `TimeoutException` isn't a `RuntimeException`, so a `catch` for that around either needs `TransporterException` beside it.
 
 ### Streamed Requests Don't Follow Redirects
 

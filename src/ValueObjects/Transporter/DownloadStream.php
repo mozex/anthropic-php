@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\ValueObjects\Transporter;
 
+use Anthropic\Exceptions\TimeoutException;
 use Anthropic\Exceptions\TransporterException;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -35,11 +36,18 @@ class DownloadStream implements StreamInterface
     }
 
     /**
-     * @throws TransporterException when the body ended before its whole length
+     * @throws TransporterException when the body ended before its whole length, a TimeoutException when it went silent
      */
     public function read(int $length): string
     {
-        $bytes = $this->body->read($length);
+        try {
+            $bytes = $this->body->read($length);
+        } catch (RuntimeException $exception) {
+            throw $this->body->getMetadata('timed_out') === true
+                ? new TimeoutException(new class('The download timed out: nothing arrived for the HTTP client\'s timeout.', 0, $exception) extends RuntimeException implements ClientExceptionInterface {})
+                : $exception;
+        }
+
         $this->position += strlen($bytes);
 
         if ($this->body->eof() && $this->isShort()) {

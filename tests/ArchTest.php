@@ -149,6 +149,7 @@ arch('value objects')->expect('Anthropic\ValueObjects')->toOnlyUse([
     'Psr\Http\Message\ResponseInterface',
     'Psr\Http\Client\ClientExceptionInterface',
     'Anthropic\Exceptions\TransporterException',
+    'Anthropic\Exceptions\TimeoutException',
     'Anthropic\Enums',
     'Anthropic\Contracts',
     'Anthropic\Exceptions\InvalidArgumentException',

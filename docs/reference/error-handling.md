@@ -175,7 +175,7 @@ For more on rate limits, see [Meta Information](./meta-information.md), which co
 When the HTTP request itself fails and no response comes back, the client throws `Anthropic\Exceptions\TransporterException`, or one of its subclasses:
 
 - `ConnectionException`: the HTTP client reports a network failure, such as DNS resolution, a refused or reset connection, or a failed TLS handshake.
-- `TimeoutException`, a `ConnectionException` too: the HTTP client gave up waiting, on the connection or the response, or a stream sent nothing for twice the timeout. A stream throws it out of your loop.
+- `TimeoutException`, a `ConnectionException` too: the HTTP client gave up waiting on the connection or the response, a stream sent nothing for twice the timeout, or a `downloadStream()` nothing for the timeout. A stream throws it out of your loop.
 
 ```php
 use Anthropic\Exceptions\TimeoutException;
