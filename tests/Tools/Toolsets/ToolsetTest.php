@@ -288,7 +288,7 @@ test('a toolset\'s later calls wait after one that failed, though the hook that 
         {
             $this->ran[] = 'left_click';
 
-            return strlen(...$input['modifiers'] ?? ['a', 'b']) > 0 ? null : null;
+            return (fn (int $x): string => "{$x}")(...$input['coordinate_names'] ?? ['left']);
         }
 
         protected function type(ToolsetCall $call, array $input): ?string
@@ -328,7 +328,7 @@ test('a toolset\'s later calls wait after one that failed, though the hook that 
 
     expect($computer->ran)->toBe(['left_click'])
         // an engine error's text, without where PHP says it was called
-        ->and($answers[0]['content'][0]['text'])->toContain('strlen() expects exactly 1 argument')->not->toContain('.php')
+        ->and($answers[0]['content'][0]['text'])->toContain('must be of type int, string given')->not->toContain('.php')
         ->and($answers[1]['content'])->toBe('Not executed: an earlier computer action in this turn failed.');
 });
 

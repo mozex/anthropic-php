@@ -180,7 +180,7 @@ abstract class BaseToolRunner implements IteratorAggregate
     private array $pushedByCalls = [];
 
     /**
-     * Whether a call of the current reply replaced the messages as it ran, which leaves its results no place.
+     * Whether a call replaced the messages as it ran, so its turn's results go only where the new ones still end in it.
      */
     private bool $replacedByCall = false;
 
@@ -305,9 +305,13 @@ abstract class BaseToolRunner implements IteratorAggregate
             $this->takeBackRefusedRun();
 
             // what the calls pushed and no request took yet goes on the history, for your own thread's next turn, unless it
-            // ends where only results can follow
-            if ($this->afterResults !== [] && ! $this->takesResultsAlone() && ! $this->endsOnCalls()) {
-                $this->add($this->afterResults);
+            // ends where only results can follow, or the caller left while handling a turn it had taken over
+            if ($this->messagesWithoutReply === null || ! $this->changedByCaller()) {
+                $this->messagesWithoutReply = null;
+
+                if ($this->afterResults !== [] && ! $this->takesResultsAlone() && $this->lastCalls() === []) {
+                    $this->add($this->afterResults);
+                }
             }
         }
     }
@@ -432,14 +436,12 @@ abstract class BaseToolRunner implements IteratorAggregate
             $this->thread?->setMessages($callerMessages);
 
             $history = $this->history();
+            // one that generateToolResponse() ran and that replaced the messages did so before this history
+            $this->replacedByCall = false;
             $answer = $this->answer(end($history) ?: null);
 
             if ($answer !== null) {
-                if (! $this->replacedByCall) {
-                    $this->messages[] = $answer;
-                    $this->thread?->append($answer);
-                    $this->resultsAreIn($answer['content']);
-                }
+                $this->addResults($answer);
             } elseif (! $this->changedByCaller()) {
                 $final = $message;
 
@@ -537,7 +539,7 @@ abstract class BaseToolRunner implements IteratorAggregate
      * too. A new `tools` list also resets which tools the runner
      * answers to it, dropping what `addTools()` and `removeTools()` changed. Called while a reply is handled, it marks
      * the history as the caller's, so the runner appends nothing for that turn; from a tool as it runs, only with other
-     * `messages`, which then leave the turn's results out. On a thread, `system` and `tools` can't
+     * `messages`, and then its turn's results go only if those end in the calls they answer. On a thread, `system` and `tools` can't
      * change during a run: run with `thread: false` for that.
      *
      * @param  array<string, mixed>|Closure(array<string, mixed>): array<string, mixed>  $parameters
@@ -875,16 +877,38 @@ abstract class BaseToolRunner implements IteratorAggregate
             return false;
         }
 
-        // a call that replaced the messages as it ran left the results no place
-        if (! $this->replacedByCall) {
-            // read again, since a tool can append to the thread while it runs
-            $messages = $thread->messages();
-            array_splice($messages, $next, 0, [$answer]);
-            $thread->setMessages($messages);
-            $this->resultsAreIn($answer['content']);
+        if ($this->replacedByCall) {
+            $this->addResults($answer);
+
+            return true;
         }
 
+        // read again, since a tool can append to the thread while it runs
+        $messages = $thread->messages();
+        array_splice($messages, $next, 0, [$answer]);
+        $thread->setMessages($messages);
+        $this->resultsAreIn($answer['content']);
+
         return true;
+    }
+
+    /**
+     * Adds a turn's results to the end of the history. When a call replaced the messages as it ran, only the results of the
+     * calls the new ones end in go: any other would answer nothing.
+     *
+     * @param  array{role: 'user', content: list<array<string, mixed>>}  $answer
+     */
+    private function addResults(array $answer): void
+    {
+        if ($this->replacedByCall) {
+            $ids = array_column($this->lastCalls(), 'id');
+            $answer['content'] = array_values(array_filter($answer['content'], fn (array $result): bool => in_array($result['tool_use_id'] ?? null, $ids, true)));
+        }
+
+        if ($answer['content'] !== []) {
+            $this->add([$answer]);
+            $this->resultsAreIn($answer['content']);
+        }
     }
 
     /**
@@ -909,15 +933,17 @@ abstract class BaseToolRunner implements IteratorAggregate
     }
 
     /**
-     * Whether the history ends in a turn whose calls nobody answered yet, which takes nothing but their results.
+     * The calls the history ends in, which nobody answered yet and which take nothing but their results.
+     *
+     * @return list<array<array-key, mixed>>
      */
-    private function endsOnCalls(): bool
+    private function lastCalls(): array
     {
         $history = $this->history();
         $last = end($history);
         $content = $last instanceof CreateResponse ? $last->content : (is_array($last) && ($last['role'] ?? null) === 'assistant' ? $last['content'] ?? null : null);
 
-        return is_array($content) && self::toolCalls($content) !== [];
+        return is_array($content) ? self::toolCalls($content) : [];
     }
 
     /**
@@ -1414,14 +1440,14 @@ abstract class BaseToolRunner implements IteratorAggregate
 
     /**
      * The compaction to send now that the run ended on this reply: none when it ends with tool calls never run, since
-     * the API can't compact a conversation whose last turn has an unanswered call (a discarded reply's aren't in it), nor
-     * when a refused run taken back leaves no history.
+     * the API can't compact a conversation whose last turn has an unanswered call (a discarded reply's aren't in it, and a
+     * thread leaves out a server tool's that was cut off), nor when a refused run taken back leaves no history.
      *
      * @return array<string, mixed>|null
      */
     private function pendingCompactionAfter(CreateResponse $final): ?array
     {
-        if ((! MessageThread::discards($final) && self::toolCalls($final->content) !== []) || $this->history() === []) {
+        if ((! MessageThread::discards($final) && self::toolCalls($final->content) !== []) || $this->history() === [] || ($this->thread === null && $this->takesResultsAlone())) {
             $this->pendingCompaction = null;
         }
 

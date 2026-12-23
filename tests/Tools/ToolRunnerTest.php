@@ -191,14 +191,19 @@ test('a push made for results the caller sends goes after them, one whose result
         ->and(runnerSent($fake)[1]['messages'][1]['content'])->toBe('Never mind.');
 });
 
-test('a push still waiting as the run ends stays in the history, after the last reply', function () {
+test('a push still waiting as the run ends stays in the history, after the last reply', function (bool $leaves) {
     $runner = null;
     // composed: the programmatic tool calling page's call, answered at once
     $call = [...Blocks::toolUse('get_weather', ['location' => 'Paris']), 'caller' => ['type' => 'code_execution_20260120', 'tool_id' => 'srvtoolu_014hJH82Qum7Td6UV8gDXThB']];
     $fake = new ClientFake([runnerReply([Blocks::serverToolUse(['code' => 'print(1)'], 'code_execution'), $call]), runnerAnswer()]);
     $thread = $fake->messages()->thread(runnerParameters());
     $runner = $fake->messages()->toolRunner([], [pushingWeather($runner)], thread: $thread);
-    $runner->runUntilDone();
+
+    foreach ($runner as $reply) {
+        if ($leaves && $reply->stop_reason === 'end_turn') {
+            break;
+        }
+    }
 
     expect($thread->messages())->toHaveCount(5)
         ->and($thread->messages()[4]['content'])->toBe('The forecast is attached.');
@@ -211,7 +216,7 @@ test('a push still waiting as the run ends stays in the history, after the last 
 
     expect($thread->messages())->toHaveCount(3)
         ->and($thread->messages()[2]['content'][0]['type'])->toBe('tool_result');
-});
+})->with(['read to its end' => false, 'left at the last reply' => true]);
 
 test('what a refused model\'s call pushed goes nowhere, though the fallback model\'s results go', function () {
     $runner = null;
@@ -243,6 +248,62 @@ test('a tool that replaces the messages as it runs takes the turn over, its resu
 
     expect(runnerSent($fake)[1]['messages'])->toBe([['role' => 'user', 'content' => 'And again']]);
 })->with(['without a thread' => [false, false, false], 'on a thread' => [true, false, false], 'eager' => [true, true, true]]);
+
+test('a tool that shortens the history as it runs still has its turn\'s results sent', function (bool $thread, bool $stream) {
+    $runner = null;
+    $weather = Tool::make('get_weather', function (string $location) use (&$runner): string {
+        $runner->setMessagesParams(function (array $parameters): array {
+            $parameters['messages'][0]['content'] = 'Weather in Paris, and a sum.';
+
+            return $parameters;
+        });
+
+        return '15 degrees';
+    });
+    $queue = [runnerCalls(), runnerAnswer()];
+    $fake = new ClientFake($stream ? array_map(CreateStreamedResponse::fake(...), $queue) : $queue);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$weather, runnerSum()], thread: $thread, stream: $stream);
+    $runner->runUntilDone();
+    $sent = runnerSent($fake)[1]['messages'];
+
+    expect(array_column($sent, 'role'))->toBe(['user', 'assistant', 'user'])
+        ->and($sent[0]['content'])->toBe('Weather in Paris, and a sum.')
+        ->and(array_column($sent[2]['content'], 'content'))->toBe(['15 degrees', '42']);
+})->with([true, false])->with([true, false]);
+
+test('a caller who pushes the reply after its tool replaced the messages has the results sent', function () {
+    $runner = null;
+    $weather = Tool::make('get_weather', function (string $location) use (&$runner): string {
+        $runner->setMessagesParams(['messages' => [['role' => 'user', 'content' => 'And again']]]);
+
+        return '15 degrees';
+    });
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$weather, runnerSum()], thread: false);
+
+    foreach ($runner as $reply) {
+        if ($runner->generateToolResponse() !== null) {
+            $runner->pushMessages($reply);
+        }
+    }
+
+    $sent = runnerSent($fake)[1]['messages'];
+
+    expect(array_column($sent, 'role'))->toBe(['user', 'assistant', 'user'])
+        ->and($sent[2]['content'])->toHaveCount(2);
+});
+
+test('a compaction due after a reply cut off on a server tool isn\'t sent without a thread', function () {
+    // composed: the stop reasons page's max_tokens, with a web search that never ran
+    $fake = new ClientFake([runnerReply([Blocks::text('Let me search.'), Blocks::serverToolUse()], 'max_tokens')]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [], thread: false);
+
+    foreach ($runner as $reply) {
+        $runner->compactBeforeNextTurn();
+    }
+
+    expect($fake->sent(Messages::class))->toHaveCount(1);
+});
 
 test('a call Claude makes in place of a summary never runs', function (bool $stream) {
     $runs = 0;
