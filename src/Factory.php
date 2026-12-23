@@ -6,9 +6,12 @@ namespace Anthropic;
 
 use Anthropic\Credentials\Credentials;
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Middleware\RefusalFallbackMiddleware;
 use Anthropic\Platforms\Platform;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
+use Anthropic\Resumption\AutoResume;
+use Anthropic\Resumption\PausedTurn;
 use Anthropic\Transporters\HttpTransporter;
 use Anthropic\ValueObjects\ApiKey;
 use Anthropic\ValueObjects\Transporter\BaseUri;
@@ -31,7 +34,7 @@ class Factory
     /**
      * The keys withConfig() takes.
      */
-    private const CONFIG_KEYS = ['api_key', 'auth_token', 'workspace_id', 'api_version', 'base_url', 'base_uri', 'betas', 'timeout', 'connect_timeout', 'max_retries', 'middleware', 'http_client', 'headers'];
+    private const CONFIG_KEYS = ['api_key', 'auth_token', 'workspace_id', 'api_version', 'base_url', 'base_uri', 'betas', 'timeout', 'connect_timeout', 'max_retries', 'max_resumes', 'middleware', 'http_client', 'headers'];
 
     /**
      * The API key for the requests.
@@ -56,6 +59,13 @@ class Factory
     private int|float|null $connectTimeout = null;
 
     private int $maxRetries = 0;
+
+    private ?AutoResume $autoResume = null;
+
+    /**
+     * Whether a middleware falls back on refusals itself, which can't be combined with resuming.
+     */
+    private bool $fallsBackOnRefusals = false;
 
     /**
      * @var list<Closure(RequestInterface, Closure(RequestInterface): ResponseInterface): ResponseInterface>
@@ -249,6 +259,27 @@ class Factory
     }
 
     /**
+     * Finishes the Messages turns that stop early (Resumable Messages, beta): when a response stops at `max_tokens`, at
+     * the server timeout or with `pause_turn`, and the API gives a token to resume it, the client sends the request that
+     * carries it on, and the call gives one reply, streamed or not, with the usage of every request. The API bills each
+     * of them, so it takes a limit: the most times one turn is resumed, a check asked before each resume, or both. A turn
+     * that reaches it, or gets no token, comes back as it is.
+     *
+     * A resuming request has the client's own retries (`withMaxRetries()`); one that fails for good throws its error, and
+     * the turn is lost: the check sees each paused turn before that, so it can save it. `max_tokens` and the timeouts are
+     * each request's. It leaves out one call with `resumption: ['type' => 'disabled']`, a request with a `thread`, token
+     * counts and batches, and can't be combined with `RefusalFallbackMiddleware`.
+     *
+     * @param  (callable(PausedTurn): bool)|null  $shouldResume
+     */
+    public function withAutoResume(?int $maxResumes = null, ?callable $shouldResume = null): self
+    {
+        $this->autoResume = new AutoResume($maxResumes, $shouldResume === null ? null : $shouldResume(...));
+
+        return $this;
+    }
+
+    /**
      * Authenticates with OAuth credentials rather than a key or a token: workload identity federation, a profile, or a
      * token provider of your own (`Credentials::workloadIdentity()`, `fromProfile()`, `fromEnvironment()`, `token()`).
      * Each attempt fetches its token then, and a 401 is sent once more with another, when there is one. A key or a token
@@ -284,6 +315,7 @@ class Factory
     public function withMiddleware(callable $middleware): self
     {
         $this->middleware[] = $middleware(...);
+        $this->fallsBackOnRefusals = $this->fallsBackOnRefusals || $middleware instanceof RefusalFallbackMiddleware;
 
         return $this;
     }
@@ -348,9 +380,10 @@ class Factory
      * Applies a configuration array, as a framework's config file holds one: `api_key`, `auth_token` (used only
      * without a key: one credential, as in the official SDKs), `workspace_id`, `api_version`, `base_url` (the official
      * SDKs' `ANTHROPIC_BASE_URL`, without `/v1`) or `base_uri` (the full API root), `betas` (a list or a comma-separated
-     * string, sent as `anthropic-beta`), `timeout` and `connect_timeout` (seconds), `max_retries`, `middleware` (one
-     * callable or a list), `http_client` and `headers` (applied last). A null, false or blank value keeps the default
-     * (so `getenv()` of an unset variable does), and so does a timeout of 0. A credential replaces the one set before;
+     * string, sent as `anthropic-beta`), `timeout` and `connect_timeout` (seconds), `max_retries`, `max_resumes` (the
+     * limit of `withAutoResume()`), `middleware` (one callable or a list), `http_client` and `headers` (applied last). A
+     * null, false or blank value keeps the default (so `getenv()` of an unset variable does), and so does 0 for a timeout
+     * or `max_resumes`. A credential replaces the one set before;
      * an unknown key, a value of the wrong type, both base keys together and a timeout beside an `http_client` throw,
      * before anything is applied.
      *
@@ -385,7 +418,8 @@ class Factory
         $betas = self::configBetas($config['betas'] ?? null);
         $timeout = self::configSeconds($config['timeout'] ?? null, 'timeout');
         $connectTimeout = self::configSeconds($config['connect_timeout'] ?? null, 'connect_timeout');
-        $maxRetries = self::configRetries($config['max_retries'] ?? null);
+        $maxRetries = self::configCount($config['max_retries'] ?? null, 'max_retries');
+        $maxResumes = self::configCount($config['max_resumes'] ?? null, 'max_resumes');
         $middleware = self::configMiddleware($config['middleware'] ?? null);
         $headers = self::configHeaders($config['headers'] ?? null);
         $httpClient = $config['http_client'] ?? null;
@@ -437,6 +471,10 @@ class Factory
 
         if ($maxRetries !== null) {
             $this->withMaxRetries($maxRetries);
+        }
+
+        if ($maxResumes !== null && $maxResumes > 0) {
+            $this->withAutoResume($maxResumes);
         }
 
         foreach ($middleware as $entry) {
@@ -515,23 +553,23 @@ class Factory
     }
 
     /**
-     * The retry count: a whole number of 0 or more, or null for none.
+     * A count: a whole number of 0 or more, or null for none.
      */
-    private static function configRetries(mixed $retries): ?int
+    private static function configCount(mixed $count, string $key): ?int
     {
-        if ($retries === null) {
+        if ($count === null) {
             return null;
         }
 
-        if (is_int($retries) && $retries >= 0) {
-            return $retries;
+        if (is_int($count) && $count >= 0) {
+            return $count;
         }
 
-        if (is_string($retries) && ctype_digit(trim($retries))) {
-            return (int) trim($retries);
+        if (is_string($count) && ctype_digit(trim($count))) {
+            return (int) trim($count);
         }
 
-        throw new InvalidArgumentException('The [max_retries] config value must be a whole number of 0 or more.');
+        throw new InvalidArgumentException("The [{$key}] config value must be a whole number of 0 or more.");
     }
 
     /**
@@ -611,6 +649,10 @@ class Factory
             throw new InvalidArgumentException('withTimeout() and withConnectTimeout() apply to the HTTP client the factory builds: set the timeouts on the client you passed to withHttpClient() instead.');
         }
 
+        if ($this->autoResume !== null && $this->fallsBackOnRefusals) {
+            throw new InvalidArgumentException('withAutoResume() (`max_resumes` in a config) and RefusalFallbackMiddleware can\'t be combined: send the `fallbacks` parameter for refusals where the API takes it, or leave one of them out.');
+        }
+
         // a platform authenticates its own way, so credentials only reach Anthropic's own API
         $credentials = $this->platform === null ? $this->credentials : null;
 
@@ -670,7 +712,7 @@ class Factory
         $sendAsync = $this->makeStreamHandler($client);
 
         // Timeouts exist only for the Guzzle client built here (make() refuses them beside yours), so only theirs are known.
-        $transporter = new HttpTransporter($client, $baseUri, $headers, $queryParams, $sendAsync, $this->maxRetries, $middleware, $this->logger, $this->retrySleep, $this->timeout, $this->connectTimeout, $this->streamCompletionHandler);
+        $transporter = new HttpTransporter($client, $baseUri, $headers, $queryParams, $sendAsync, $this->maxRetries, $middleware, $this->logger, $this->retrySleep, $this->timeout, $this->connectTimeout, $this->streamCompletionHandler, $this->autoResume);
 
         return new Client($transporter);
     }

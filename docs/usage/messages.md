@@ -488,6 +488,8 @@ while ($response->stop_reason === 'pause_turn') {
 
 You don't need any special parameter to resume, just echo the paused content back in the next turn. If you don't want to resume, leave it as is and treat it like a normal reply.
 
+With [Resumable Messages](./resumption.md) enabled, a paused turn goes on from its token instead, and so does one that stopped at `max_tokens`. The client can do it for you.
+
 ## Inference region
 
 Responses include the geographic region that processed the request:

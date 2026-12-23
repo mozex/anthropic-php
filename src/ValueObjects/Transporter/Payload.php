@@ -222,8 +222,9 @@ class Payload
 
                 $headers = $headers->withContentType($this->contentType, '; boundary='.$streamBuilder->getBoundary());
             } else {
-                // no parameters is an empty object: the API refuses a body that is a list ("got list")
-                $body = $psr17Factory->createStream($this->parameters === [] ? '{}' : json_encode($this->parameters, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
+                // no parameters is an empty object: the API refuses a body that is a list ("got list"). A float stays one
+                // (`1.0`, never `1`), so a tool input goes back as Claude wrote it.
+                $body = $psr17Factory->createStream($this->parameters === [] ? '{}' : json_encode($this->parameters, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION));
             }
         }
 

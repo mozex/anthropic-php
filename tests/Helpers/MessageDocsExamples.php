@@ -557,5 +557,57 @@ function messagesDocsExamples(): array
               "diagnostics": null
             }
             JSON,
+        // https://platform.claude.com/docs/en/build-with-claude/resumption
+        // composed: model, stop_sequence and usage, no docs example
+        'resumable paused response' => <<<'JSON'
+            {
+              "id": "msg_01XFDUDYJgAACzvnptvVoYEL",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-opus-5-6",
+              "content": [{ "type": "thinking", "thinking": "", "signature": "EqQBCgIYAhIM" }],
+              "incomplete_content": [{ "type": "incomplete_text", "text": "An ind", "citations": null }],
+              "stop_reason": "max_tokens",
+              "stop_details": {
+                "type": "max_tokens",
+                "resumption": { "type": "available", "token": "Er0BCkYIBxgC" }
+              },
+              "usage": { "input_tokens": 21, "output_tokens": 32768 }
+            }
+            JSON,
+        // https://platform.claude.com/docs/en/build-with-claude/resumption-refusals
+        // composed: the envelope around stop_details, no docs example
+        'resumable refusal' => <<<'JSON'
+            {
+              "id": "msg_01XFDUDYJgAACzvnptvVoYEL",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-opus-5-6",
+              "content": [],
+              "incomplete_content": [],
+              "stop_reason": "refusal",
+              "stop_details": {
+                "type": "refusal",
+                "category": "cyber",
+                "explanation": "This request was declined because it could enable cyber harm.",
+                "resumption": { "type": "available_on_other_model", "token": "Er0BCkYIBxgC" }
+              },
+              "usage": { "input_tokens": 21, "output_tokens": 4 }
+            }
+            JSON,
+        // composed: no docs example shows a cut call; its fields are the official SDK's
+        'resumable cut tool call' => <<<'JSON'
+            {
+              "id": "msg_01XFDUDYJgAACzvnptvVoYEL",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-opus-5-6",
+              "content": [],
+              "incomplete_content": [{ "type": "incomplete_tool_use", "name": "get_weather", "partial_json": "{\"location\": \"San Fr", "tool_use_id": "toolu_01A09q90qw90lq917835lq9", "toolset_name": null, "caller": { "type": "direct" } }],
+              "stop_reason": "server_timeout",
+              "stop_details": { "type": "server_timeout", "resumption": { "type": "unavailable" } },
+              "usage": { "input_tokens": 21, "output_tokens": 12 }
+            }
+            JSON,
     ];
 }

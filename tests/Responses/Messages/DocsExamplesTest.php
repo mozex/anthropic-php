@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateResponseContentFallbackTrigger;
+use Anthropic\Responses\Messages\CreateResponseIncompleteContent;
 
 function messagesDocsExample(string $name): CreateResponse
 {
@@ -205,4 +206,39 @@ test('server tool results keep their caller', function () {
 
     expect($response->content[0]->caller?->tool_id)->toBe('srvtoolu_abc123')
         ->and($response->toArray()['content'][0])->toBe($attributes);
+});
+
+test('a paused response has its token, and the block it stopped inside apart', function () {
+    $response = messagesDocsExample('resumable paused response');
+
+    expect($response->resumptionToken())->toBe('Er0BCkYIBxgC')
+        ->and($response->stop_details->resumption->type)->toBe('available')
+        ->and($response->incomplete_content)->toHaveCount(1)
+        ->and($response->incomplete_content[0])->toBeInstanceOf(CreateResponseIncompleteContent::class)
+        ->and($response->incomplete_content[0]->type)->toBe('incomplete_text')
+        ->and($response->incomplete_content[0]->text)->toBe('An ind')
+        ->and($response->incomplete_content[0]->citations)->toBeNull()
+        ->and($response['incomplete_content'][0]['text'])->toBe('An ind');
+});
+
+test('only a token this turn can go on with is its resumption token', function () {
+    $refused = messagesDocsExample('resumable refusal');
+    $cut = messagesDocsExample('resumable cut tool call');
+
+    expect($refused->resumptionToken())->toBeNull()
+        ->and($refused->stop_details->resumption->type)->toBe('available_on_other_model')
+        ->and($refused->stop_details->resumption->token)->toBe('Er0BCkYIBxgC')
+        ->and($cut->resumptionToken())->toBeNull()
+        ->and($cut->stop_details->resumption->token)->toBeNull()
+        ->and($cut->incomplete_content[0]->partial_json)->toBe('{"location": "San Fr')
+        ->and($cut->incomplete_content[0]->tool_use_id)->toBe('toolu_01A09q90qw90lq917835lq9')
+        ->and($cut->incomplete_content[0]->caller->type)->toBe('direct');
+});
+
+test('a response from before resumption has neither field, and gains neither', function () {
+    $response = CreateResponse::from(messagesCompletion(), meta());
+
+    expect($response->incomplete_content)->toBeNull()
+        ->and($response->resumptionToken())->toBeNull()
+        ->and($response->toArray())->not->toHaveKey('incomplete_content');
 });

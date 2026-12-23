@@ -104,6 +104,35 @@ $response->content[1]->thinking; // 'Confirmed the retry path never refreshes th
 
 Reasoning blocks stay empty, as with `omitted`; only the progress blocks right before a tool call carry text. An empty `thinking` block means there's nothing to show.
 
+**Titles** (beta): One short line at a time that says what Claude is working on, in place of the summary. They work on Claude 4 and later models, on a stream only: without one, `titles` means `omitted`.
+
+```php
+$stream = $client->messages()->createStreamed([
+    'model' => 'claude-opus-5-6',
+    'max_tokens' => 16000,
+    'betas' => ['thinking-display-titles-2026-12-01'],
+    'thinking' => [
+        'type' => 'adaptive',
+        'display' => 'titles',
+    ],
+    'messages' => [
+        ['role' => 'user', 'content' => 'In five steps, plan a no-downtime move of a 2 TB orders table.'],
+    ],
+]);
+
+$stream->onThinking(function (string $title) {
+    if ($title !== '') {
+        showStatus(trim($title)); // 'Outlining the provisioning and replication setup step.'
+    }
+});
+
+foreach ($stream->text() as $text) {
+    echo $text;
+}
+```
+
+Each title comes whole, in a `thinking_delta` of its own that ends in a newline, so show the latest one. A block can have several or none, and they can stop before the reasoning does: keep an indicator of your own until one arrives. Don't parse them, since their wording can change, and send the blocks back unchanged as with any thinking. An organization set up for HIPAA gets a 400 for the beta.
+
 ## Effort levels
 
 Use `output_config.effort` to guide how much the model thinks. Lower effort means faster responses and fewer tokens, but potentially less thorough reasoning.

@@ -332,7 +332,7 @@ $response = $client->messages()->create([
 ]);
 ```
 
-It throws for a URL that isn't `https://`, a blank token counts as none, and the server never shows its token in a dump (`var_dump()`, `dd()`) or a stack trace. A serialized server keeps it, so one can ride on a queued job; encrypt that job. `McpServer::BETA` is `mcp-client-2025-11-20`; to pin a server's tool list, send `mcp-client-2026-09-15` instead of it. To run an MCP server's tools from your own code instead (a local server, or one the API can't reach), see [tools from an MCP server](./tool-use.md#tools-from-an-mcp-server).
+It throws for a URL that isn't `https://`, a blank token counts as none, and the server never shows its token in a dump (`var_dump()`, `dd()`) or a stack trace. A serialized server keeps it, so one can ride on a queued job; encrypt that job. `McpServer::BETA` is `mcp-client-2025-11-20`; to pin a server's tool list, send `mcp-client-2026-09-15` instead of it, or `McpServer::BETA_WITH_IMAGES`, which pins too. To run an MCP server's tools from your own code instead (a local server, or one the API can't reach), see [tools from an MCP server](./tool-use.md#tools-from-an-mcp-server).
 
 A call and its result come back as two blocks:
 
@@ -360,6 +360,33 @@ $response->content[0]->tools;           // [['name' => 'echo', 'description' => 
 ```
 
 Send the assistant message back unchanged, listing blocks included, and keep sending `mcp-client-2026-09-15` on every request that carries one. To pin a server's tools so the API stops asking it, copy a listing's `tools` into that server's toolset as `'tools' => [...]`.
+
+### Images from a tool
+
+Some MCP tools return images, such as charts or screenshots. With `McpServer::BETA_WITH_IMAGES` (`mcp-client-2026-11-21`) as the request's only `mcp-client` beta, Claude sees them and the result holds them:
+
+```php
+$response = $client->messages()->create([
+    'model' => 'claude-opus-5-6',
+    'max_tokens' => 4096,
+    'betas' => [McpServer::BETA_WITH_IMAGES],
+    'mcp_servers' => [$server->toArray()],
+    'tools' => [$server->toolset()],
+    'messages' => [
+        ['role' => 'user', 'content' => 'Chart our revenue by quarter.'],
+    ],
+]);
+
+foreach ($response->content as $block) {
+    foreach ($block->type === 'mcp_tool_result' && is_array($block->content) ? $block->content : [] as $item) {
+        if ($item['type'] === 'image') {
+            file_put_contents('chart.png', base64_decode($item['source']['data'])); // $item['source']['media_type'] is 'image/png'
+        }
+    }
+}
+```
+
+Keep sending this beta with a conversation that has such an image: any other gets a 400. The API can leave an image out, and puts a `text` block that says so in its place, so check each item's `type`. It always does on Claude 4.7 and earlier models, when the tool reports an error, and on Microsoft Foundry deployments hosted on Azure; zero data retention, customer-managed keys and tool result clearing can have the same effect. An image reaches Claude before your code can look at it, and it can carry instructions meant for Claude, so connect only servers you trust.
 
 ## Advisor tool
 

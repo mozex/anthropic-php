@@ -3,7 +3,7 @@ title: Completions
 weight: 10
 ---
 
-> **Deprecated.** The API now rejects Text Completions requests on current models: a request to `/v1/complete` returns a 400 saying the endpoint has been deprecated and pointing to `/v1/messages`. Use the [Messages API](./messages.md) instead. It supports every current model, multi-turn conversations, tool use, thinking, and the rest of the API's features.
+> **Deprecated.** The API now rejects Text Completions requests on current models: a request to `/v1/complete` returns a 404 (`not_found_error`), whichever of them it names. Use the [Messages API](./messages.md) instead. It supports every current model, multi-turn conversations, tool use, thinking, and the rest of the API's features.
 
 The Completions resource stays in the package for code that still references it. It's marked `@deprecated`, so IDEs and `phpstan/phpstan-deprecation-rules` flag every call to `completions()`. The examples below show its request and response shapes; they use `claude-2.1`, a retired model, and don't run against today's API.
 

@@ -393,3 +393,36 @@ test('the new platforms read their environment variables, and refuse what they c
         ->and(fn () => new Vertex(region: 'global', tokenProvider: fn (): string => 'google-token'))->toThrow(InvalidArgumentException::class, 'GOOGLE_CLOUD_PROJECT')
         ->and(fn () => new Vertex(region: 'global', project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token', credentials: new stdClass))->toThrow(InvalidArgumentException::class, 'not both');
 });
+
+test('a paused turn goes on through Bedrock and Vertex, its blocks sent back as they came', function (Closure $platform, bool $streamed) {
+    // composed: a call whose input an encoder could change, before a text cut at max_tokens
+    $call = ['type' => 'tool_use', 'id' => 'toolu_01', 'name' => 'scale', 'input' => ['ratio' => 1.0, 'options' => new ArrayObject]];
+    $replies = [resumable('max_tokens', [$call, ['type' => 'text', 'text' => 'An index']], 'Er0BCkYIBxgC', cut: 6), resumable('tool_use', [['type' => 'text', 'text' => 'An index']], replayed: 6)];
+    $bedrock = $platform() instanceof Bedrock;
+    $history = [];
+    $client = Anthropic::factory()
+        ->withPlatform($platform())
+        ->withAutoResume(2)
+        ->withHttpClient(platformHttp($history, ...array_map(fn (array $reply, int $index): Response => match (true) {
+            ! $streamed => new Response(200, ['Content-Type' => 'application/json'], json_encode(resumableMessage($index + 1, $reply), JSON_PRESERVE_ZERO_FRACTION)),
+            $bedrock => new Response(200, ['Content-Type' => 'application/vnd.amazon.eventstream'], bedrockEventStream(resumableEvents($index + 1, $reply))),
+            default => new Response(200, ['Content-Type' => 'text/event-stream'], resumableEvents($index + 1, $reply)),
+        }, $replies, [0, 1])))
+        ->make();
+
+    $reply = $streamed
+        ? $client->messages()->createStreamed(platformMessage('claude-opus-5-5'))->finalMessage()
+        : $client->messages()->create(platformMessage('claude-opus-5-5'));
+    $body = (string) sentRequest($history, 1)->getBody();
+
+    expect($reply->content[1]->text)->toBe('An index')
+        ->and($reply->stop_reason)->toBe('tool_use')
+        ->and($body)->toContain('"input":{"ratio":1.0,"options":{}}')
+        ->and($body)->toContain('"resumption":{"type":"enabled","token":"Er0BCkYIBxgC"}')
+        // Vertex can miss the prompt cache when it comes first
+        ->and(strpos($body, '"resumption"'))->toBeGreaterThan(strpos($body, '"messages"'))
+        ->and($bedrock ? sentBody($history, 1)->anthropic_beta : explode(',', sentRequest($history, 1)->getHeaderLine('anthropic-beta')))->toBe(['resumption-2026-10-08']);
+})->with([
+    'Bedrock' => [fn () => new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2')],
+    'Vertex' => [fn () => new Vertex(region: 'global', project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token')],
+])->with(['whole' => [false], 'streamed' => [true]]);

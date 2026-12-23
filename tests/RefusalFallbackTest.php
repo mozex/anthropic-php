@@ -1082,3 +1082,15 @@ test('an event is read with or without the space behind its field name, which al
     expect(splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [new Response(200, ['Content-Type' => 'text/event-stream'], str_replace(['event: ', "\ndata: "], ['event:', "\ndata:"], $stream))]))->toBe($plain)
         ->and($spaced)->toContain("\ndata:  {\"type\":\"content_block_delta\"");
 });
+
+test('a request with resumption enabled throws, since a refused turn has another token then', function () {
+    $http = new FallbackRecordingClient(new Response(200, ['Content-Type' => 'application/json'], json_encode(messagesCompletion())));
+    $client = fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']));
+
+    expect(fn () => $client->messages()->create(fallbackRequest(['resumption' => ['type' => 'enabled']])))->toThrow(InvalidArgumentException::class, 'RefusalFallbackMiddleware can\'t handle a request with `resumption` enabled')
+        ->and($http->requests)->toBe([]);
+
+    $client->messages()->create(fallbackRequest(['resumption' => ['type' => 'disabled']]));
+
+    expect($http->requests)->toHaveCount(1);
+});

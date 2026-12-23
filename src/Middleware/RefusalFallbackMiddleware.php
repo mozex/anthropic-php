@@ -110,6 +110,11 @@ class RefusalFallbackMiddleware
             return $next($request);
         }
 
+        // a refused turn's resumption token takes the place of the credit token these retries carry
+        if (($body['resumption'] ?? null) instanceof stdClass && ($body['resumption']->type ?? null) === 'enabled') {
+            throw new InvalidArgumentException('RefusalFallbackMiddleware can\'t handle a request with `resumption` enabled: send the `fallbacks` parameter for refusals where the API takes it, or leave `resumption` out.');
+        }
+
         if (isset($body['fallbacks'])) {
             throw new InvalidArgumentException('The `fallbacks` parameter runs the API\'s own fallback chain: send it without RefusalFallbackMiddleware, or leave it out.');
         }
@@ -613,7 +618,7 @@ class RefusalFallbackMiddleware
         $message->usage = $usage;
 
         return $response
-            ->withBody((new Psr17Factory)->createStream(json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)))
+            ->withBody((new Psr17Factory)->createStream(json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION)))
             ->withoutHeader('Content-Length');
     }
 
@@ -647,7 +652,7 @@ class RefusalFallbackMiddleware
     private static function withBody(RequestInterface $request, array $body): RequestInterface
     {
         return $request
-            ->withBody((new Psr17Factory)->createStream(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)))
+            ->withBody((new Psr17Factory)->createStream(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION)))
             ->withoutHeader('Content-Length');
     }
 

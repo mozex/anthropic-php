@@ -44,7 +44,8 @@ trait FakeableForStreamedResponse
      * The events a finished message streams as. `message_start` carries the message without its content, its stop
      * and its late fields, and only the input usage. Each block opens emptied and is filled by its deltas: text and
      * a `citations_delta` per citation, thinking and its signature, a tool call's input as JSON, a threshold
-     * compaction's one `compaction_delta`. A block of another type opens whole. `message_delta` then carries the stop
+     * compaction's one `compaction_delta`. A block of another type opens whole. The block in `incomplete_content` streams
+     * last, and stops with `incomplete: true`. `message_delta` then carries the stop
      * reason, `stop_details`, `container`, `context_management` and the cumulative usage (the keys the API's delta
      * usage has), before `message_stop`.
      *
@@ -59,12 +60,15 @@ trait FakeableForStreamedResponse
         $events = [['type' => 'message_start', 'message' => [
             ...array_diff_key($message, array_flip($late)),
             'content' => [],
+            ...(isset($message['incomplete_content']) ? ['incomplete_content' => []] : []),
             'stop_reason' => null,
             'stop_sequence' => null,
             'usage' => [...array_diff_key($usage, array_flip(['iterations', 'server_tool_use', 'output_tokens_details', 'fallback_credit'])), 'output_tokens' => 1],
         ]]];
 
-        foreach (array_values($message['content']) as $index => $block) {
+        $cut = array_map(self::cutBlock(...), $message['incomplete_content'] ?? []);
+
+        foreach ([...array_values($message['content']), ...array_column($cut, 0)] as $index => $block) {
             [$start, $deltas] = match (true) {
                 $block['type'] === 'text' => [['type' => 'text', 'text' => ''], [
                     ['type' => 'text_delta', 'text' => $block['text']],
@@ -84,13 +88,20 @@ trait FakeableForStreamedResponse
                 default => [$block, []],
             };
 
+            $isCut = $index >= count($message['content']);
+
+            // a cut call's JSON as far as it came
+            if ($isCut && isset($cut[$index - count($message['content'])][1])) {
+                $deltas = [['type' => 'input_json_delta', 'partial_json' => $cut[$index - count($message['content'])][1]]];
+            }
+
             $events[] = ['type' => 'content_block_start', 'index' => $index, 'content_block' => $start];
 
             foreach ($deltas as $delta) {
                 $events[] = ['type' => 'content_block_delta', 'index' => $index, 'delta' => $delta];
             }
 
-            $events[] = ['type' => 'content_block_stop', 'index' => $index];
+            $events[] = ['type' => 'content_block_stop', 'index' => $index, ...($isCut ? ['incomplete' => true] : [])];
         }
 
         $delta = ['type' => 'message_delta', 'delta' => [
@@ -110,6 +121,23 @@ trait FakeableForStreamedResponse
         $events[] = ['type' => 'message_stop'];
 
         return $events;
+    }
+
+    /**
+     * An `incomplete_content` item as the block it was when it opened, and a call's JSON so far.
+     *
+     * @param  array<string, mixed>  $item
+     * @return array{array<string, mixed>, string|null}
+     */
+    private static function cutBlock(array $item): array
+    {
+        $type = str_replace('incomplete_', '', $item['type']);
+
+        if (! str_ends_with($type, 'tool_use')) {
+            return [['type' => $type] + $item, null];
+        }
+
+        return [['type' => $type, 'id' => $item['tool_use_id'], ...array_diff_key($item, array_flip(['type', 'tool_use_id', 'partial_json']))], $item['partial_json']];
     }
 
     /**

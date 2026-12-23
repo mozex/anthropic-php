@@ -46,6 +46,37 @@ It goes out as the `anthropic-user-profile-id` header, which works the same way 
 
 Amazon Bedrock ignores the header and answers as if you'd sent no profile, so on [both Bedrock platforms](../reference/platforms.md#claude-in-amazon-bedrock) the client puts the ID in the body's `user_profile_id` instead. Leave the option out for Claude Opus 4.1 there: Bedrock can refuse that model's requests with a `400` when they carry an ID.
 
+## Billing the customer
+
+With [linked billing](https://platform.claude.com/docs/en/manage-claude/oauth-apps/linked-billing) (beta), a customer who linked their own Claude organization to your OAuth app can pay for the requests you make for them. `billing_policy` says who pays for each one:
+
+```php
+$response = $client->withOptions(['user_profile_id' => $profile->id])->messages()->create([
+    'model' => 'claude-opus-5-6',
+    'max_tokens' => 1024,
+    'messages' => [
+        ['role' => 'user', 'content' => 'Hello, Claude'],
+    ],
+    'billing_policy' => ['type' => 'billing_policy', 'bill_to' => 'user_profile'],
+    'betas' => ['user-profiles-billing-2026-10-01'],
+]);
+```
+
+You pay when `bill_to` is `self`, or without a `billing_policy`. The client has to authenticate as your app's operator service account, through [workload identity federation](../reference/credentials.md) for example; an API key that isn't bound to that account is refused. It works on the Messages API only: a batch can't bill a customer, and neither can a request that uses billable code execution.
+
+When the customer can't be billed, the API refuses the request and never bills you instead. The [error code](../reference/error-handling.md#error-codes) says why:
+
+| Code | Status | What to do |
+|------|--------|------------|
+| `linked_organization_spend_limit_reached` | 402 | The customer is out of credit or at a spend limit: ask them to raise it |
+| `linked_organization_billing_unavailable` | 402 | Their organization can't be billed, or its credit ran out during the reply |
+| `user_profile_billing_not_authorized` | 403 | The customer isn't linked, or no longer is; a new link can take 10 seconds |
+| `user_profile_not_billable` | 403 | The request has the wrong credential, or their organization doesn't pay Anthropic directly |
+| `linked_billing_required` | 403 | Your organization is limited to billing customers, so this request has to bill one |
+| `user_profile_required` | 400 | `user_profile_id` is missing |
+
+A 402 throws a `BillingException`. So does a stream cut short by one, though its status is 200 by then, and nobody pays for the part that was cut. To serve the customer at your own cost, send the request again with `bill_to` set to `self`.
+
 ## Checking for restrictions
 
 A profile reports the enforcement actions Anthropic has open on the customer:

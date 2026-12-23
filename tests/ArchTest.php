@@ -186,8 +186,21 @@ arch('middleware')->expect('Anthropic\Middleware')->toOnlyUse([
     'Psr\Http\Message\RequestInterface',
     'Psr\Http\Message\ResponseInterface',
     'Psr\Http\Message\StreamInterface',
-    // RefusalFallbackStream reads the API's stream as the responses do
+    // a spliced stream reads the API's as the responses do
     'Anthropic\Responses\Concerns\ReadsReadyBytes',
+]);
+
+arch('resumption')->expect('Anthropic\Resumption')->toOnlyUse([
+    'Anthropic\Exceptions\InvalidArgumentException',
+    // the stream both it and the refusal fallback build on
+    'Anthropic\Middleware\SplicedStream',
+    // what the caller's check gets
+    'Anthropic\Responses\Messages\CreateResponse',
+    'Anthropic\Responses\Meta\MetaInformation',
+    'Anthropic\Schema\EmptyObjects',
+    'Http\Discovery\Psr17Factory',
+    'Psr\Http\Message\RequestInterface',
+    'Psr\Http\Message\ResponseInterface',
 ]);
 
 arch('client')->expect('Anthropic\Client')->toOnlyUse([

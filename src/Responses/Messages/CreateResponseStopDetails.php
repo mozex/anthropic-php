@@ -7,7 +7,7 @@ namespace Anthropic\Responses\Messages;
 class CreateResponseStopDetails
 {
     /**
-     * @param  array{type: string, category?: string|null, explanation?: string|null, recommended_model?: string|null, fallback_credit_token?: string|null, fallback_has_prefill_claim?: bool|null}  $attributes
+     * @param  array{type: string, category?: string|null, explanation?: string|null, recommended_model?: string|null, fallback_credit_token?: string|null, fallback_has_prefill_claim?: bool|null, resumption?: array{type: string, token?: string|null}|null}  $attributes
      */
     private function __construct(
         public readonly string $type,
@@ -16,11 +16,12 @@ class CreateResponseStopDetails
         public readonly ?string $recommended_model,
         public readonly ?string $fallback_credit_token,
         public readonly ?bool $fallback_has_prefill_claim,
+        public readonly ?CreateResponseStopDetailsResumption $resumption,
         protected readonly array $attributes,
     ) {}
 
     /**
-     * @param  array{type: string, category?: string|null, explanation?: string|null, recommended_model?: string|null, fallback_credit_token?: string|null, fallback_has_prefill_claim?: bool|null}  $attributes
+     * @param  array{type: string, category?: string|null, explanation?: string|null, recommended_model?: string|null, fallback_credit_token?: string|null, fallback_has_prefill_claim?: bool|null, resumption?: array{type: string, token?: string|null}|null}  $attributes
      */
     public static function from(array $attributes): self
     {
@@ -31,12 +32,13 @@ class CreateResponseStopDetails
             $attributes['recommended_model'] ?? null,
             $attributes['fallback_credit_token'] ?? null,
             $attributes['fallback_has_prefill_claim'] ?? null,
+            isset($attributes['resumption']) ? CreateResponseStopDetailsResumption::from($attributes['resumption']) : null,
             $attributes,
         );
     }
 
     /**
-     * @return array{type: string, category: string|null, explanation: string|null, recommended_model?: string|null, fallback_credit_token?: string|null, fallback_has_prefill_claim?: bool|null}
+     * @return array{type: string, category: string|null, explanation: string|null, recommended_model?: string|null, fallback_credit_token?: string|null, fallback_has_prefill_claim?: bool|null, resumption?: array{type: string, token?: string|null}|null}
      */
     public function toArray(): array
     {
@@ -56,6 +58,10 @@ class CreateResponseStopDetails
 
         if ($this->fallback_has_prefill_claim !== null) {
             $result['fallback_has_prefill_claim'] = $this->fallback_has_prefill_claim;
+        }
+
+        if ($this->resumption !== null) {
+            $result['resumption'] = $this->resumption->toArray();
         }
 
         return array_replace($this->attributes, $result);

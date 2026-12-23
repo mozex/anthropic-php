@@ -1,5 +1,27 @@
 # Upgrading
 
+## To 1.18.0
+
+### A Float Stays One In A Request
+
+**Likelihood Of Impact: Low**
+
+A float without a fraction goes out as `1.0`, where it used to go out as `1`. The API reads both as the same number, and a tool input now goes back exactly as Claude wrote it. A test that compares a request's raw body may need the new form.
+
+### Replies With Resumable Messages Enabled
+
+**Likelihood Of Impact: Low**
+
+If you already send `resumption` yourself, `finalMessage()`, `currentMessage()` and `MessageAccumulator` now put a block that was cut in `incomplete_content`, as the API does without streaming. It used to stay in `content`, where sending it back was an error. `stop_details` is set on every reply then, so check its `type` or the `stop_reason` before you treat one as a refusal.
+
+`parse()` on a reply that stopped with `server_timeout` throws a `StructuredOutputException` whose `reason` is `server_timeout`, where it was `no_json` or `invalid`.
+
+### settings() Has One More Value
+
+**Likelihood Of Impact: Very Low**
+
+`$client->settings()->toArray()` has a `max_resumes` key at its end, `null` unless you use `withAutoResume()`.
+
 ## To 1.17.0
 
 ### Nullable Properties Of A Structured Output Class Are Asked For

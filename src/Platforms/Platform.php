@@ -197,7 +197,7 @@ abstract class Platform
     protected static function withJsonBody(RequestInterface $request, stdClass $body): RequestInterface
     {
         return $request
-            ->withBody((new Psr17Factory)->createStream(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)))
+            ->withBody((new Psr17Factory)->createStream(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION)))
             ->withoutHeader('Content-Length');
     }
 

@@ -8,14 +8,14 @@ use Exception;
 
 /**
  * A reply `parse()` can't turn into what was asked for: Claude refused (`refusal`), ran out of tokens or of context window
- * (`max_tokens`), never matched the schema (`schema_enforcement_failed`, from models later than Claude 5.5: the same request
- * can succeed), hasn't finished its turn (`pause_turn`), sent no JSON (`no_json`), or JSON the schema rejects (`invalid`,
- * with each error in `$errors`).
+ * (`max_tokens`) or of the time one request has (`server_timeout`, with Resumable Messages), never matched the schema
+ * (`schema_enforcement_failed`, from models later than Claude 5.5: the same request can succeed), hasn't finished its turn
+ * (`pause_turn`), sent no JSON (`no_json`), or JSON the schema rejects (`invalid`, with each error in `$errors`).
  */
 class StructuredOutputException extends Exception
 {
     /**
-     * @param  'refusal'|'max_tokens'|'schema_enforcement_failed'|'pause_turn'|'no_json'|'invalid'  $reason
+     * @param  'refusal'|'max_tokens'|'server_timeout'|'schema_enforcement_failed'|'pause_turn'|'no_json'|'invalid'  $reason
      * @param  list<string>  $errors
      */
     public function __construct(
@@ -40,6 +40,11 @@ class StructuredOutputException extends Exception
     public static function windowExceeded(): self
     {
         return new self('The reply filled the context window before its JSON was whole: send a shorter conversation.', 'max_tokens');
+    }
+
+    public static function timedOut(): self
+    {
+        return new self('The request reached the server timeout before its JSON was whole: send it again, or ask for less at once.', 'server_timeout');
     }
 
     public static function schemaEnforcementFailed(): self

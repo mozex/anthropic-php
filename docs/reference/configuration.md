@@ -35,6 +35,8 @@ $client = Anthropic::factory()
     ->withHttpHeader('X-Custom-Header', 'value')
     ->withQueryParam('my-param', 'bar')
     ->withStreamHandler($streamHandler)
+    ->withMaxRetries(2)
+    ->withAutoResume(3)
     ->make();
 ```
 
@@ -276,6 +278,10 @@ A stream is retried only before it starts: once events arrive, an error in the m
 
 Two things to plan for. A `retry-after` of several minutes holds the call that long, so where a request can't wait, turn retries off for it with `withOptions(['max_retries' => 0])`. And a timeout or a dropped connection can hide a request the API already received: the retry sends it again, so a message or a batch can be created twice. In tests, `withRetrySleep(fn (int $milliseconds) => ...)` replaces the wait, so a test of your retry handling doesn't sleep.
 
+## Automatic resuming
+
+`withAutoResume(3)` finishes a Messages turn that stopped at `max_tokens`, at the server timeout or with `pause_turn`, with up to three more requests, and gives you one reply. [Resumable Messages](../usage/resumption.md) has the details, the check that decides each time and what it costs. It runs outside the retries and your middleware, so each request it sends is retried, logged and traced like any other.
+
 ## Middleware
 
 A middleware runs around every HTTP attempt, retries included, and gets the PSR-7 request and the next handler:
@@ -351,9 +357,9 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-The keys are `api_key`, `auth_token` (used only when there's no key), `workspace_id`, `api_version`, `base_url` (as `ANTHROPIC_BASE_URL`, without `/v1`) or `base_uri` (the full API root), `betas` (a list, or a comma-separated string as an environment variable gives it), `timeout`, `connect_timeout`, `max_retries`, `middleware` (one callable or a list), `http_client` and `headers` (applied last).
+The keys are `api_key`, `auth_token` (used only when there's no key), `workspace_id`, `api_version`, `base_url` (as `ANTHROPIC_BASE_URL`, without `/v1`) or `base_uri` (the full API root), `betas` (a list, or a comma-separated string as an environment variable gives it), `timeout`, `connect_timeout`, `max_retries`, `max_resumes` (the limit of `withAutoResume()`), `middleware` (one callable or a list), `http_client` and `headers` (applied last).
 
-A null, false or blank value keeps the default, so `getenv()` of an unset variable does too, and so does a timeout of 0. The credential in the array replaces one set before it, so the client never sends both. An unknown key, a value of the wrong type (a beta that isn't a string, a `max_retries` of `2.5`), `base_url` beside `base_uri` and a timeout beside `http_client` throw before anything is applied, so a misspelt setting can't go unnoticed.
+A null, false or blank value keeps the default, so `getenv()` of an unset variable does too, and so does 0 for a timeout or `max_resumes`. The credential in the array replaces one set before it, so the client never sends both. An unknown key, a value of the wrong type (a beta that isn't a string, a `max_retries` of `2.5`), `base_url` beside `base_uri` and a timeout beside `http_client` throw before anything is applied, so a misspelt setting can't go unnoticed.
 
 ## Per-request options
 
@@ -396,6 +402,7 @@ $settings->workspaceId;    // null
 $settings->maxRetries;     // 2
 $settings->timeout;        // 120.0
 $settings->connectTimeout; // null
+$settings->maxResumes;     // 3, or null without withAutoResume()
 ```
 
 It never holds the key or the token. The timeouts are known only for the Guzzle client the factory builds (`withTimeout()`, `withConnectTimeout()`); with your own HTTP client they're `null`. A `withOptions()` client reports its own betas, version and retries. `toArray()` gives them all as one array.

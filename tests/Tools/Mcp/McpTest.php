@@ -308,7 +308,8 @@ test('an MCP server for the connector gives its mcp_servers entry and its toolse
         ->and($server->toolset(['default_config' => ['enabled' => false], 'configs' => ['search_events' => ['enabled' => true], 'create_event' => ['enabled' => true]]]))
         ->toBe(['type' => 'mcp_toolset', 'mcp_server_name' => 'example-mcp', 'default_config' => ['enabled' => false], 'configs' => ['search_events' => ['enabled' => true], 'create_event' => ['enabled' => true]]])
         ->and((new McpServer('https://example-server.modelcontextprotocol.io/sse', 'example-mcp'))->toArray())->not->toHaveKey('authorization_token')
-        ->and(McpServer::BETA)->toBe('mcp-client-2025-11-20');
+        ->and(McpServer::BETA)->toBe('mcp-client-2025-11-20')
+        ->and(McpServer::BETA_WITH_IMAGES)->toBe('mcp-client-2026-11-21');
 });
 
 test('an MCP server needs an https URL and a name, and its toolset names it', function (Closure $build, string $message) {

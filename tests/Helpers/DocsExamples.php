@@ -16,6 +16,11 @@ function docsExampleWithAlwaysEmittedKeys(stdClass $message): stdClass
         $iteration->cache_creation_input_tokens ??= 0;
     }
 
+    if (isset($message->stop_details)) {
+        $message->stop_details->category ??= null;
+        $message->stop_details->explanation ??= null;
+    }
+
     return $message;
 }
 

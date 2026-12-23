@@ -11,6 +11,7 @@ class ClientSettings
 {
     /**
      * @param  list<string>  $betas
+     * @param  int|null  $maxResumes  the most times a turn that stopped early is resumed; null when it never is, or as often as your own check says
      */
     public function __construct(
         public readonly string $baseUri,
@@ -20,10 +21,11 @@ class ClientSettings
         public readonly int $maxRetries,
         public readonly ?float $timeout,
         public readonly ?float $connectTimeout,
+        public readonly ?int $maxResumes = null,
     ) {}
 
     /**
-     * @return array{base_uri: string, api_version: string, betas: list<string>, workspace_id: ?string, max_retries: int, timeout: ?float, connect_timeout: ?float}
+     * @return array{base_uri: string, api_version: string, betas: list<string>, workspace_id: ?string, max_retries: int, timeout: ?float, connect_timeout: ?float, max_resumes: ?int}
      */
     public function toArray(): array
     {
@@ -35,6 +37,7 @@ class ClientSettings
             'max_retries' => $this->maxRetries,
             'timeout' => $this->timeout,
             'connect_timeout' => $this->connectTimeout,
+            'max_resumes' => $this->maxResumes,
         ];
     }
 }

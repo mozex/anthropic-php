@@ -140,7 +140,7 @@ class Bedrock extends Platform
             $budget = is_int($budget) ? $budget : 0;
             $maxTokens = $body->max_tokens ?? null;
             $body->max_tokens = is_int($maxTokens) && $maxTokens > $budget ? $maxTokens : max(1024, $budget + 1);
-            $body = (object) ['input' => ['invokeModel' => ['body' => base64_encode(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE))]]];
+            $body = (object) ['input' => ['invokeModel' => ['body' => base64_encode(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION))]]];
             $path = "{$basePath}/model/{$model}/count-tokens";
         } else {
             $stream = (bool) ($body->stream ?? false);

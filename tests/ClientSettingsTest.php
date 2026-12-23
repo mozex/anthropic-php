@@ -14,6 +14,7 @@ test('the settings report what the client sends, never its key', function () {
         ->withMaxRetries(2)
         ->withTimeout(120)
         ->withConnectTimeout(5)
+        ->withAutoResume(3)
         ->make();
 
     expect($client->settings()->toArray())->toBe([
@@ -24,6 +25,7 @@ test('the settings report what the client sends, never its key', function () {
         'max_retries' => 2,
         'timeout' => 120.0,
         'connect_timeout' => 5.0,
+        'max_resumes' => 3,
     ])
         ->and(serialize($client->settings()))->not->toContain('sk-ant-secret');
 });
@@ -37,7 +39,8 @@ test('the defaults show as the client applies them', function () {
         ->and($settings->workspaceId)->toBeNull()
         ->and($settings->maxRetries)->toBe(0)
         ->and($settings->timeout)->toBeNull()
-        ->and($settings->connectTimeout)->toBeNull();
+        ->and($settings->connectTimeout)->toBeNull()
+        ->and($settings->maxResumes)->toBeNull();
 });
 
 test('the headers are read whatever their spelling', function () {

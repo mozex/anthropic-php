@@ -10,10 +10,10 @@ use SensitiveParameterValue;
 
 /**
  * An MCP server Claude calls itself, through the MCP connector (beta): `toArray()` is its `mcp_servers` entry and
- * `toolset()` the `mcp_toolset` entry that goes in `tools`, and the request needs `BETA` in its `betas`. The server
- * must be public, at an `https://` URL. The token is held as a `SensitiveParameterValue`, so no dump or stack trace of
- * the server shows it; a serialized server holds it, so it can ride on a queued job (a subclass that adds state carries
- * it in its own `__serialize()` and `__unserialize()`).
+ * `toolset()` the `mcp_toolset` entry that goes in `tools`, and the request needs `BETA` in its `betas`, or
+ * `BETA_WITH_IMAGES` for the images its tools return. The server must be public, at an `https://` URL. The token is held
+ * as a `SensitiveParameterValue`, so no dump or stack trace of the server shows it; a serialized server holds it, so it
+ * can ride on a queued job (a subclass that adds state carries it in its own `__serialize()` and `__unserialize()`).
  */
 class McpServer
 {
@@ -21,6 +21,12 @@ class McpServer
      * The connector's beta, as the docs' examples send it.
      */
     public const BETA = 'mcp-client-2025-11-20';
+
+    /**
+     * The connector's beta that also gives Claude, and the reply, the images a tool returns. Send it in place of `BETA`:
+     * the API refuses a request with two of the connector's betas, and one that sends such an image back without this one.
+     */
+    public const BETA_WITH_IMAGES = 'mcp-client-2026-11-21';
 
     private readonly ?SensitiveParameterValue $token;
 

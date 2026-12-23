@@ -76,6 +76,13 @@ test('post verb has a body', function () {
     ]));
 });
 
+test('a float stays one in the body, as Claude wrote it in a tool input', function () {
+    $request = Payload::create('messages', ['temperature' => 1.0, 'input' => ['ratio' => 2.0, 'count' => 2]])
+        ->toRequest(BaseUri::from('api.anthropic.com/v1'), Headers::withAuthorization(ApiKey::from('foo')), QueryParams::create());
+
+    expect($request->getBody()->getContents())->toBe('{"temperature":1.0,"input":{"ratio":2.0,"count":2}}');
+});
+
 test('betas in create params become an anthropic-beta header and are stripped from the body', function () {
     $payload = Payload::create('messages', [
         'model' => 'claude-opus-4-6',

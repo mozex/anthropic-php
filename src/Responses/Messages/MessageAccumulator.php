@@ -16,6 +16,9 @@ use JsonException;
  * usage. Every stream's `finalMessage()` uses one. It takes events read any other way too, each as the API sent it,
  * decoded: the `data:` of an SSE event. An event's `toArray()` has another shape.
  *
+ * With Resumable Messages, a block that stops with `incomplete: true` leaves `content` for `incomplete_content`, as the
+ * API sends it without streaming, and the block that starts next takes its index.
+ *
  * Its content gains no key the events didn't carry, so it can be sent back. An event before `message_start`, a second
  * one, a block that skips an index, a delta for a block that hasn't started and an event of a type it doesn't know are
  * skipped, so folding a stream never fails on one.
@@ -174,6 +177,11 @@ class MessageAccumulator
 
         $this->message['content'][] = $block;
 
+        // a block after a cut one (a fallback model's) means the response didn't stop inside the cut one
+        if (isset($this->message['incomplete_content'])) {
+            $this->message['incomplete_content'] = [];
+        }
+
         // A fallback mid-output: message_start named the model that declined, this block the one that answers.
         if (($block['type'] ?? null) === 'fallback' && is_array($block['to'] ?? null) && is_string($block['to']['model'] ?? null)) {
             $this->message['model'] = $block['to']['model'];
@@ -266,6 +274,12 @@ class MessageAccumulator
     {
         $index = $event['index'] ?? null;
 
+        if (($event['incomplete'] ?? null) === true) {
+            $this->cut($index);
+
+            return;
+        }
+
         if (! is_int($index) || ! isset($this->inputs[$index])) {
             return;
         }
@@ -274,6 +288,38 @@ class MessageAccumulator
         self::withInput($message, $index, $this->inputs[$index]);
         $this->message = $message;
         unset($this->inputs[$index]);
+    }
+
+    /**
+     * Moves the block the response stopped inside out of `content`, which holds whole blocks only, in the shape the API
+     * gives it without streaming; a type with no `incomplete_` form, such as `redacted_thinking`, is left out.
+     */
+    private function cut(mixed $index): void
+    {
+        $content = $this->message['content'] ?? null;
+        $block = is_array($content) && is_int($index) ? $content[$index] ?? null : null;
+
+        // only the last block can be the one that was cut
+        if (! is_array($content) || ! is_array($block) || $index !== count($content) - 1) {
+            return;
+        }
+
+        array_pop($content);
+        $json = $this->inputs[$index] ?? '';
+        unset($this->inputs[$index]);
+
+        $this->message['content'] = $content;
+        $this->message['incomplete_content'] = match ($type = $block['type'] ?? null) {
+            'text' => [['type' => 'incomplete_text', 'citations' => ($block['citations'] ?? null) ?: null] + $block],
+            'thinking' => [['type' => 'incomplete_thinking'] + array_diff_key($block, ['signature' => true])],
+            'connector_text' => [['type' => 'incomplete_connector_text'] + array_diff_key($block, ['signature' => true])],
+            'tool_use', 'server_tool_use', 'mcp_tool_use' => [[
+                'type' => "incomplete_{$type}",
+                'partial_json' => $json,
+                'tool_use_id' => $block['id'] ?? null,
+            ] + array_diff_key($block, ['id' => true, 'input' => true]) + ($type === 'tool_use' ? ['toolset_name' => null] : [])],
+            default => [],
+        };
     }
 
     /**

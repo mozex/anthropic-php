@@ -13,6 +13,7 @@ use Anthropic\Exceptions\TimeoutException;
 use Anthropic\Exceptions\TransporterException;
 use Anthropic\Exceptions\UnserializableResponse;
 use Anthropic\Responses\Concerns\ReadsReadyBytes;
+use Anthropic\Resumption\AutoResume;
 use Anthropic\Schema\EmptyObjects;
 use Anthropic\ValueObjects\ClientSettings;
 use Anthropic\ValueObjects\Transporter\BaseUri;
@@ -66,6 +67,7 @@ class HttpTransporter implements TransporterContract
         private readonly ?float $timeout = null,
         private readonly ?float $connectTimeout = null,
         private readonly ?Closure $streamCompletionHandler = null,
+        private readonly ?AutoResume $autoResume = null,
     ) {
         // ..
     }
@@ -77,7 +79,7 @@ class HttpTransporter implements TransporterContract
     {
         $request = $payload->toRequest($this->baseUri, $this->headers, $this->queryParams);
 
-        $response = $this->send($request, $this->client->sendRequest(...));
+        $response = $this->dispatch($request, $this->client->sendRequest(...));
 
         $contents = self::contents($response);
 
@@ -109,7 +111,7 @@ class HttpTransporter implements TransporterContract
     {
         $request = $payload->toRequest($this->baseUri, $this->headers, $this->queryParams);
 
-        $response = $this->send($request, $this->client->sendRequest(...));
+        $response = $this->dispatch($request, $this->client->sendRequest(...));
 
         $contents = self::contents($response);
 
@@ -125,7 +127,7 @@ class HttpTransporter implements TransporterContract
     {
         $request = $payload->toRequest($this->baseUri, $this->headers, $this->queryParams);
 
-        $response = $this->send($request, $this->client->sendRequest(...));
+        $response = $this->dispatch($request, $this->client->sendRequest(...));
 
         $contents = self::contents($response);
 
@@ -146,14 +148,9 @@ class HttpTransporter implements TransporterContract
     {
         $request = $payload->toRequest($this->baseUri, $this->headers, $this->queryParams);
 
-        $response = $this->send($request, $this->streamHandler);
+        $response = $this->dispatch($request, $this->streamHandler);
 
-        $this->throwIfError($response);
-
-        // The stream handler follows no redirect, whose own body would read as an empty stream.
-        if ($response->getStatusCode() >= 300) {
-            throw ErrorException::forStatus("The answer to a streamed request was a redirect ({$response->getStatusCode()}), which the client doesn't follow: check the base URI.", $response);
-        }
+        $this->throwUnlessStreamed($response);
 
         return $response;
     }
@@ -188,6 +185,7 @@ class HttpTransporter implements TransporterContract
             $this->timeout,
             $this->connectTimeout,
             $this->streamCompletionHandler,
+            $this->autoResume,
         );
     }
 
@@ -216,7 +214,21 @@ class HttpTransporter implements TransporterContract
             $this->maxRetries,
             $this->timeout,
             $this->connectTimeout,
+            $this->autoResume?->maxResumes,
         );
+    }
+
+    /**
+     * Sends the request, and with `withAutoResume()` the ones that finish its turn, each through `send()`: outside the
+     * retries, so one that fails never starts the turn over.
+     *
+     * @param  Closure(RequestInterface): ResponseInterface  $handler
+     */
+    private function dispatch(RequestInterface $request, Closure $handler): ResponseInterface
+    {
+        $send = fn (RequestInterface $request): ResponseInterface => $this->send($request, $handler);
+
+        return $this->autoResume === null ? $send($request) : $this->autoResume->send($request, $send, $this->throwUnlessStreamed(...));
     }
 
     /**
@@ -449,6 +461,19 @@ class HttpTransporter implements TransporterContract
         $body = $response->getBody();
 
         return $body->isSeekable() ? (string) $body : $body->getContents();
+    }
+
+    /**
+     * Throws for an answer that isn't a stream to read: an error, or a redirect, which the stream handler doesn't follow
+     * and whose own body would read as an empty stream.
+     */
+    private function throwUnlessStreamed(ResponseInterface $response): void
+    {
+        $this->throwIfError($response);
+
+        if ($response->getStatusCode() >= 300) {
+            throw ErrorException::forStatus("The answer to a streamed request was a redirect ({$response->getStatusCode()}), which the client doesn't follow: check the base URI.", $response);
+        }
     }
 
     /**

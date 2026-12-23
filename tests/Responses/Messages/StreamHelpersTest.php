@@ -343,3 +343,62 @@ test('as() carries the callbacks over, and refuses a stream already read', funct
  * @extends StreamResponse<CreateStreamedResponse>
  */
 class ExtendedStreamResponse extends StreamResponse {}
+
+test('a block that stops incomplete leaves the content, and the next one takes its place', function () {
+    $start = ['type' => 'message_start', 'message' => ['id' => 'msg_01XFDUDYJgAACzvnptvVoYEL', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-opus-5-6', 'content' => [], 'incomplete_content' => [], 'stop_reason' => null, 'usage' => ['input_tokens' => 21, 'output_tokens' => 1]]];
+    $block = fn (array $block, array ...$deltas): array => [
+        ['type' => 'content_block_start', 'index' => 0, 'content_block' => $block],
+        ...array_map(fn (array $delta): array => ['type' => 'content_block_delta', 'index' => 0, 'replayed' => false, 'delta' => $delta], $deltas),
+        ['type' => 'content_block_stop', 'index' => 0, 'incomplete' => true],
+    ];
+    $cut = function (array ...$events) use ($start): MessageAccumulator {
+        $accumulator = (new MessageAccumulator)->add($start);
+
+        foreach ($events as $event) {
+            $accumulator->add($event);
+        }
+
+        return $accumulator;
+    };
+    $thinking = $cut(...$block(['type' => 'thinking', 'thinking' => '', 'signature' => ''], ['type' => 'thinking_delta', 'thinking' => 'Plan']));
+    $call = $cut(...$block(['type' => 'mcp_tool_use', 'id' => 'mcptoolu_1', 'name' => 'echo', 'server_name' => 'example-mcp', 'input' => []], ['type' => 'input_json_delta', 'partial_json' => '{"a":1']));
+    $redacted = $cut(...$block(['type' => 'redacted_thinking', 'data' => 'EmwKAhgB']));
+    $replaced = $cut(
+        ...$block(['type' => 'text', 'text' => ''], ['type' => 'text_delta', 'text' => 'Refu']),
+        ...[['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'fallback', 'from' => ['model' => 'claude-opus-5-6'], 'to' => ['model' => 'claude-opus-4-8']]]],
+    );
+
+    expect($thinking->toArray()['content'])->toBe([])
+        ->and($thinking->toArray()['incomplete_content'])->toBe([['type' => 'incomplete_thinking', 'thinking' => 'Plan']])
+        ->and($call->message()->incomplete_content[0]->toArray())->toBe(['type' => 'incomplete_mcp_tool_use', 'partial_json' => '{"a":1', 'tool_use_id' => 'mcptoolu_1', 'name' => 'echo', 'server_name' => 'example-mcp'])
+        ->and($redacted->toArray()['content'])->toBe([])
+        ->and($redacted->toArray()['incomplete_content'])->toBe([])
+        ->and($replaced->message()->content[0]->type)->toBe('fallback')
+        ->and($replaced->message()->incomplete_content)->toBe([])
+        ->and($replaced->model())->toBe('claude-opus-4-8');
+});
+
+test('the events say what was replayed and what is incomplete', function () {
+    $docs = resumptionDocsExamples();
+    $paused = iterator_to_array(docsStream($docs['paused stream']), false);
+    $resumed = iterator_to_array(docsStream($docs['stream of the resuming request']), false);
+
+    expect($paused[0]->replayed)->toBeFalse()
+        ->and($paused[0]->incomplete)->toBeNull()
+        ->and($paused[1]->incomplete)->toBeTrue()
+        ->and($paused[1]->toArray()['incomplete'])->toBeTrue()
+        ->and($paused[2]->delta->stop_details->resumption->token)->toBe('Er0BCkYIBxgC')
+        ->and($resumed[1]->replayed)->toBeTrue()
+        ->and($resumed[0]->replayed)->toBeNull();
+});
+
+test('onContentBlock() never gets a block that was cut', function () {
+    $blocks = [];
+    $response = CreateResponse::from(json_decode(messagesDocsExamples()['resumable cut tool call'], true), meta());
+    $stream = CreateStreamedResponse::fake($response)->onContentBlock(function (CreateResponseContent $block) use (&$blocks): void {
+        $blocks[] = $block->type;
+    });
+
+    expect($stream->finalMessage()->incomplete_content[0]->name)->toBe('get_weather')
+        ->and($blocks)->toBe([]);
+});

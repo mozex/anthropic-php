@@ -69,6 +69,7 @@ test('parse() throws on a refusal, a cut-off or unfinished reply, a failed schem
     'a schema never matched, with nothing in the reply' => [fn () => structuredReply(['stop_reason' => 'schema_enforcement_failed', 'content' => []]), 'schema_enforcement_failed'],
     'a full context window' => [fn () => structuredReply(['stop_reason' => 'model_context_window_exceeded']), 'max_tokens'],
     'a paused turn' => [fn () => structuredReply(['stop_reason' => 'pause_turn']), 'pause_turn'],
+    'a request out of time' => [fn () => structuredReply(['stop_reason' => 'server_timeout', 'content' => []]), 'server_timeout'],
     // the default fake's text
     'no JSON' => [fn () => CreateResponse::fake(), 'no_json'],
     'a rejected reply' => [fn () => incompleteStructuredReply(), 'invalid'],

@@ -304,6 +304,8 @@ $response->delta->thinking;         // ''
 $response->delta->estimated_tokens; // an integer, or null
 ```
 
+For a status line instead, ask for [thinking titles](./thinking.md#display-options): each `thinking_delta` is then one short title, such as `Outlining the bulk copy and change capture step.`
+
 With thinking enabled, the final `message_delta` usage also carries the thinking-token breakdown:
 
 ```php
@@ -370,6 +372,8 @@ $response->input_transformations; // set only after a fallback in the middle of 
 ```
 
 Keep the `container` ID to reuse the sandbox on the next request, as [Server Tools](./server-tools.md#container-persistence) shows.
+
+With [Resumable Messages](./resumption.md#in-a-stream) enabled, `incomplete` on a `content_block_stop` says the block was cut, and `replayed` on a `content_block_delta` that an earlier stream already sent it. Both are `null` otherwise.
 
 ## Knowing when a stream ends
 
