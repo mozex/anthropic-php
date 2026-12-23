@@ -28,8 +28,8 @@ class Aws extends Platform
     public function __construct(
         #[SensitiveParameter] private readonly ?string $apiKey = null,
         private readonly ?string $workspaceId = null,
-        ?string $region = null,
-        ?string $baseUrl = null,
+        #[SensitiveParameter] ?string $region = null,
+        #[SensitiveParameter] ?string $baseUrl = null,
         ?string $awsAccessKey = null,
         #[SensitiveParameter] ?string $awsSecretAccessKey = null,
         #[SensitiveParameter] ?string $awsSessionToken = null,
@@ -55,7 +55,7 @@ class Aws extends Platform
      * Reads ANTHROPIC_AWS_API_KEY, ANTHROPIC_AWS_WORKSPACE_ID, ANTHROPIC_AWS_BASE_URL and AWS_REGION (then
      * AWS_DEFAULT_REGION), each unless given; without a key, the AWS SDK's default chain signs.
      */
-    public static function fromEnvironment(?string $workspaceId = null, ?string $region = null, ?string $baseUrl = null): self
+    public static function fromEnvironment(?string $workspaceId = null, #[SensitiveParameter] ?string $region = null, #[SensitiveParameter] ?string $baseUrl = null): self
     {
         return new self(
             apiKey: Environment::get('ANTHROPIC_AWS_API_KEY'),

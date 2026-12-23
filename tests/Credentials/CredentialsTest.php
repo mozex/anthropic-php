@@ -19,6 +19,7 @@ use Anthropic\Platforms\GoogleCloud;
 use Anthropic\Platforms\Vertex;
 use Anthropic\ValueObjects\AccessToken;
 use Google\Auth\FetchAuthTokenInterface;
+use Google\Auth\ProjectIdProviderInterface;
 use GuzzleHttp\Exception\ClientException;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
@@ -221,6 +222,8 @@ test('a failed exchange never shows what was sent, though the endpoint or a prox
     // composed: echoes of the request
     'the whole body echoed' => [new Response(502, [], 'Bad gateway: {"grant_type":"urn:ietf:params:oauth:grant-type:jwt-bearer","assertion":"'.IDENTITY_TOKEN.'"}'), 'Token exchange failed with status 502: Bad gateway: {"grant_type":"urn:ietf:params:oauth:grant-type:jwt-bearer","assertion":"********"}'],
     'a piece of it, cut short' => [new Response(400, [], 'cannot parse assertion='.substr(IDENTITY_TOKEN, 0, 18).'...'), 'Token exchange failed with status 400: cannot parse assertion=********'],
+    'its start and its end' => [new Response(400, [], 'bad token '.substr(IDENTITY_TOKEN, 0, 8).'...'.substr(IDENTITY_TOKEN, 2)), 'Token exchange failed with status 400: bad token '.substr(IDENTITY_TOKEN, 0, 8).'...********'],
+    'in a path' => [new Response(404, [], 'no route for /oauth/'.substr(IDENTITY_TOKEN, 0, 17).'/token'), 'Token exchange failed with status 404: no route for /oauth/********/token'],
     'in the error fields' => [new Response(400, [], json_encode(['error' => 'invalid_grant', 'error_description' => 'bad assertion '.IDENTITY_TOKEN])), 'Token exchange failed with status 400: {"error":"invalid_grant","error_description":"bad assertion ********"}'],
     'cut by this client' => [new Response(400, [], str_repeat('x', 250).' '.IDENTITY_TOKEN), 'Token exchange failed with status 400: '.str_repeat('x', 250).' *****...'],
     'in the HTTP client\'s message' => [new ConnectException('Refused: '.IDENTITY_TOKEN, new Request('POST', 'https://api.anthropic.com/v1/oauth/token')), 'Token exchange got no answer from the token endpoint: Refused: ********'],
@@ -400,6 +403,23 @@ test('after a 401 an exchange to try later is thrown as such, and the token stay
     'a 503' => [fn () => new Response(503), 503],
     'a 429' => [fn () => new Response(429), 429],
 ]);
+
+test('after a 401, a token that can\'t be asked for leaves the API\'s error', function () {
+    $exchanges = [];
+    $history = [];
+    $directory = configDirectory(['token' => IDENTITY_TOKEN]);
+    $refused = new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}');
+    $client = Anthropic::factory()
+        ->withCredentials(Credentials::workloadIdentity(FEDERATION_RULE, ORGANIZATION, identityTokenFile: "{$directory}/token", httpClient: platformHttp($exchanges, tokenAnswer())))
+        ->withHttpClient(platformHttp($history, platformAnswer(), $refused))
+        ->make();
+    $client->messages()->create(platformMessage());
+    // emptied as it rotates
+    file_put_contents("{$directory}/token", '');
+
+    expect(fn () => $client->messages()->create(platformMessage()))->toThrow(AuthenticationException::class, 'invalid token')
+        ->and($exchanges)->toHaveCount(1);
+});
 
 test('a 401 resends the whole body, and a 403 isn\'t about the token', function () {
     $exchanges = [];
@@ -708,13 +728,57 @@ test('a login whose file can\'t be written isn\'t refreshed, so its refresh toke
 
     try {
         expect($stored)->toBe(ACCESS_TOKEN)
-            ->and(fn () => $provider->fetchToken())->toThrow(RuntimeException::class, 'neither the file nor its directory can be written')
+            ->and(fn () => $provider->fetchToken())->toThrow(RuntimeException::class, 'the file can\'t be written or replaced')
             ->and($exchanges)->toBe([]);
     } finally {
         restore_error_handler();
         is_dir(dirname($file)) && chmod(dirname($file), 0700);
     }
 })->skip(fn (): bool => function_exists('posix_geteuid') && posix_geteuid() === 0, 'root writes anywhere');
+
+test('a stored token that can\'t be refreshed is served until its last 30 seconds', function (int $left, bool $served) {
+    $exchanges = [];
+    $directory = configDirectory([
+        'configs/default.json' => json_encode(['authentication' => ['type' => 'user_oauth', 'client_id' => 'client-id']]),
+        'credentials/default.json' => json_encode(['access_token' => ACCESS_TOKEN, 'refresh_token' => 'refresh-1', 'expires_at' => time() + $left]),
+    ]);
+    $file = "{$directory}/credentials/default.json";
+    $fetch = fn (): string => Credentials::fromProfile(null, $directory, platformHttp($exchanges, tokenAnswer()))->provider()->fetchToken()->token();
+    chmod($file, 0400);
+    DIRECTORY_SEPARATOR === '\\' || chmod(dirname($file), 0500);
+    set_error_handler(static fn (): bool => true);
+
+    try {
+        // Windows won't put a file in a read-only one's place, as nothing goes in the place of a file mounted on its own
+        $served
+            ? expect($fetch())->toBe(ACCESS_TOKEN)
+            : expect($fetch)->toThrow(RuntimeException::class, 'the file can\'t be written or replaced');
+
+        expect($exchanges)->toBe([])
+            ->and(json_decode((string) file_get_contents($file), true)['refresh_token'])->toBe('refresh-1')
+            ->and(glob("{$directory}/credentials/.cred-*") ?: [])->toBe([]);
+    } finally {
+        restore_error_handler();
+        chmod(dirname($file), 0700);
+        chmod($file, 0600);
+    }
+})->with(['more than that' => [90, true], 'less' => [25, false]])
+    ->skip(fn (): bool => function_exists('posix_geteuid') && posix_geteuid() === 0, 'root writes anywhere');
+
+test('a file that takes no write is replaced through its directory', function () {
+    $exchanges = [];
+    $directory = configDirectory([
+        'configs/default.json' => json_encode(['authentication' => ['type' => 'user_oauth', 'client_id' => 'client-id']]),
+        'credentials/default.json' => json_encode(['access_token' => ACCESS_TOKEN, 'refresh_token' => 'refresh-1', 'expires_at' => time() + 60]),
+    ]);
+    $file = "{$directory}/credentials/default.json";
+    chmod($file, 0400);
+
+    $token = Credentials::fromProfile(null, $directory, platformHttp($exchanges, tokenAnswer('sk-ant-oat01-refreshed', 3600, ['refresh_token' => 'refresh-2'])))->provider()->fetchToken();
+
+    expect($token->token())->toBe('sk-ant-oat01-refreshed')
+        ->and(json_decode((string) file_get_contents($file), true)['refresh_token'])->toBe('refresh-2');
+})->skipOnWindows();
 
 test('one process refreshes a login at a time, and takes the token another one wrote while it waited', function () {
     $exchanges = [];
@@ -837,7 +901,7 @@ test('a profile file others could change, or a credentials file they could read,
     'anyone\'s, read by root' => [1000, 0100600, 0077, 0, null],
     'a user there\'s no telling' => [1000, 0100644, 0022, null, null],
     'written by its group' => [1000, 0100664, 0022, 1000, "it belongs to user 1000 with mode 0664, where it has to belong to this process's user (1000) or to root, with none of the bits 0022. Fix: chmod go-w"],
-    'credentials the group reads' => [0, 0100640, 0077, 1000, "it belongs to user 0 with mode 0640, where it has to belong to this process's user (1000) or to root, with none of the bits 0077. Fix: chmod go-w"],
+    'root\'s, which this user can\'t change' => [0, 0100640, 0077, 1000, "it belongs to user 0 with mode 0640, where it has to belong to this process's user (1000) or to root, with none of the bits 0077. Fix: chmod go-w as root, or copy it to a file of this user's own:"],
     'read by root with the wrong bits' => [1000, 0100666, 0022, 0, "it belongs to user 1000 with mode 0666, where it has to belong to this process's user (0) or to root, with none of the bits 0022. Fix: chmod go-w"],
     'another user\'s' => [1001, 0100644, 0022, 1000, "it belongs to user 1001 with mode 0644, where it has to belong to this process's user (1000) or to root, with none of the bits 0022. Fix: chown 1000"],
 ]);
@@ -1100,22 +1164,23 @@ test('Google Cloud sends once more with another token after a 401, and a token e
 });
 
 /**
- * Google credentials that answer each fetch in turn: a token's seconds to live, or an exception.
+ * Google credentials that answer each fetch in turn: a token's seconds to live, an exception, or what a closure gives.
  */
-function googleAnswers(int|Throwable ...$answers): FetchAuthTokenInterface
+function googleAnswers(int|Throwable|Closure ...$answers): FetchAuthTokenInterface
 {
     return new class($answers) implements FetchAuthTokenInterface
     {
         public int $fetched = 0;
 
         /**
-         * @param  list<int|Throwable>  $answers
+         * @param  list<int|Throwable|Closure>  $answers
          */
         public function __construct(private readonly array $answers) {}
 
         public function fetchAuthToken(?callable $httpHandler = null): array
         {
             $answer = $this->answers[$this->fetched++];
+            $answer = $answer instanceof Closure ? $answer() : $answer;
 
             return $answer instanceof Throwable ? throw $answer : ['access_token' => "adc-token-{$this->fetched}", 'expires_in' => $answer];
         }
@@ -1133,39 +1198,62 @@ function googleAnswers(int|Throwable ...$answers): FetchAuthTokenInterface
 }
 
 /**
- * Guzzle's exception for a refused token request, a user's refresh token and client secret in the request.
+ * What a user's credentials send Google's token endpoint, a client secret in a header too.
  */
-function googleRefusal(int $status): Throwable
+function googleTokenRequest(): Request
 {
-    $request = new Request('POST', 'https://oauth2.googleapis.com/token', ['Authorization' => 'Basic client-secret'], 'refresh_token=google-refresh-token&client_secret=client-secret');
-    // composed: Google's token errors
-    $response = new Response($status, ['Content-Type' => 'application/json'], '{"error":"invalid_grant","error_description":"Token has been expired or revoked."}');
-
-    return $status >= 500 ? new ServerException("Server error: {$status}", $request, $response) : new ClientException("Client error: {$status} invalid_grant", $request, $response);
+    return new Request('POST', 'https://oauth2.googleapis.com/token', ['Authorization' => 'Basic google-client-secret'], 'grant_type=refresh_token&refresh_token=1%2F%2Fgoogle-refresh-token&client_secret=google-client-secret');
 }
 
-test('a Google token goes on until its last 30 seconds while another can\'t be had, asked for once in 10 seconds', function () {
-    $credentials = googleAnswers(200, googleRefusal(503), 3600);
-    $history = [];
-    $client = platformClient(new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', credentials: $credentials), $history, ...array_map(fn (): Response => platformAnswer(), range(1, 4)));
+/**
+ * Guzzle's exception for a refused token request, the answer's body in its message, as google/auth's client has it.
+ */
+function googleRefusal(int $status, ?string $body = null): Throwable
+{
+    // composed: Google's token error
+    $body ??= '{"error":"invalid_grant","error_description":"Token has been expired or revoked."}';
+    $response = new Response($status, ['Content-Type' => 'application/json'], $body);
 
-    // within the five minutes, the second call asks for another, which fails; the third doesn't ask again
-    foreach (range(1, 3) as $call) {
-        $client->messages()->create(platformMessage());
-    }
+    return $status >= 500 ? new ServerException("Server error: {$body}", googleTokenRequest(), $response) : new ClientException("Client error: {$body}", googleTokenRequest(), $response);
+}
 
-    expect(array_map(fn (int $index): string => sentRequest($history, $index)->getHeaderLine('Authorization'), [0, 1, 2]))->toBe(['Bearer adc-token-1', 'Bearer adc-token-1', 'Bearer adc-token-1'])
-        ->and($credentials->fetched)->toBe(2);
+test('a Google token goes on until its last 30 seconds while another can\'t be had, asked for every 10 seconds', function () {
+    [$sent, $fetched] = withPlatformTime(function (Closure $wait): array {
+        $credentials = googleAnswers(200, googleRefusal(503), googleRefusal(503), 3600);
+        $history = [];
+        $client = platformClient(new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', credentials: $credentials), $history, ...array_map(fn (): Response => platformAnswer(), range(1, 5)));
+        $fetched = [];
 
-    // in the last 30 seconds the failure is thrown
-    $spent = googleAnswers(20, googleRefusal(503));
-    $client = platformClient(new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', credentials: $spent), $history, platformAnswer());
-    $client->messages()->create(platformMessage());
+        // within the five minutes: the second call asks for another, the third doesn't, and the ones 11 seconds apart do
+        foreach ([0, 0, 0, 11, 11] as $seconds) {
+            $wait($seconds);
+            $client->messages()->create(platformMessage());
+            $fetched[] = $credentials->fetched;
+        }
 
-    expect(fn () => $client->messages()->create(platformMessage()))->toThrow(OAuthException::class, 'Google gave no access token: Server error: 503');
+        return [array_map(fn (int $index): string => sentRequest($history, $index)->getHeaderLine('Authorization'), range(0, 4)), $fetched];
+    });
+
+    expect($sent)->toBe(['Bearer adc-token-1', 'Bearer adc-token-1', 'Bearer adc-token-1', 'Bearer adc-token-1', 'Bearer adc-token-4'])
+        ->and($fetched)->toBe([1, 2, 2, 3, 4]);
 });
 
-test('Google\'s refusal has its status, and nothing of what was sent', function (Throwable $failure, string $class, ?int $status) {
+test('a Google token in its last 30 seconds isn\'t sent when another can\'t be had, nor one a slow failure left there', function (int $left, int $slow) {
+    withPlatformTime(function (Closure $wait) use ($left, $slow): void {
+        $history = [];
+        $credentials = googleAnswers($left, function () use ($wait, $slow): Throwable {
+            $wait($slow);
+
+            return googleRefusal(503);
+        });
+        $client = platformClient(new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', credentials: $credentials), $history, platformAnswer(), platformAnswer());
+        $client->messages()->create(platformMessage());
+
+        expect(fn () => $client->messages()->create(platformMessage()))->toThrow(OAuthException::class, 'Google gave no access token: status 503');
+    });
+})->with(['in them already' => [20, 0], 'after 20 seconds without an answer' => [45, 20]]);
+
+test('Google\'s refusal has its status and the error it names, and nothing of what was sent', function (Throwable $failure, string $class, ?int $status, string $message) {
     $history = [];
     $client = platformClient(new Vertex(region: 'global', project: 'MY_PROJECT_ID', credentials: googleAnswers(...array_fill(0, 3, $failure))), $history);
 
@@ -1180,16 +1268,50 @@ test('Google\'s refusal has its status, and nothing of what was sent', function 
 
     expect($exception)->toBeInstanceOf($class)
         ->and($exception->statusCode ?? null)->toBe($status)
+        ->and($exception?->getMessage())->toBe($message)
         ->and($cause === null || $sent !== null)->toBeTrue()
         ->and((string) $sent?->getBody())->toBe('')
         ->and($sent?->hasHeader('Authorization') ?? false)->toBeFalse()
         ->and($history)->toBe([]);
 })->with([
-    'refused' => [fn () => googleRefusal(400), OAuthException::class, 400],
-    'an error of its own' => [fn () => googleRefusal(503), OAuthException::class, 503],
-    'out of reach' => [fn () => new ConnectException('Connection refused', new Request('POST', 'https://oauth2.googleapis.com/token', ['Authorization' => 'Basic client-secret'], 'refresh_token=google-refresh-token')), ConnectionException::class, null],
-    'cut off' => [fn () => new RequestException('Connection reset', new Request('POST', 'https://oauth2.googleapis.com/token', ['Authorization' => 'Basic client-secret'], 'refresh_token=google-refresh-token')), ConnectionException::class, null],
+    'refused' => [fn () => googleRefusal(400), OAuthException::class, 400, 'Google gave no access token: status 400: invalid_grant Token has been expired or revoked.'],
+    // composed: an impersonated service account's refusal, by Google's API
+    'refused by an API' => [fn () => googleRefusal(403, '{"error":{"code":403,"message":"Permission denied on resource.","status":"PERMISSION_DENIED"}}'), OAuthException::class, 403, 'Google gave no access token: status 403: PERMISSION_DENIED Permission denied on resource.'],
+    // composed: echoes of the request
+    'a gateway that echoes the request' => [fn () => googleRefusal(502, 'Bad gateway: '.googleTokenRequest()->getBody()), OAuthException::class, 502, 'Google gave no access token: status 502'],
+    'an error that does' => [fn () => googleRefusal(400, '{"error":"invalid_request","error_description":"bad 1//google-refresh-token or 1%2F%2Fgoogle-refresh-token"}'), OAuthException::class, 400, 'Google gave no access token: status 400: invalid_request bad ******** or ********'],
+    'out of reach' => [fn () => new ConnectException('Connection refused', googleTokenRequest()), ConnectionException::class, null, 'Google gave no access token: Connection refused'],
+    'cut off' => [fn () => new RequestException('Connection reset', googleTokenRequest()), ConnectionException::class, null, 'Google gave no access token: Connection reset'],
+    // cURL's error for a body shorter than its headers said, which Guzzle gives the response
+    'cut off after its headers' => [fn () => new RequestException('transfer closed', googleTokenRequest(), new Response(200)), ConnectionException::class, null, 'Google gave no access token: transfer closed'],
 ]);
+
+test('a project Google can\'t name says so', function () {
+    $credentials = new class implements FetchAuthTokenInterface, ProjectIdProviderInterface
+    {
+        public function fetchAuthToken(?callable $httpHandler = null): array
+        {
+            return ['access_token' => 'adc-token', 'expires_in' => 3600];
+        }
+
+        public function getCacheKey(): ?string
+        {
+            return null;
+        }
+
+        public function getLastReceivedToken(): ?array
+        {
+            return null;
+        }
+
+        public function getProjectId(?callable $httpHandler = null): string
+        {
+            throw googleRefusal(403, '{"error":{"code":403,"message":"Permission denied on resource.","status":"PERMISSION_DENIED"}}');
+        }
+    };
+
+    expect(fn () => new Vertex(region: 'global', credentials: $credentials))->toThrow(OAuthException::class, 'Google gave no project ID (pass the project yourself): status 403: PERMISSION_DENIED');
+});
 
 test('after a 401, a refused Google token request gives the API\'s error, and one to try later is thrown', function (int $status, string $class, string $message) {
     $history = [];

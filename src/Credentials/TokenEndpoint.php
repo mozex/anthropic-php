@@ -143,9 +143,10 @@ class TokenEndpoint
             }
 
             $text = str_replace($secret, '********', $text);
+            // a JWT's parts one by one, its dots left out: a piece can stand beside a path or `...`
             $text = (string) preg_replace_callback(
-                '#[\w.~+/-]{'.self::PIECE_LENGTH.',}#',
-                fn (array $run): string => str_contains($secret, rtrim($run[0], '.')) ? '********' : $run[0],
+                '/[\w-]{'.self::PIECE_LENGTH.',}/',
+                fn (array $run): string => str_contains($secret, $run[0]) ? '********' : $run[0],
                 $text,
             );
         }

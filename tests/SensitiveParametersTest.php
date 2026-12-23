@@ -5,6 +5,13 @@ declare(strict_types=1);
 use Anthropic\Client;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Factory;
+use Anthropic\Platforms\Aws;
+use Anthropic\Platforms\Bedrock;
+use Anthropic\Platforms\BedrockMantle;
+use Anthropic\Platforms\Foundry;
+use Anthropic\Platforms\GoogleCloud;
+use Anthropic\Platforms\Platform;
+use Anthropic\Platforms\Vertex;
 use Anthropic\ValueObjects\Transporter\Headers;
 
 /**
@@ -59,6 +66,20 @@ test('a request options error keeps the credentials out of the trace', function 
     'headers that aren\'t an array' => [['headers' => 'Authorization: Bearer sk-ant-oat01-trace']],
     'a header that isn\'t a string' => [['headers' => ['Authorization' => ['Bearer sk-ant-oat01-trace']]]],
 ]);
+
+test('a platform keeps a base URL, a region and a resource out of a trace, since each can hold a key by mistake', function (string $class) {
+    $unmarked = [];
+
+    foreach ((new ReflectionClass($class))->getMethods() as $method) {
+        foreach ($method->getParameters() as $parameter) {
+            if (in_array($parameter->getName(), ['baseUrl', 'region', 'resource', 'url', 'name'], true) && $parameter->getAttributes(SensitiveParameter::class) === [] && ! in_array($method->getName(), ['absoluteUrl', 'route'], true)) {
+                $unmarked[] = "{$method->getName()}(\${$parameter->getName()})";
+            }
+        }
+    }
+
+    expect($unmarked)->toBe([]);
+})->with([Platform::class, Foundry::class, Aws::class, BedrockMantle::class, Bedrock::class, GoogleCloud::class, Vertex::class]);
 
 test('the methods that take a credential keep it out of a trace', function (string $class, string $method, int $position = 0) {
     expect((new ReflectionParameter([$class, $method], $position))->getAttributes(SensitiveParameter::class))->not->toBeEmpty();

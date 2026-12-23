@@ -81,9 +81,9 @@ class TokenCache implements TokenProviderContract
 
     /**
      * Asks the provider for another token after the API refused the one given, and says whether there's another to send:
-     * not when the exchange is refused (an identity token is often good for one) or gives the same one. The refused one
-     * stays until another takes its place: a 401 isn't always about the token, and without one that works every later
-     * request would fail.
+     * not when the exchange is refused (an identity token is often good for one), can't be made or gives the same one, so
+     * the API's own error is what's seen. The refused one stays until another takes its place: a 401 isn't always about
+     * the token, and without one that works every later request would fail.
      *
      * @throws OAuthException when the exchange got no answer, or one that says to try later
      */
@@ -98,12 +98,10 @@ class TokenCache implements TokenProviderContract
 
         try {
             return $this->refresh($refused)->token() !== $refused->token();
-        } catch (OAuthException $exception) {
-            if (in_array($exception->statusCode, [0, 429], true) || $exception->statusCode >= 500) {
-                throw $exception;
-            }
+        } catch (Throwable $exception) {
+            $later = $exception instanceof OAuthException && (in_array($exception->statusCode, [0, 429], true) || $exception->statusCode >= 500);
 
-            return false;
+            return $later ? throw $exception : false;
         }
     }
 

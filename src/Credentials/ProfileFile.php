@@ -67,7 +67,14 @@ class ProfileFile
             return null;
         }
 
-        return sprintf('it belongs to user %d with mode %04o, where it has to belong to this process\'s user%s or to root, with none of the bits %04o. Fix: %s', $owner, $mode & 0777, $user === null ? '' : " ({$user})", $forbidden, $owned ? $fix : "chown {$user}");
+        // only its owner can change a file's mode: one mounted into a container is changed outside it, or copied in
+        $fix = match (true) {
+            ! $owned => "chown {$user}",
+            $owner === 0 && $user !== 0 => "{$fix} as root, or copy it to a file of this user's own:",
+            default => $fix,
+        };
+
+        return sprintf('it belongs to user %d with mode %04o, where it has to belong to this process\'s user%s or to root, with none of the bits %04o. Fix: %s', $owner, $mode & 0777, $user === null ? '' : " ({$user})", $forbidden, $fix);
     }
 
     private static function read(string $path, int $forbidden, string $fix): string

@@ -9,6 +9,7 @@ use Anthropic\Exceptions\InvalidArgumentException;
 use Closure;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use SensitiveParameter;
 
 /**
  * Claude Models on Google Cloud (Anthropic managed): a workspace's requests go to
@@ -51,7 +52,7 @@ class GoogleCloud extends Platform
         ?string $project = null,
         ?string $location = null,
         private readonly ?string $workspaceId = null,
-        ?string $baseUrl = null,
+        #[SensitiveParameter] ?string $baseUrl = null,
         ?Closure $tokenProvider = null,
         ?object $credentials = null,
     ) {
@@ -96,7 +97,7 @@ class GoogleCloud extends Platform
         ?string $project = null,
         ?string $location = null,
         ?string $workspaceId = null,
-        ?string $baseUrl = null,
+        #[SensitiveParameter] ?string $baseUrl = null,
         ?Closure $tokenProvider = null,
         ?object $credentials = null,
     ): self {

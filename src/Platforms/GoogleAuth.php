@@ -14,6 +14,8 @@ use Google\Auth\ProjectIdProviderInterface;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
 use Http\Discovery\Psr17Factory;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
 use SensitiveParameter;
 use Throwable;
@@ -77,7 +79,8 @@ class GoogleAuth
         try {
             return $this->fetch();
         } catch (Throwable $exception) {
-            if ($kept === null || $left <= self::MANDATORY_SECONDS) {
+            // measured again: a token endpoint that never answers can take longer than the token had left
+            if ($kept === null || ($this->expiresAt !== null && $this->expiresAt - time() <= self::MANDATORY_SECONDS)) {
                 throw $exception;
             }
 
@@ -116,7 +119,7 @@ class GoogleAuth
     public function projectId(): ?string
     {
         $credentials = $this->credentials();
-        $project = $credentials instanceof ProjectIdProviderInterface ? self::guarded(fn (): mixed => $credentials->getProjectId()) : null;
+        $project = $credentials instanceof ProjectIdProviderInterface ? self::guarded('project ID (pass the project yourself)', fn (): mixed => $credentials->getProjectId()) : null;
 
         return is_string($project) && $project !== '' ? $project : null;
     }
@@ -126,7 +129,7 @@ class GoogleAuth
      */
     private function fetch(): string
     {
-        $fetched = self::guarded(fn (): array => $this->credentials()->fetchAuthToken());
+        $fetched = self::guarded('access token', fn (): array => $this->credentials()->fetchAuthToken());
         $token = $fetched['access_token'] ?? null;
 
         if (! is_string($token) || $token === '') {
@@ -154,28 +157,50 @@ class GoogleAuth
 
     /**
      * What the package answers, Guzzle's exceptions turned into this client's, neither chained: a refusal is an
-     * `OAuthException` with its status, and no answer a `ConnectionException`, which the client's retries take up, its
-     * request without its headers and body.
+     * `OAuthException` with its status, and no answer, or one cut off, a `ConnectionException`, which the client's retries
+     * take up, its request without its headers and body.
      *
      * @template TResult
      *
+     * @param  string  $wanted  what Google was asked for, for the message
      * @param  Closure(): TResult  $call
      * @return TResult
      */
-    private static function guarded(Closure $call): mixed
+    private static function guarded(string $wanted, Closure $call): mixed
     {
         try {
             return $call();
         } catch (ConnectException|RequestException $exception) {
+            $request = $exception->getRequest();
             $response = $exception instanceof RequestException ? $exception->getResponse() : null;
 
-            if ($response !== null) {
-                throw new OAuthException($response->getStatusCode(), 'Google gave no access token: '.$exception->getMessage());
+            // Guzzle attaches the response whose body was cut off, whatever its status
+            if ($response !== null && $response->getStatusCode() >= 400) {
+                throw new OAuthException($response->getStatusCode(), "Google gave no {$wanted}: status {$response->getStatusCode()}".self::reason($request, $response));
             }
 
-            $request = $exception->getRequest();
-
-            throw new ConnectionException(new ConnectException($exception->getMessage(), (new Psr17Factory)->createRequest($request->getMethod(), $request->getUri()->withUserInfo(''))));
+            throw new ConnectionException(new ConnectException("Google gave no {$wanted}: {$exception->getMessage()}", (new Psr17Factory)->createRequest($request->getMethod(), $request->getUri()->withUserInfo(''))));
         }
+    }
+
+    /**
+     * The error a refusal's body names, never the body itself, which can echo the request: `invalid_grant` and its
+     * description from the token endpoint, or a Google API's status and message. What was sent is masked in it.
+     */
+    private static function reason(RequestInterface $request, ResponseInterface $response): string
+    {
+        $decoded = json_decode((string) $response->getBody(), true);
+        $error = is_array($decoded) ? ($decoded['error'] ?? null) : null;
+        $named = is_array($error) ? [$error['status'] ?? null, $error['message'] ?? null] : [$error, is_array($decoded) ? ($decoded['error_description'] ?? null) : null];
+        $reason = implode(' ', array_filter($named, fn (mixed $part): bool => is_string($part) && $part !== ''));
+
+        // a form, but for a Google API's JSON
+        parse_str((string) $request->getBody(), $sent);
+
+        foreach (array_filter($sent, fn (mixed $value): bool => is_string($value) && strlen($value) >= 8) as $value) {
+            $reason = str_replace([$value, rawurlencode($value), urlencode($value)], '********', $reason);
+        }
+
+        return $reason === '' ? '' : ": {$reason}";
     }
 }

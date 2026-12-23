@@ -14,6 +14,17 @@ namespace Aws\Signature {
     }
 }
 
+// A Google token's age, by the time() the platforms call unqualified: withPlatformTime() moves it on.
+
+namespace Anthropic\Platforms {
+    function time(): int
+    {
+        $later = $GLOBALS['anthropicPlatformTime'] ?? 0;
+
+        return \time() + (is_int($later) ? $later : 0);
+    }
+}
+
 namespace {
     use Anthropic\Client;
     use Anthropic\Platforms\Platform;
@@ -154,6 +165,20 @@ namespace {
             return $callback();
         } finally {
             unset($GLOBALS['anthropicAwsSigningTime']);
+        }
+    }
+
+    /**
+     * Moves the platforms' clock on by the seconds given, until the callback ends or moves it again.
+     */
+    function withPlatformTime(Closure $callback): mixed
+    {
+        try {
+            return $callback(function (int $seconds): void {
+                $GLOBALS['anthropicPlatformTime'] = ($GLOBALS['anthropicPlatformTime'] ?? 0) + $seconds;
+            });
+        } finally {
+            unset($GLOBALS['anthropicPlatformTime']);
         }
     }
 

@@ -9,6 +9,7 @@ use Anthropic\Exceptions\InvalidArgumentException;
 use Closure;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use SensitiveParameter;
 use stdClass;
 
 /**
@@ -50,9 +51,9 @@ class Vertex extends Platform
      * @param  object|null  $credentials  `google/auth` credentials (a `FetchAuthTokenInterface`), else the application default
      */
     public function __construct(
-        ?string $region = null,
+        #[SensitiveParameter] ?string $region = null,
         ?string $project = null,
-        ?string $baseUrl = null,
+        #[SensitiveParameter] ?string $baseUrl = null,
         ?Closure $tokenProvider = null,
         ?object $credentials = null,
     ) {
@@ -97,9 +98,9 @@ class Vertex extends Platform
      * @param  (Closure(): string)|null  $tokenProvider
      */
     public static function fromEnvironment(
-        ?string $region = null,
+        #[SensitiveParameter] ?string $region = null,
         ?string $project = null,
-        ?string $baseUrl = null,
+        #[SensitiveParameter] ?string $baseUrl = null,
         ?Closure $tokenProvider = null,
         ?object $credentials = null,
     ): self {

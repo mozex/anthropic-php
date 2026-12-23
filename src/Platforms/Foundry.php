@@ -32,8 +32,8 @@ class Foundry extends Platform
     public function __construct(
         #[SensitiveParameter] private readonly ?string $apiKey = null,
         #[SensitiveParameter] private readonly ?string $authToken = null,
-        ?string $resource = null,
-        ?string $baseUrl = null,
+        #[SensitiveParameter] ?string $resource = null,
+        #[SensitiveParameter] ?string $baseUrl = null,
         ?Closure $tokenProvider = null,
     ) {
         $credentials = count(array_filter([self::filled($apiKey), self::filled($authToken), $tokenProvider !== null]));
@@ -56,7 +56,7 @@ class Foundry extends Platform
      *
      * @param  (Closure(): string)|null  $tokenProvider
      */
-    public static function fromEnvironment(?string $resource = null, ?string $baseUrl = null, ?Closure $tokenProvider = null): self
+    public static function fromEnvironment(#[SensitiveParameter] ?string $resource = null, #[SensitiveParameter] ?string $baseUrl = null, ?Closure $tokenProvider = null): self
     {
         $given = self::filled($resource) || self::filled($baseUrl);
 
@@ -102,7 +102,7 @@ class Foundry extends Platform
     /**
      * The resource's URL, or the one given with any `/v1` or `/v1/messages` at its end dropped, then `/v1`.
      */
-    private static function baseUriFor(?string $resource, ?string $baseUrl): string
+    private static function baseUriFor(#[SensitiveParameter] ?string $resource, #[SensitiveParameter] ?string $baseUrl): string
     {
         if (self::filled($resource) && self::filled($baseUrl)) {
             throw new InvalidArgumentException('Pass Foundry a resource or a base URL, not both.');

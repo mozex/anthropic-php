@@ -35,8 +35,8 @@ class Bedrock extends Platform
 
     public function __construct(
         #[SensitiveParameter] private readonly ?string $apiKey = null,
-        ?string $region = null,
-        ?string $baseUrl = null,
+        #[SensitiveParameter] ?string $region = null,
+        #[SensitiveParameter] ?string $baseUrl = null,
         ?string $awsAccessKey = null,
         #[SensitiveParameter] ?string $awsSecretAccessKey = null,
         #[SensitiveParameter] ?string $awsSessionToken = null,
@@ -56,7 +56,7 @@ class Bedrock extends Platform
      * region in AWS's config file, then `us-east-1`), each unless given; without a token, the AWS SDK's default chain
      * signs.
      */
-    public static function fromEnvironment(?string $region = null, ?string $baseUrl = null): self
+    public static function fromEnvironment(#[SensitiveParameter] ?string $region = null, #[SensitiveParameter] ?string $baseUrl = null): self
     {
         return new self(
             apiKey: Environment::get('AWS_BEARER_TOKEN_BEDROCK'),

@@ -28,8 +28,8 @@ class BedrockMantle extends Platform
 
     public function __construct(
         #[SensitiveParameter] private readonly ?string $apiKey = null,
-        ?string $region = null,
-        ?string $baseUrl = null,
+        #[SensitiveParameter] ?string $region = null,
+        #[SensitiveParameter] ?string $baseUrl = null,
         ?string $awsAccessKey = null,
         #[SensitiveParameter] ?string $awsSecretAccessKey = null,
         #[SensitiveParameter] ?string $awsSessionToken = null,
@@ -50,7 +50,7 @@ class BedrockMantle extends Platform
      * Reads AWS_BEARER_TOKEN_BEDROCK (then ANTHROPIC_AWS_API_KEY), ANTHROPIC_BEDROCK_MANTLE_BASE_URL and AWS_REGION
      * (then AWS_DEFAULT_REGION), each unless given; without a token, the AWS SDK's default chain signs.
      */
-    public static function fromEnvironment(?string $region = null, ?string $baseUrl = null): self
+    public static function fromEnvironment(#[SensitiveParameter] ?string $region = null, #[SensitiveParameter] ?string $baseUrl = null): self
     {
         return new self(
             apiKey: Environment::get('AWS_BEARER_TOKEN_BEDROCK') ?? Environment::get('ANTHROPIC_AWS_API_KEY'),

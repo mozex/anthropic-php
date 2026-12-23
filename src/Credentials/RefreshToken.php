@@ -27,6 +27,11 @@ class RefreshToken implements TokenProviderContract
 
     private const REFRESH_SECONDS = 120;
 
+    /**
+     * How much of its life a stored token needs to be served when it can't be refreshed.
+     */
+    private const LAST_SECONDS = 30;
+
     private const RENAME_ATTEMPTS = 5;
 
     private SensitiveParameterValue $refreshToken;
@@ -70,7 +75,7 @@ class RefreshToken implements TokenProviderContract
                 }
 
                 $stored = ProfileFile::secret($this->credentialsFile);
-                $token = $this->stored($stored) ?? $this->refresh($stored);
+                $token = $this->stored($stored) ?? ($this->writable() ? $this->refresh($stored) : $this->unwritable($stored));
             } finally {
                 if ($lock !== false) {
                     flock($lock, LOCK_UN);
@@ -85,12 +90,12 @@ class RefreshToken implements TokenProviderContract
     }
 
     /**
-     * The stored access token while it has two minutes left and isn't the one just refused; the stored refresh token
-     * taken up when another process wrote it (it differs from the one the file held before).
+     * The stored access token while it has that long left (two minutes) and isn't the one just refused; the stored refresh
+     * token taken up when another process wrote it (it differs from the one the file held before).
      *
      * @param  array<array-key, mixed>  $stored
      */
-    private function stored(#[SensitiveParameter] array $stored): ?AccessToken
+    private function stored(#[SensitiveParameter] array $stored, int $least = self::REFRESH_SECONDS): ?AccessToken
     {
         if (is_string($stored['refresh_token'] ?? null) && $stored['refresh_token'] !== '' && $stored['refresh_token'] !== $this->inFile->getValue()) {
             $this->refreshToken = new SensitiveParameterValue($stored['refresh_token']);
@@ -105,7 +110,48 @@ class RefreshToken implements TokenProviderContract
 
         $token = new AccessToken($accessToken, Profiles::expiresAt($stored));
 
-        return $token->isExpired(self::REFRESH_SECONDS) ? null : $token;
+        return $token->isExpired($least) ? null : $token;
+    }
+
+    /**
+     * Whether `persist()` will be able to keep what an exchange gives: by writing over the file, or by putting another in
+     * its place. A file that takes no write can still be replaced through its directory, unless it's mounted on its own, so
+     * there its contents are put back as they are to find out.
+     */
+    private function writable(): bool
+    {
+        if (is_writable($this->credentialsFile)) {
+            return true;
+        }
+
+        if (! is_writable(dirname($this->credentialsFile))) {
+            return false;
+        }
+
+        if (! is_file($this->credentialsFile)) {
+            return true;
+        }
+
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            $contents = file_get_contents($this->credentialsFile);
+
+            return is_string($contents) && $this->replace($contents);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * The stored token until its last 30 seconds, where it can't be refreshed.
+     *
+     * @param  array<array-key, mixed>  $stored
+     */
+    private function unwritable(#[SensitiveParameter] array $stored): AccessToken
+    {
+        return $this->stored($stored, self::LAST_SECONDS)
+            ?? throw new RuntimeException("The login in {$this->credentialsFile} needs a new access token, and the file can't be written or replaced: a refresh would lose the login. Let this process write there, or keep the file fresh from one that can.");
     }
 
     /**
@@ -113,11 +159,6 @@ class RefreshToken implements TokenProviderContract
      */
     private function refresh(#[SensitiveParameter] array $stored): AccessToken
     {
-        // `persist()` replaces the file through its directory, or writes over it
-        if (! is_writable($this->credentialsFile) && ! is_writable(dirname($this->credentialsFile))) {
-            throw new RuntimeException("The login in {$this->credentialsFile} needs a new access token, and neither the file nor its directory can be written: a refresh would lose the login. Let this process write there, or keep the file fresh from one that can.");
-        }
-
         /** @var string $refreshToken */
         $refreshToken = $this->refreshToken->getValue();
 

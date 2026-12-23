@@ -11,6 +11,7 @@ use Http\Discovery\Psr17Factory;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\UriInterface;
+use SensitiveParameter;
 use stdClass;
 
 /**
@@ -80,7 +81,7 @@ abstract class Platform
      * The value given, else the first of these environment variables that's set. A blank one is none, so a `config()`
      * value left empty doesn't hide the variable.
      */
-    protected static function given(?string $value, string ...$variables): ?string
+    protected static function given(#[SensitiveParameter] ?string $value, string ...$variables): ?string
     {
         if (self::filled($value)) {
             return $value;
@@ -101,7 +102,7 @@ abstract class Platform
      * A name that becomes a part of the platform's host (a resource, a region), trimmed: anything but letters, digits and
      * hyphens would send the credential to another host.
      */
-    protected static function hostPart(string $name, string $platform, string $what): string
+    protected static function hostPart(#[SensitiveParameter] string $name, string $platform, string $what): string
     {
         $name = trim($name);
 
@@ -116,7 +117,7 @@ abstract class Platform
      * A base URL of the caller's, trimmed, trailing slashes dropped. One with a query or a fragment is refused without
      * being shown (a query can hold a key), since the API's path would go inside it.
      */
-    protected static function root(string $url, string $platform): string
+    protected static function root(#[SensitiveParameter] string $url, string $platform): string
     {
         $url = rtrim(trim($url), '/');
 
