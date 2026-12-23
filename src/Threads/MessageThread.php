@@ -572,6 +572,108 @@ class MessageThread
         $this->startNewThread();
     }
 
+    /**
+     * After a turn Claude refused, takes off the history what later turns would send again though they don't give it: the
+     * messages still staged (a failed run's tool results, say) or, when the turn gave none of its own (`$resumed`), the
+     * paused reply or the unanswered message it sent again. Then back to the first place that takes a user message, where
+     * no call is left without its result. The turn's own messages are off already, and the first `$started` ones stay.
+     *
+     * @internal for the Laravel package's stored conversations
+     */
+    public function takeBackRefused(bool $resumed, int $started = 0): void
+    {
+        $this->assertIdle();
+        $recorded = [...$this->stored, ...$this->staged];
+        $keep = max($started, count($this->stored));
+        $last = $keep > $started ? $recorded[$keep - 1] : null;
+
+        if ($keep === count($recorded)) {
+            if (! $resumed || $last === null || ($last instanceof CreateResponse && ! in_array($last->stop_reason, ['pause_turn', 'compaction'], true))) {
+                return;
+            }
+
+            $keep -= self::replyOf($last) === null ? 0 : 1;
+
+            // a paused turn was under way, but nothing answered the message before a compaction's pause or a stream cut off
+            while ($keep > $started && ! ($last instanceof CreateResponse && $last->stop_reason === 'pause_turn') && self::messageParam($recorded[$keep - 1])['role'] !== 'assistant') {
+                $keep--;
+            }
+        }
+
+        while ($keep > $started && ! self::takesUserMessage(array_slice($recorded, 0, $keep))) {
+            $keep--;
+        }
+
+        $this->rewindTo($this->fork($keep));
+    }
+
+    /**
+     * Whether a reply's content leaves a call only the server can answer, its result due in the next reply: a server or MCP
+     * tool still running, or a call code execution made. A refused model's, before the last `fallback` block, isn't one.
+     *
+     * @internal for the tool runner
+     *
+     * @param  array<array-key, mixed>  $content
+     */
+    public static function waitsForServer(array $content): bool
+    {
+        $waiting = [];
+
+        foreach ($content as $block) {
+            $block = is_array($block) ? $block : [];
+            $caller = is_array($block['caller'] ?? null) ? $block['caller']['type'] ?? null : null;
+            $id = is_string($block['id'] ?? null) ? $block['id'] : '';
+
+            if (($block['type'] ?? null) === 'fallback') {
+                $waiting = [];
+            } elseif (in_array($block['type'] ?? null, ['server_tool_use', 'mcp_tool_use'], true) || (($block['type'] ?? null) === 'tool_use' && is_string($caller) && str_starts_with($caller, 'code_execution'))) {
+                $waiting[$id] = true;
+            } elseif (is_string($block['tool_use_id'] ?? null)) {
+                unset($waiting[$block['tool_use_id']]);
+            }
+        }
+
+        return $waiting !== [];
+    }
+
+    /**
+     * Whether the API takes a user message after this history: no call of its last assistant message is left without a
+     * result. A reply cut off partway goes without such a call, so it takes one.
+     *
+     * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $recorded
+     */
+    private static function takesUserMessage(array $recorded): bool
+    {
+        $after = [];
+
+        foreach (array_reverse($recorded) as $one) {
+            $message = self::messageParam($one);
+
+            if (($message['role'] ?? null) !== 'assistant') {
+                $after[] = $message;
+
+                continue;
+            }
+
+            $content = is_array($message['content'] ?? null) ? $message['content'] : [];
+            $calls = [];
+
+            foreach ($content as $block) {
+                $type = is_array($block) ? $block['type'] ?? null : null;
+
+                if ($type === 'fallback') {
+                    $calls = [];
+                } elseif (is_array($block) && $type === 'tool_use' && is_string($block['id'] ?? null)) {
+                    $calls[$block['id']] = true;
+                }
+            }
+
+            return $one instanceof PartialReply || (! self::waitsForServer($content) && array_diff_key($calls, self::answeredCalls($after)) === []);
+        }
+
+        return true;
+    }
+
     private function startNewThread(): void
     {
         if ($this->isThreading()) {
@@ -670,7 +772,8 @@ class MessageThread
     /**
      * The history as a request that sends all of it carries it: the answered messages sent again, then the other
      * stored ones and `$pending`, without what a refused model left that can't go back, nor a reply cut off partway's
-     * calls that got no result.
+     * calls that got no result. A system message nothing answered, as when its stream was cut off, goes after the user
+     * messages that follow it, since the API refuses a user message right after one.
      *
      * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $pending
      * @return list<array<array-key, mixed>>
@@ -692,9 +795,40 @@ class MessageThread
         }
 
         // a cut reply goes whole when nothing of it is left, or only the note that a fallback model was about to take over
-        return array_values(array_filter(self::withoutRefusedParts($messages), fn (array $message, int $index): bool => ! $recorded[$index] instanceof PartialReply
+        return self::withSystemAfterUser(array_values(array_filter(self::withoutRefusedParts($messages), fn (array $message, int $index): bool => ! $recorded[$index] instanceof PartialReply
             || ! is_array($message['content'] ?? null)
-            || array_filter($message['content'], fn (mixed $block): bool => ! is_array($block) || ($block['type'] ?? null) !== 'fallback') !== [], ARRAY_FILTER_USE_BOTH));
+            || array_filter($message['content'], fn (mixed $block): bool => ! is_array($block) || ($block['type'] ?? null) !== 'fallback') !== [], ARRAY_FILTER_USE_BOTH)));
+    }
+
+    /**
+     * Each run of system messages directly before user ones moved after them, unless none of it has content (one that only
+     * sets the effort can stand anywhere).
+     *
+     * @param  list<array<array-key, mixed>>  $messages
+     * @return list<array<array-key, mixed>>
+     */
+    private static function withSystemAfterUser(array $messages): array
+    {
+        $ordered = $held = [];
+
+        foreach ($messages as $message) {
+            $role = $message['role'] ?? null;
+
+            if ($role === 'system') {
+                $held[] = $message;
+
+                continue;
+            }
+
+            if ($role !== 'user' || array_filter($held, fn (array $system): bool => ! in_array($system['content'] ?? null, [null, '', []], true)) === []) {
+                array_push($ordered, ...$held);
+                $held = [];
+            }
+
+            $ordered[] = $message;
+        }
+
+        return [...$ordered, ...$held];
     }
 
     /**

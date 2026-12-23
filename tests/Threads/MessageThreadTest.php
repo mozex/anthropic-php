@@ -710,3 +710,50 @@ test('a call kept at a stop sequence goes back without it, in a new thread', fun
     expect(sentTurns($fake)[1]['thread'])->toBe(['type' => 'create'])
         ->and(sentTurns($fake)[1]['messages'][1])->toBe(['role' => 'assistant', 'content' => [Blocks::text('Let me check.')]]);
 });
+
+test('a system message nothing answered goes after the next user message, which the API refuses right after one', function () {
+    // composed: the mid-conversation system messages page's order, its stream dropped before any output
+    $dropped = CreateStreamedResponse::fake([['type' => 'message_start', 'message' => ['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'type' => 'message', 'role' => 'assistant', 'content' => [], 'model' => 'claude-haiku-4-5', 'stop_reason' => null, 'stop_sequence' => null, 'usage' => ['input_tokens' => 25, 'output_tokens' => 1]]]]);
+    $fake = new ClientFake([$dropped, threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF'), alreadyContinued(), threadReply('msg_01XFDUDYJgAACzvnptvVoYEL')]);
+    $thread = threadOn($fake);
+    $user = fn (string $text): array => ['role' => 'user', 'content' => $text];
+    $system = ['role' => 'system', 'content' => 'Plan mode is off. You can edit files.'];
+    $effort = ['role' => 'system', 'content' => [], 'output_config' => ['effort' => 'low']];
+
+    iterator_to_array($thread->sendStream([$user('Hello'), $system]));
+    $thread->send([$user('And again'), $effort]);
+    // the history goes whole again, in the same order, and a message that only sets the effort stays where it is
+    $thread->send([$effort, $user('Once more')]);
+    [, $second, , $fourth] = sentTurns($fake);
+
+    expect($second['messages'])->toBe([$user('Hello'), $user('And again'), $system, $effort])
+        ->and($fourth['messages'])->toBe([...$second['messages'], ['role' => 'assistant', 'content' => [['type' => 'text', 'text' => 'Hello!']]], $effort, $user('Once more')])
+        ->and($thread->messages()[1])->toBe($system);
+});
+
+test('what a refused turn sent without being given it comes off, back to where a user message can follow', function (array $history, CreateResponse $reply, ?array $staged, array $roles) {
+    $fake = new ClientFake([$reply]);
+    $thread = threadOn($fake);
+    $thread->send($history);
+    $thread->append(...($staged === null ? [] : [$staged]));
+    $thread->takeBackRefused(resumed: true);
+
+    expect(array_column($thread->messages(), 'role'))->toBe($roles)
+        ->and($thread->previousMessageId())->toBe($reply->stop_reason === 'end_turn' ? $reply->id : null);
+})->with(function (): array {
+    $user = ['role' => 'user', 'content' => 'Hello'];
+    $result = fn (string $id): array => ['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => $id, 'content' => '15 degrees']]];
+    $call = fn (string $id, array $more = []): array => ['type' => 'tool_use', 'id' => $id, 'name' => 'get_weather', 'input' => ['location' => 'Paris'], ...$more];
+    // composed: the programmatic tool calling page's call from code execution
+    $caller = ['caller' => ['type' => 'code_execution_20260120', 'tool_id' => 'srvtoolu_1']];
+    $code = ['type' => 'server_tool_use', 'id' => 'srvtoolu_1', 'name' => 'code_execution', 'input' => ['code' => 'await get_weather()']];
+    $replied = fn (array $content, string $stop = 'tool_use'): CreateResponse => CreateResponse::fake(['content' => $content, 'stop_reason' => $stop]);
+
+    return [
+        'the results of a call, with the call' => [[$user], $replied([$call('toolu_1')]), $result('toolu_1'), ['user']],
+        'a call the caller wrote, answered, stays' => [[$user, ['role' => 'assistant', 'content' => [$call('toolu_0')]], $result('toolu_0')], $replied([$call('toolu_1')]), $result('toolu_1'), ['user', 'assistant', 'user']],
+        'a round whose code execution never ended goes too' => [[$user, ['role' => 'assistant', 'content' => [$code, $call('toolu_0', $caller)]], $result('toolu_0')], $replied([$call('toolu_1', $caller)]), $result('toolu_1'), ['user']],
+        'a paused turn, not the message it was answering' => [[$user], $replied([$code], 'pause_turn'), null, ['user']],
+        'a finished exchange stays' => [[$user], $replied([Blocks::text('Hello!')], 'end_turn'), null, ['user', 'assistant']],
+    ];
+});

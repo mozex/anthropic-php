@@ -1318,33 +1318,15 @@ abstract class BaseToolRunner implements IteratorAggregate
      */
     private function takesResultsAlone(): bool
     {
-        $waiting = [];
-
         foreach (array_reverse($this->history()) as $message) {
             $message = $message instanceof CreateResponse ? MessageThread::messageParameter($message) : $message;
 
-            if (($message['role'] ?? null) !== 'assistant') {
-                continue;
+            if (($message['role'] ?? null) === 'assistant') {
+                return is_array($message['content'] ?? null) && MessageThread::waitsForServer($message['content']);
             }
-
-            foreach (is_array($message['content'] ?? null) ? $message['content'] : [] as $block) {
-                $block = is_array($block) ? $block : [];
-                $caller = is_array($block['caller'] ?? null) ? $block['caller']['type'] ?? null : null;
-                $id = is_string($block['id'] ?? null) ? $block['id'] : '';
-
-                if (($block['type'] ?? null) === 'fallback') {
-                    $waiting = [];
-                } elseif (in_array($block['type'] ?? null, ['server_tool_use', 'mcp_tool_use'], true) || (($block['type'] ?? null) === 'tool_use' && is_string($caller) && str_starts_with($caller, 'code_execution'))) {
-                    $waiting[$id] = true;
-                } elseif (is_string($block['tool_use_id'] ?? null)) {
-                    unset($waiting[$block['tool_use_id']]);
-                }
-            }
-
-            break;
         }
 
-        return $waiting !== [];
+        return false;
     }
 
     /**
