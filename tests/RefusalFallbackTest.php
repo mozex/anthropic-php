@@ -392,6 +392,15 @@ test('iterations the answer brought are kept behind the refused attempts, its la
         ->and($response->toArray()['usage']['iterations'][2]['model'])->toBe($served['model'])
         ->and($response->usage->iterations[2]->inputTokens)->toBe($served['usage']['iterations'][1]['input_tokens']);
 
+    // composed: a refusal that compacted first, whose tokens are billed too
+    $refusal = fallbackRefusal();
+    $refusal['usage']['iterations'] = [['type' => 'compaction', 'input_tokens' => 5000, 'output_tokens' => 900], ['type' => 'fallback_message', 'input_tokens' => 412, 'output_tokens' => 0]];
+    $http = new FallbackRecordingClient(fallbackJson($refusal), fallbackJson(fallbackServed()));
+    $response = fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest());
+
+    expect(array_map(fn (array $entry): array => [$entry['type'], $entry['model'], $entry['input_tokens']], $response->toArray()['usage']['iterations']))
+        ->toBe([['compaction', 'claude-fable-5', 5000], ['message', 'claude-fable-5', 412], ['fallback_message', 'claude-opus-4-8', 412]]);
+
     // composed: the compaction alone, so the answer's own attempt is added
     $served['usage']['iterations'] = [$served['usage']['iterations'][0]];
     $http = new FallbackRecordingClient(fallbackJson(fallbackRefusal()), fallbackJson($served));
@@ -937,6 +946,17 @@ test('once server tools ran, a refused claim goes again without it in strict mod
     // composed: the fixture's search as an MCP tool's call
     'an MCP tool' => [['"type":"server_tool_use"' => '"type":"mcp_tool_use"']],
 ]);
+
+test('the strict retry after a server tool goes once more when the token can not be checked for now', function () {
+    $sent = [];
+    $events = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [fallbackSse('RefusalFallbackToolRefused'), fallbackTokenRejected(), fallbackTokenUnavailable(), fallbackSse('RefusalFallbackServed')], $sent);
+    $bodies = splicedBodies($sent);
+
+    expect($bodies)->toHaveCount(4)
+        ->and($bodies[3])->toBe($bodies[2])
+        ->and($bodies[3]['fallback_credit_token']['mode'])->toBe('strict')
+        ->and(splicedOfType($events, 'message_delta')[0]['delta']['stop_reason'])->toBe('end_turn');
+});
 
 test('a platform that redeems only the unchanged request answers a stream refused after a server tool', function () {
     // composed: the refusal without the flag, as Amazon Bedrock and Google managed Google Cloud can leave it out

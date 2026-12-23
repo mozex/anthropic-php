@@ -107,6 +107,13 @@ class AwsSigner
             throw new RuntimeException('The AWS credential provider gave no credentials.');
         }
 
+        // Both go out in headers, which the HTTP client would refuse with the value in its message.
+        foreach (['access key ID' => $credentials->getAccessKeyId(), 'session token' => $credentials->getSecurityToken()] as $name => $value) {
+            if (is_string($value) && preg_match('/[^!-~]/', $value) === 1) {
+                throw new InvalidArgumentException("The AWS {$name} holds a line break or another character a header can't carry.");
+            }
+        }
+
         $held = [];
 
         foreach ([...self::TRACE_HEADERS, ...self::propagatorFields()] as $name) {

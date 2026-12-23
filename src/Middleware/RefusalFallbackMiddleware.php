@@ -159,7 +159,7 @@ class RefusalFallbackMiddleware
                 break;
             }
 
-            $iterations[] = self::iteration($message, 'message', $model);
+            $iterations = [...$iterations, ...self::iterations($message, false, $model)];
             $entry = $this->chain[$index];
 
             if ($this->onFallback !== null) {
@@ -263,36 +263,49 @@ class RefusalFallbackMiddleware
      */
     private function hop(RequestInterface $request, Closure $next, array $body, array $entry, ?string $token, array $continuation = [], int $claimed = 0, bool $toolsRan = false): array
     {
-        [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation);
+        [$response, $entry, $rejected] = $this->redeem($request, $next, $body, $entry, $token, $continuation, 'best_effort');
+
+        if ($rejected && $claimed > 0) {
+            $response->getBody()->close();
+            $continuation = array_slice($continuation, 0, count($continuation) - $claimed);
+            [$response, $entry, $rejected] = $this->redeem($request, $next, $body, $entry, $token, $continuation, $toolsRan ? 'strict' : 'best_effort');
+        }
+
+        if ($rejected && ! $toolsRan) {
+            $response->getBody()->close();
+            [$response, $entry] = $this->retry($request, $next, $body, $entry, null, $continuation);
+        }
+
+        return [$response, $entry, $continuation];
+    }
+
+    /**
+     * One retry with the token, sent once more when the API can't check the token for now; and whether it was rejected,
+     * so that a simpler retry may do.
+     *
+     * @param  Closure(RequestInterface): ResponseInterface  $next
+     * @param  array<string, mixed>  $body
+     * @param  array<string, mixed>  $entry
+     * @param  list<stdClass>  $continuation
+     * @return array{ResponseInterface, array<string, mixed>, bool}
+     */
+    private function redeem(RequestInterface $request, Closure $next, array $body, array $entry, ?string $token, array $continuation, string $mode): array
+    {
+        [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation, $mode);
 
         if ($token === null) {
-            return [$response, $entry, $continuation];
+            return [$response, $entry, false];
         }
 
         [$response, $unavailable] = self::redemptionUnavailable($response);
 
         if ($unavailable) {
             $response->getBody()->close();
-            [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation);
+            [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation, $mode);
             [$response, $unavailable] = self::redemptionUnavailable($response);
         }
 
-        if ($unavailable || $response->getStatusCode() !== 400) {
-            return [$response, $entry, $continuation];
-        }
-
-        if ($claimed > 0) {
-            $response->getBody()->close();
-            $continuation = array_slice($continuation, 0, count($continuation) - $claimed);
-            [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation, $toolsRan ? 'strict' : 'best_effort');
-        }
-
-        if ($response->getStatusCode() === 400 && ! $toolsRan) {
-            $response->getBody()->close();
-            [$response, $entry] = $this->retry($request, $next, $body, $entry, null, $continuation);
-        }
-
-        return [$response, $entry, $continuation];
+        return [$response, $entry, ! $unavailable && $response->getStatusCode() === 400];
     }
 
     /**
@@ -527,23 +540,40 @@ class RefusalFallbackMiddleware
     }
 
     /**
-     * One `usage.iterations` entry for an attempt.
+     * One answer's `usage.iterations` entries, as the stream makes them: its own when it reports them (a compaction, the
+     * advisor), else one from its usage. On the answer that served, the last attempt is `fallback_message`, made when it
+     * reports none, and every entry names its model.
      *
      * @param  array<string, mixed>  $message
-     * @return array<string, mixed>
+     * @return list<array<array-key, mixed>>
      */
-    private static function iteration(array $message, string $type, ?string $model): array
+    private static function iterations(array $message, bool $served, ?string $model): array
     {
         $usage = is_array($message['usage'] ?? null) ? $message['usage'] : [];
+        $entries = array_values(array_filter(is_array($usage['iterations'] ?? null) ? $usage['iterations'] : [], is_array(...)));
+        $attempts = array_keys(array_filter($entries, fn (array $entry): bool => in_array($entry['type'] ?? '', ['', 'message', 'fallback_message'], true)));
 
-        return array_filter([
-            'type' => $type,
-            'model' => $model,
-            'input_tokens' => $usage['input_tokens'] ?? 0,
-            'output_tokens' => $usage['output_tokens'] ?? 0,
-            'cache_read_input_tokens' => $usage['cache_read_input_tokens'] ?? null,
-            'cache_creation_input_tokens' => $usage['cache_creation_input_tokens'] ?? null,
-        ], fn (mixed $value): bool => $value !== null);
+        if ($entries === [] || ($served && $attempts === [])) {
+            $attempts[] = count($entries);
+            $entries[] = array_filter([
+                'type' => 'message',
+                'model' => $model,
+                'input_tokens' => $usage['input_tokens'] ?? 0,
+                'output_tokens' => $usage['output_tokens'] ?? 0,
+                'cache_read_input_tokens' => $usage['cache_read_input_tokens'] ?? null,
+                'cache_creation_input_tokens' => $usage['cache_creation_input_tokens'] ?? null,
+            ], fn (mixed $value): bool => $value !== null);
+        }
+
+        foreach ($attempts as $index) {
+            $entries[$index]['type'] = 'message';
+        }
+
+        if ($served) {
+            $entries[$attempts[array_key_last($attempts)]]['type'] = 'fallback_message';
+        }
+
+        return array_map(fn (array $entry): array => $model === null || isset($entry['model']) ? $entry : [...$entry, 'model' => $model], $entries);
     }
 
     /**
@@ -553,7 +583,7 @@ class RefusalFallbackMiddleware
      * isn't a message passes through.
      *
      * @param  list<array<string, mixed>>  $blocks
-     * @param  list<array<string, mixed>>  $iterations
+     * @param  list<array<array-key, mixed>>  $iterations
      */
     private static function stitch(ResponseInterface $response, array $blocks, array $iterations, ?string $model): ResponseInterface
     {
@@ -574,21 +604,9 @@ class RefusalFallbackMiddleware
         $usage = $message->usage ?? null;
         $usage = $usage instanceof stdClass ? $usage : new stdClass;
 
-        $own = is_array($usage->iterations ?? null) ? array_values($usage->iterations) : [];
-        $attempts = array_filter($own, fn (mixed $entry): bool => $entry instanceof stdClass && in_array($entry->type ?? '', ['', 'message', 'fallback_message'], true));
-        $last = end($attempts);
-
-        if ($last instanceof stdClass) {
-            $last->type = 'fallback_message';
-            $last->model ??= $model;
-        } else {
-            /** @var array<string, mixed> $served */
-            $served = (array) json_decode($raw, true);
-            $own[] = self::iteration($served, 'fallback_message', $model);
-        }
-
-        $usage->iterations = [...$iterations, ...$own];
-
+        /** @var array<string, mixed> $served */
+        $served = (array) json_decode($raw, true);
+        $usage->iterations = [...$iterations, ...self::iterations($served, true, $model)];
         $message->usage = $usage;
 
         return $response

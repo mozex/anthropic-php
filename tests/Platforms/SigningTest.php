@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Platforms\Aws;
 use Anthropic\Platforms\AwsSigner;
 use Anthropic\Platforms\Bedrock;
@@ -155,4 +156,20 @@ test('a request\'s own credential header never reaches the new platforms', funct
     'Claude in Amazon Bedrock with a token, a request\'s Authorization' => [fn () => new BedrockMantle(apiKey: 'bedrock-token', region: 'us-east-1'), 'Authorization'],
     'Claude on Amazon Bedrock with a token, a request\'s x-api-key' => [fn () => new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'), 'x-api-key'],
     'Claude on Amazon Bedrock signing, a request\'s Authorization' => [fn () => new Bedrock(region: 'us-west-2', awsAccessKey: 'AKIDEXAMPLE', awsSecretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY'), 'Authorization'],
+]);
+
+test('an AWS credential a header can not carry is refused by name, never by its value', function (Platform $platform, string $message) {
+    $history = [];
+
+    try {
+        platformClient($platform, $history, platformAnswer())->messages()->create(['model' => 'claude-opus-5-5', 'max_tokens' => 10, 'messages' => []]);
+        $this->fail('Nothing was thrown.');
+    } catch (InvalidArgumentException $exception) {
+        expect($exception->getMessage())->toBe($message);
+    }
+
+    expect($history)->toBe([]);
+})->with([
+    'a session token' => [fn () => new Bedrock(region: 'us-east-1', awsAccessKey: 'AKIDEXAMPLE', awsSecretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY', awsSessionToken: "session-secret\nwrapped"), "The AWS session token holds a line break or another character a header can't carry."],
+    'an access key ID' => [fn () => new Aws(workspaceId: 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', region: 'us-east-1', awsAccessKey: "AKID\nEXAMPLE", awsSecretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY'), "The AWS access key ID holds a line break or another character a header can't carry."],
 ]);
