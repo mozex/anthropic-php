@@ -2,6 +2,27 @@
 
 All notable changes to `anthropic-php` will be documented in this file.
 
+## 1.19.0 - 2026-12-23
+
+### What's Changed
+
+* Claude Managed Agents (beta): `agents()` with their versions, `environments()`, and `sessions()` with the files, repositories and memory stores they mount.
+* `sessions()->events()` sends a session its messages, lists its history and streams it. `SessionPreviews` gives the text as it's written.
+* `sessions()->events()->follow()` does all of that in one loop, and carries on after a dropped connection.
+* `sessions()->events()->toolRunner()` answers a session's calls of your own tools. It asks your `confirm` callback about the ones a person decides on, runs each call once with a `record`, and ends when the session has nothing left for it. `finish()` gives the result of a tool that runs on.
+* `Tool::toAgentTool()` turns a tool into the definition an agent takes.
+* `ClientFake` covers all of it.
+
+#### Fixes
+
+* When a request can't be encoded as JSON, the exception's trace no longer holds the request's body.
+
+`UPGRADING.md` has one change for classes of your own that implement `ClientContract`: three new methods.
+
+If you use `mozex/anthropic-laravel`, update both packages together: `composer update mozex/anthropic-php mozex/anthropic-laravel`.
+
+**Full Changelog**: https://github.com/mozex/anthropic-php/compare/1.18.0...1.19.0
+
 ## 1.18.0 - 2026-12-23
 
 ### What's Changed
@@ -236,6 +257,7 @@ $response->usage->iterations;                           // per-attempt records u
 
 
 
+
 ```
 When streaming, `outputTokensDetails` arrives on the final `message_delta` event.
 
@@ -269,6 +291,7 @@ $response->context_management; // ['applied_edits' => [...]] or null
 
 
 
+
 ```
 #### Cache diagnostics (beta)
 
@@ -277,6 +300,7 @@ With the `cache-diagnosis-2026-04-07` header and a `diagnostics` request paramet
 ```php
 $response->diagnostics?->cache_miss_reason?->type;                      // 'system_changed'
 $response->diagnostics?->cache_miss_reason?->cache_missed_input_tokens; // 41850
+
 
 
 
@@ -328,6 +352,7 @@ $response = $client->messages()->create([
         ],
     ]],
 ]);
+
 
 
 
