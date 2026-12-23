@@ -2,18 +2,43 @@
 
 All notable changes to `anthropic-php` will be documented in this file.
 
+## 1.18.0 - 2026-12-23
+
+### What's Changed
+
+* Long answers can finish by themselves. With `Factory::withAutoResume(3)`, a Messages turn that stops at `max_tokens`, at the API's server timeout or with `pause_turn` goes on in up to three more requests, and you get one reply, streamed or not. A callback can decide before each one. It uses Resumable Messages (beta), the API bills every request, and only long replies can be resumed, so give `max_tokens` 32,768 or more. It can't be combined with `RefusalFallbackMiddleware`.
+* Message threads and tool runs finish their turns the same way. A thread that stopped at your limit keeps what it needs to go on: while `isPaused()` is true, `send()` without a message continues it, for up to 24 hours.
+* Async tools: a tool can return a `ToolRunning` and keep working while Claude goes on. Give the outcome later with `finish()`, on the tool runner or on a message thread, which another process can restore from storage. `progress()` sends an update, and a `WaitTool` among the tools lets Claude wait for a result.
+* A tool's handler can take the call it answers as a `ToolCall` parameter, with its `id`, `name` and `input`.
+* Replies read the fields of Resumable Messages: `incomplete_content` and `resumptionToken()`, and `incomplete` and `replayed` on stream events.
+* `McpServer::BETA_WITH_IMAGES` lets Claude see the images an MCP tool returns, and the result holds them.
+* `trimToFit()` keeps an async tool call together with its later results.
+* `parse()` gives `server_timeout` as the reason when a reply stopped at the API's server timeout.
+* The docs cover two more betas: thinking titles, and billing a customer's linked organization for the requests you make for them.
+
+#### Fixes
+
+* A whole float in `messages`, such as `1.0` in a tool call's input, goes back to the API as Claude wrote it. It went back as `1`.
+
+`UPGRADING.md` lists the changes that can affect code written against 1.17, most of them for requests that already send `resumption`.
+
+**Full Changelog**: https://github.com/mozex/anthropic-php/compare/1.17.1...1.18.0
+
 ## 1.17.1 - 2026-12-23
 
 ### What's Changed
 
 * Guzzle 8 now works the way Guzzle 7 does. This package already installed beside it, with these problems:
+  
   * 1.17.0 read a stream one byte at a time, so a long one was slow.
   * A stream that went silent waited for Guzzle's own 60 seconds instead of your timeout.
   * A stream cut off partway threw a bare `RuntimeException`. It ends, and `completed()` returns `false`.
   * A reply or a download cut off partway threw an error that wasn't this package's. It throws a `TransporterException`. An error answer that was cut off still throws the API's error, so it's retried and falls back like any other.
   
 * On Guzzle 8.3 and later, `batches()->results()` throws a `TransporterException` when the results were cut off. Earlier versions can't tell, so compare what you read with the batch's `requestCounts` there.
+  
 * A timeout setting the HTTP client refuses throws a `TransporterException`. It counted as a timeout, so it was retried.
+  
 
 **Full Changelog**: https://github.com/mozex/anthropic-php/compare/1.17.0...1.17.1
 
@@ -210,6 +235,7 @@ $response->usage->iterations;                           // per-attempt records u
 
 
 
+
 ```
 When streaming, `outputTokensDetails` arrives on the final `message_delta` event.
 
@@ -242,6 +268,7 @@ $response->context_management; // ['applied_edits' => [...]] or null
 
 
 
+
 ```
 #### Cache diagnostics (beta)
 
@@ -250,6 +277,7 @@ With the `cache-diagnosis-2026-04-07` header and a `diagnostics` request paramet
 ```php
 $response->diagnostics?->cache_miss_reason?->type;                      // 'system_changed'
 $response->diagnostics?->cache_miss_reason?->cache_missed_input_tokens; // 41850
+
 
 
 
@@ -300,6 +328,7 @@ $response = $client->messages()->create([
         ],
     ]],
 ]);
+
 
 
 
