@@ -2,6 +2,21 @@
 
 All notable changes to `anthropic-php` will be documented in this file.
 
+## 1.17.1 - 2026-12-23
+
+### What's Changed
+
+* Guzzle 8 now works the way Guzzle 7 does. This package already installed beside it, with these problems:
+  * 1.17.0 read a stream one byte at a time, so a long one was slow.
+  * A stream that went silent waited for Guzzle's own 60 seconds instead of your timeout.
+  * A stream cut off partway threw a bare `RuntimeException`. It ends, and `completed()` returns `false`.
+  * A reply or a download cut off partway threw an error that wasn't this package's. It throws a `TransporterException`. An error answer that was cut off still throws the API's error, so it's retried and falls back like any other.
+  
+* On Guzzle 8.3 and later, `batches()->results()` throws a `TransporterException` when the results were cut off. Earlier versions can't tell, so compare what you read with the batch's `requestCounts` there.
+* A timeout setting the HTTP client refuses throws a `TransporterException`. It counted as a timeout, so it was retried.
+
+**Full Changelog**: https://github.com/mozex/anthropic-php/compare/1.17.0...1.17.1
+
 ## 1.17.0 - 2026-12-23
 
 ### What's Changed
@@ -194,6 +209,7 @@ $response->usage->iterations;                           // per-attempt records u
 
 
 
+
 ```
 When streaming, `outputTokensDetails` arrives on the final `message_delta` event.
 
@@ -225,6 +241,7 @@ $response->context_management; // ['applied_edits' => [...]] or null
 
 
 
+
 ```
 #### Cache diagnostics (beta)
 
@@ -233,6 +250,7 @@ With the `cache-diagnosis-2026-04-07` header and a `diagnostics` request paramet
 ```php
 $response->diagnostics?->cache_miss_reason?->type;                      // 'system_changed'
 $response->diagnostics?->cache_miss_reason?->cache_missed_input_tokens; // 41850
+
 
 
 
@@ -282,6 +300,7 @@ $response = $client->messages()->create([
         ],
     ]],
 ]);
+
 
 
 
