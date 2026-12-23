@@ -53,6 +53,10 @@ class RequestOptions
             $headers[$header] = trim($options[$key]);
         }
 
+        foreach ($headers as $name => $value) {
+            Headers::sendable($value, "The [{$name}] header");
+        }
+
         $query = [];
 
         foreach (self::arrayOption($options['query'] ?? [], 'query') as $name => $value) {

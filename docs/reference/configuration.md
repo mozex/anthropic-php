@@ -120,7 +120,7 @@ Adds a query parameter to every request URL. Useful for routing or analytics par
 
 ```php
 ->withStreamHandler(fn (RequestInterface $request): ResponseInterface =>
-    $httpClient->send($request, ['stream' => true])
+    $httpClient->send($request, ['stream' => true, 'allow_redirects' => false])
 )
 ```
 
@@ -235,7 +235,7 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-These build a Guzzle client, so they need `guzzlehttp/guzzle` installed. With a client of your own passed to `withHttpClient()`, `make()` throws an `InvalidArgumentException`: set the timeouts on that client instead, as below. A timeout that runs out throws a `TimeoutException` (see [Error Handling](./error-handling.md#http-transport-errors)).
+These build a Guzzle client, so they need `guzzlehttp/guzzle` installed. With a client of your own passed to `withHttpClient()`, `make()` throws an `InvalidArgumentException`: set the timeouts on that client instead, as below. A negative one throws. A timeout that runs out throws a `TimeoutException` (see [Error Handling](./error-handling.md#http-transport-errors)), for a stream that went silent too.
 
 On a client you pass in, with Guzzle:
 
@@ -329,7 +329,7 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-Each attempt, a retry included, gets a client span: `anthropic.messages.create` and `anthropic.messages.count_tokens` for those calls, the HTTP method for any other. The spans carry the attributes the official SDKs set, from the GenAI semantic conventions: `gen_ai.request.model`, `gen_ai.request.max_tokens`, `gen_ai.response.id`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` and the cache counts, the stop reason, the request ID, and `error.type` on a failure (the API's error type, else the status; `connection_error` or `client_timeout_error` when no answer came). Prompts, answers and keys are never recorded, and a failure to record never fails the request. A streamed message's span ends when its headers arrive, so it has the request's attributes but no usage, and an error in the middle of the stream doesn't reach it.
+Each attempt, a retry included, gets a client span: `anthropic.messages.create` and `anthropic.messages.count_tokens` for those calls, the HTTP method for any other. The spans carry the attributes the official SDKs set, from the GenAI semantic conventions: `gen_ai.request.model`, `gen_ai.request.max_tokens`, `gen_ai.response.id`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` and the cache counts, the stop reason and a refusal's category, the request ID, and `error.type` on a failure (the API's error type, else the status; `connection_error` or `client_timeout_error` when no answer came). After a [server-side fallback](../usage/messages.md#falling-back-to-another-model) the token counts add up every attempt. Prompts, answers and keys are never recorded, and a failure to record never fails the request. A request over 8 MB, such as one full of PDFs, isn't decoded a second time, so its span lacks the model and settings asked for. A streamed message's span ends when its headers arrive, so it has the request's attributes but no usage, and an error in the middle of the stream doesn't reach it.
 
 The span is the current one while the request goes out, so instrumentation below it (an HTTP client's, a log processor's) nests under it, and the registered propagator writes the trace context into the request's headers: `traceparent` with the W3C propagator, which an SDK set up with `OTEL_PROPAGATORS=tracecontext,baggage` (autoload's default) registers. The middleware reads the registered tracer provider and propagator on each request, so a client built before your SDK starts still records; pass your own as `new OpenTelemetryMiddleware($tracer, $propagator)`, or `OpenTelemetry\Context\Propagation\NoopTextMapPropagator::getInstance()` as the propagator to send no trace context.
 

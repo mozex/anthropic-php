@@ -34,9 +34,10 @@ try {
 | `getMessage()` | `string` | The error message from the API, or the first line of a non-API error body |
 | `getErrorType()` | `?string` | The error type (e.g., `invalid_request_error`, `authentication_error`, `overloaded_error`) |
 | `getStatusCode()` | `int` | The HTTP status code |
-| `getRequestId()` | `?string` | The failed request's ID, from the error body's `request_id` or the `request-id` header |
+| `getRequestId()` | `?string` | The failed request's ID, from the error body's `request_id` or the `request-id` header, else the ID a cloud platform gave it |
+| `getErrorCode()` | `?string` | The code in the error's `details`, such as `enforced_spend_limit_reached` (see [Error codes](#error-codes)) |
 | `getErrorDetails()` | `?array` | The error's `details` object, such as `['error_code' => 'enforced_spend_limit_reached']` |
-| `getRetryAfter()` | `?int` | The seconds the `retry-after` header asks you to wait, from a number or an HTTP date |
+| `getRetryAfter()` | `?int` | The seconds the `retry-after` header asks you to wait, from a number or an HTTP date, 31 days at most |
 
 Quote `getRequestId()` when you contact support about a failure.
 
@@ -82,6 +83,36 @@ try {
 }
 ```
 
+### Error codes
+
+One error type can cover several causes, and some errors carry a code that names theirs. Branch on the code, never on the message:
+
+```php
+use Anthropic\Exceptions\ErrorException;
+
+try {
+    $response = $client->messages()->create([...]);
+} catch (ErrorException $e) {
+    match ($e->getErrorCode()) {
+        'enforced_spend_limit_reached' => $this->pauseUntilNextMonth(),
+        'image_dimensions_too_large' => $this->resize($e->getErrorDetails()['paths'] ?? []),
+        default => throw $e,
+    };
+}
+```
+
+A few worth an arm of their own:
+
+| Code | Status | What to do |
+|------|--------|------------|
+| `enforced_spend_limit_reached` | 429 | The organization is at its monthly spend cap: stop, since every retry fails until access resumes |
+| `schema_compilation_rate_limit_exceeded` | 429 | Too many different output schemas on a model later than Claude 5.5: retry later, or send fewer |
+| `image_dimensions_too_large` | 400 | Scale the images in `paths` down to `max_side_length_pixels`, both in `getErrorDetails()` |
+| `media_download_failed` | 400 | The URLs of the blocks in `paths` can't be downloaded: send the content another way |
+| `already_member`, `invite_already_exists` | 400 | The person you [invited](../usage/organization.md) is in the organization, or has an invite |
+
+Most errors have no code, and new ones appear over time, so keep a default that goes by the exception's class or the status. The API reference lists [every code](https://platform.claude.com/docs/en/api/$shared#error_details).
+
 ### Log context
 
 `context()` returns what a log entry needs about the error: the request ID, the status, the error type, the `retry-after` seconds and the error code, leaving out what the error doesn't carry:
@@ -116,11 +147,11 @@ try {
 }
 ```
 
-`getRetryAfter()` reads the `Retry-After` header: how many seconds to wait before retrying. Not every 429 carries it: once the organization reaches its tier's monthly spend cap, the 429 has no `Retry-After`, since retrying won't help until access resumes. Its details say so:
+`getRetryAfter()` reads the `Retry-After` header: how many seconds to wait before retrying. Not every 429 carries it: once the organization reaches its tier's monthly spend cap, the 429 has no `Retry-After`, since retrying won't help until access resumes. Its code says so:
 
 ```php
-$e->getErrorDetails(); // ['error_code' => 'enforced_spend_limit_reached']
-$e->getRetryAfter();   // null
+$e->getErrorCode();  // 'enforced_spend_limit_reached'
+$e->getRetryAfter(); // null
 ```
 
 A spend limit you set yourself on a workspace usually returns a 400 instead.
@@ -144,7 +175,7 @@ For more on rate limits, see [Meta Information](./meta-information.md), which co
 When the HTTP request itself fails and no response comes back, the client throws `Anthropic\Exceptions\TransporterException`, or one of its subclasses:
 
 - `ConnectionException`: the HTTP client reports a network failure, such as DNS resolution, a refused or reset connection, or a failed TLS handshake.
-- `TimeoutException`, a `ConnectionException` too: the HTTP client gave up waiting, on the connection or the response.
+- `TimeoutException`, a `ConnectionException` too: the HTTP client gave up waiting, on the connection or the response, or a stream sent nothing for twice the timeout. A stream throws it out of your loop.
 
 ```php
 use Anthropic\Exceptions\TimeoutException;
@@ -160,6 +191,8 @@ try {
 ```
 
 These wrap the PSR-18 `ClientExceptionInterface` from your HTTP client, and the original exception is available via `getPrevious()`. A 504 from the API is an `ApiTimeoutException`, an `ErrorException`: the transport `TimeoutException` covers only your HTTP client giving up. A timeout is recognized by the HTTP client's message (cURL's "timed out", Symfony's "Idle timeout" and "Max duration"); any other client failure stays a plain `TransporterException`.
+
+A streamed request (a stream or a `downloadStream()`) follows no redirect, as the other calls never did: a 3xx throws an `ErrorException` with that status, which usually means the base URI is wrong.
 
 ## Response parsing errors
 

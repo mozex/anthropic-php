@@ -52,6 +52,9 @@ arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
     'Anthropic\Enums',
     'Anthropic\Exceptions\ErrorException',
     'Anthropic\Exceptions\StructuredOutputException',
+    // a stream that went silent
+    'Anthropic\Exceptions\TimeoutException',
+    'Psr\Http\Client\ClientExceptionInterface',
     'Anthropic\Schema\Schema',
     'Anthropic\Schema\EmptyObjects',
     'Anthropic\Contracts',
@@ -154,6 +157,8 @@ arch('value objects')->expect('Anthropic\ValueObjects')->toOnlyUse([
 
 arch('middleware')->expect('Anthropic\Middleware')->toOnlyUse([
     'Anthropic\Exceptions\ConnectionException',
+    // a response's request ID
+    'Anthropic\Exceptions\ErrorException',
     'Anthropic\Exceptions\RetryableException',
     'Anthropic\Exceptions\InvalidArgumentException',
     'Anthropic\Exceptions\TimeoutException',

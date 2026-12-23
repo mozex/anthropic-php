@@ -249,6 +249,10 @@ test('retry after reads whole seconds and http dates', function (string $value, 
     expect($e->getRetryAfter())->toBe($expected);
 })->with([
     'seconds' => ['30', 30],
+    'the longest wait it gives' => ['2678400', 2678400],
+    'a longer one' => ['2678401', 2678400],
+    'more than an integer holds' => ['99999999999999999999', 2678400],
+    'a date centuries away' => ['Fri, 31 Dec 9999 23:59:59 GMT', 2678400],
     'leading zeros' => ['007', 7],
     'a date in the past' => ['Wed, 21 Oct 2015 07:28:00 GMT', 0],
     'an rfc 850 date in the past' => ['Sunday, 06-Nov-94 08:49:37 GMT', 0],
@@ -273,8 +277,20 @@ test('an exception built without a response has no request id or retry after', f
 
     expect($e->getRequestId())->toBeNull()
         ->and($e->getRetryAfter())->toBeNull()
-        ->and($e->getErrorDetails())->toBeNull();
+        ->and($e->getErrorDetails())->toBeNull()
+        ->and($e->getErrorCode())->toBeNull();
 });
+
+test('an error code is read from the details, when it is text', function (mixed $details, ?string $expected) {
+    $e = new ErrorException(['message' => 'Rejected', 'type' => 'invalid_request_error', 'details' => $details], 400);
+
+    expect($e->getErrorCode())->toBe($expected);
+})->with([
+    'a code' => [['error_code' => 'enforced_spend_limit_reached'], 'enforced_spend_limit_reached'],
+    'details without one' => [['reason' => 'other'], null],
+    'a number' => [['error_code' => 42], null],
+    'no details' => [null, null],
+]);
 
 test('a failed connection throws a ConnectionException', function () {
     $request = new Request('POST', 'https://api.anthropic.com/v1/messages');

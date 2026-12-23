@@ -675,9 +675,36 @@ test('a json server error without an error object throws an error exception', fu
 
     expect(fn () => $this->http->requestObject($payload))
         ->toThrow(function (ErrorException $e) {
-            expect($e->getMessage())->toBe('{"message":"Internal server error"}')
+            expect($e->getMessage())->toBe('Internal server error')
                 ->and($e->getStatusCode())->toBe(500);
         });
+});
+
+test('a cloud platform\'s own error gives its message and its request ID', function (array $headers, string $body, string $message, string $requestId) {
+    $this->client
+        ->shouldReceive('sendRequest')
+        ->once()
+        ->andReturn(new Response(403, ['Content-Type' => 'application/json', ...$headers], $body));
+
+    expect(fn () => $this->http->requestObject(Payload::list('models')))
+        ->toThrow(function (ErrorException $e) use ($message, $requestId) {
+            expect($e->getMessage())->toBe($message)
+                ->and($e->getRequestId())->toBe($requestId)
+                ->and($e->context())->toBe(['anthropic_request_id' => $requestId, 'status' => 403]);
+        });
+})->with([
+    // composed: the shapes AWS's and Azure's gateways answer a refused request with
+    'AWS' => [['x-amzn-requestid' => '0a1b2c3d-4e5f-6789-abcd-ef0123456789'], '{"Message":"User is not authorized to perform: bedrock:InvokeModel"}', 'User is not authorized to perform: bedrock:InvokeModel', '0a1b2c3d-4e5f-6789-abcd-ef0123456789'],
+    'Azure' => [['apim-request-id' => 'f9e8d7c6-b5a4-3210-fedc-ba9876543210'], '{"statusCode":403,"message":"Access denied due to invalid subscription key."}', 'Access denied due to invalid subscription key.', 'f9e8d7c6-b5a4-3210-fedc-ba9876543210'],
+]);
+
+test('a body whose top-level message isn\'t text is quoted, as any other without an error', function () {
+    $this->client
+        ->shouldReceive('sendRequest')
+        ->once()
+        ->andReturn(new Response(500, ['Content-Type' => 'application/json'], '{"message":{"code":1}}'));
+
+    expect(fn () => $this->http->requestObject(Payload::list('models')))->toThrow(ErrorException::class, '{"message":{"code":1}}');
 });
 
 test('an error body that is not valid json throws an error exception', function () {

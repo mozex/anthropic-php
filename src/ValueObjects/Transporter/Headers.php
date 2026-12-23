@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Anthropic\ValueObjects\Transporter;
 
 use Anthropic\Enums\Transporter\ContentType;
+use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\ValueObjects\ApiKey;
+use SensitiveParameter;
 
 /**
  * @internal
@@ -28,6 +30,19 @@ class Headers
     public static function create(): self
     {
         return new self([]);
+    }
+
+    /**
+     * A header's value, checked where it's set: a line break or another control character in it makes the HTTP client
+     * throw as the request is sent, with the whole value, which may be a credential, in the message.
+     */
+    public static function sendable(#[SensitiveParameter] string $value, string $setting): string
+    {
+        if (preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $value) === 1) {
+            throw new InvalidArgumentException("{$setting} holds a line break or another control character, which no header can carry.");
+        }
+
+        return $value;
     }
 
     /**

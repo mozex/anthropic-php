@@ -454,6 +454,8 @@ $fake->assertSentOn('support', Messages::class, 1); // exactly once
 $fake->assertNotSentOn('billing', Messages::class);
 ```
 
+Every other assertion, and `sent()`, counts the calls of all connections, on a view too: `$fake->onConnection('support')->assertSent(Messages::class)` passes on a call another connection made, so name the connection with `assertSentOn()`.
+
 Calls through the fake itself carry no connection name. A subclass can give them one by setting the protected `$connection` property, as the Laravel package's fake does for its default connection.
 
 ## Faking fits() and trimToFit()

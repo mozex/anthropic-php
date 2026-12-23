@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Anthropic\Client;
+use Anthropic\Exceptions\ErrorException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Factory;
 use Anthropic\Resources\Messages;
@@ -203,6 +205,60 @@ test('the timeouts build a guzzle client with them', function () {
         ->and($onlyConnect->getConfig('timeout'))->toBeNull()
         ->and($onlyConnect->getConfig('connect_timeout'))->toBe(5);
 });
+
+test('a negative timeout is rejected as it is set', function (Closure $set, string $message) {
+    expect(fn () => $set(Anthropic::factory()))->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'the timeout' => [fn (Factory $factory) => $factory->withTimeout(-1), 'withTimeout() takes 0 or more seconds.'],
+    'the connection timeout' => [fn (Factory $factory) => $factory->withConnectTimeout(-0.5), 'withConnectTimeout() takes 0 or more seconds.'],
+]);
+
+test('a header value no request can carry is rejected as it is set, never repeating it', function (Closure $set, string $setting) {
+    try {
+        $set("sk-ant-api03-secret\r\nX-Injected: 1");
+        $this->fail('Nothing was thrown.');
+    } catch (InvalidArgumentException $exception) {
+        expect($exception->getMessage())->toBe("{$setting} holds a line break or another control character, which no header can carry.");
+    }
+})->with([
+    'the key' => [fn (string $value) => Anthropic::client($value), 'The API key'],
+    'the token' => [fn (string $value) => Anthropic::factory()->withAuthToken($value), 'The auth token'],
+    'a header' => [fn (string $value) => Anthropic::factory()->withHttpHeader('Authorization', $value), 'The [Authorization] header'],
+    'a config array\'s key' => [fn (string $value) => Anthropic::factory()->withConfig(['api_key' => $value]), 'The API key'],
+    'an option\'s header' => [fn (string $value) => Anthropic::client('foo')->withOptions(['headers' => ['x-api-key' => $value]]), 'The [x-api-key] header'],
+    'an option\'s workspace' => [fn (string $value) => Anthropic::client('foo')->withOptions(['workspace_id' => $value]), 'The [anthropic-workspace-id] header'],
+]);
+
+test('a header keeps a tab, a space and what is not ASCII, and a key the line break behind it goes', function () {
+    $history = [];
+    $client = optionsFactory($history)->withApiKey("foo\n")->withHttpHeader('X-Note', "caf\u{e9}\tau lait")->make();
+    $client->models()->retrieve('claude-sonnet-4-6');
+
+    expect($history[0]['request']->getHeaderLine('X-Note'))->toBe("caf\u{e9}\tau lait")
+        ->and($history[0]['request']->getHeaderLine('x-api-key'))->toBe('foo');
+});
+
+test('a streamed request follows no redirect, so the key and the body stay with the host they were sent to', function (Closure $stream) {
+    $history = [];
+    $client = Anthropic::factory()->withApiKey('foo')->withHttpClient(optionsHttpClient(
+        $history,
+        new Response(307, ['Location' => 'https://elsewhere.example/v1/messages']),
+        new Response(200, ['Content-Type' => 'text/event-stream'], ''),
+    ))->make();
+
+    try {
+        $stream($client);
+        $this->fail('Nothing was thrown.');
+    } catch (ErrorException $exception) {
+        expect($exception->getStatusCode())->toBe(307)
+            ->and($exception->getMessage())->toBe("The answer to a streamed request was a redirect (307), which the client doesn't follow: check the base URI.");
+    }
+
+    expect($history)->toHaveCount(1);
+})->with([
+    'a message' => [fn (Client $client) => $client->messages()->createStreamed(['model' => 'claude-sonnet-4-6', 'max_tokens' => 10, 'messages' => []])],
+    'a download' => [fn (Client $client) => $client->files()->downloadStream('file_011CNha8iCJcU1wXNR6q4V8w')],
+]);
 
 test('a timeout with a client of your own throws', function () {
     expect(fn () => Anthropic::factory()->withApiKey('foo')->withHttpClient(new GuzzleClient)->withTimeout(30)->make())

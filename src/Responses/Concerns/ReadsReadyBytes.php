@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Anthropic\Responses\Concerns;
 
+use Anthropic\Exceptions\TimeoutException;
+use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Message\StreamInterface;
 use RuntimeException;
 
@@ -35,17 +37,23 @@ trait ReadsReadyBytes
     /**
      * A read that waits the HTTP client's timeout twice before it fails: a model can think for longer than the timeout
      * without sending anything.
+     *
+     * @throws TimeoutException when the second read waits it out too
      */
     private static function readWaiting(StreamInterface $stream, int $length): string
     {
-        try {
-            return $stream->read($length);
-        } catch (RuntimeException $exception) {
-            if ($stream->getMetadata('timed_out') !== true) {
-                throw $exception;
+        for ($silent = false; ; $silent = true) {
+            try {
+                return $stream->read($length);
+            } catch (RuntimeException $exception) {
+                if ($stream->getMetadata('timed_out') !== true) {
+                    throw $exception;
+                }
+
+                if ($silent) {
+                    throw new TimeoutException(new class('The stream timed out: nothing arrived for twice the HTTP client\'s timeout.', 0, $exception) extends RuntimeException implements ClientExceptionInterface {});
+                }
             }
         }
-
-        return $stream->read($length);
     }
 }

@@ -740,7 +740,7 @@ class MessageThread
      */
     private function recoversFrom(ErrorException $error): bool
     {
-        $code = $error->getErrorDetails()['error_code'] ?? null;
+        $code = $error->getErrorCode();
         $anchor = $this->continuesFrom();
 
         if ($anchor !== null && in_array($code, self::REPLAY_CODES, true)) {

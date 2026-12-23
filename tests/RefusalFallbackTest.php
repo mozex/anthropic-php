@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Anthropic\Client;
 use Anthropic\Exceptions\BadRequestException;
 use Anthropic\Exceptions\ConnectionException;
+use Anthropic\Exceptions\ErrorException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Exceptions\RetryableException;
@@ -203,10 +204,25 @@ test('a refusal without a credit token is sent again without one', function () {
     expect($http->body(1))->toBe(fallbackRequest(['model' => 'claude-opus-4-8']));
 });
 
-test('a token the API rejects is dropped, unless redemption is only unavailable for now', function () {
-    // composed: the error bodies, with the messages the fallback credit guide names
-    $rejected = fallbackJson(['type' => 'error', 'error' => ['type' => 'invalid_request_error', 'message' => 'fallback_credit_token: the token is invalid']], 400);
-    $unavailable = fn (): Response => fallbackJson(['type' => 'error', 'error' => ['type' => 'invalid_request_error', 'message' => 'fallback_credit_token: redemption temporarily unavailable']], 400);
+/**
+ * An error for the token, with a message the fallback credit guide's troubleshooting page lists.
+ */
+function fallbackTokenRejected(): Response
+{
+    return fallbackJson(['type' => 'error', 'error' => ['type' => 'invalid_request_error', 'message' => 'fallback_credit_token: invalid or malformed']], 400);
+}
+
+/**
+ * The same page's 529 for a token the API can't check for now; the 400 it was before, composed with the same message.
+ */
+function fallbackTokenUnavailable(int $status = 529): Response
+{
+    return fallbackJson(['type' => 'error', 'error' => ['type' => $status === 529 ? 'overloaded_error' : 'invalid_request_error', 'message' => 'fallback_credit_token: redemption temporarily unavailable']], $status);
+}
+
+test('a token the API rejects is dropped, unless redemption is only unavailable for now', function (int $status) {
+    $rejected = fallbackTokenRejected();
+    $unavailable = fn (): Response => fallbackTokenUnavailable($status);
 
     $http = new FallbackRecordingClient(fallbackJson(fallbackRefusal()), $rejected, fallbackJson(fallbackServed()));
     $response = fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest());
@@ -222,12 +238,22 @@ test('a token the API rejects is dropped, unless redemption is only unavailable 
     expect($http->requests)->toHaveCount(3)
         ->and($http->body(2)['fallback_credit_token'])->toBe(['token' => 'QW50aHJvcGljL0NsYXVkZQ==', 'mode' => 'best_effort']);
 
-    // still unavailable: the credit is forfeited
+    // still unavailable: the error comes back whole, and the credit isn't forfeited
     $http = new FallbackRecordingClient(fallbackJson(fallbackRefusal()), $unavailable(), $unavailable(), fallbackJson(fallbackServed()));
-    fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest());
 
-    expect($http->requests)->toHaveCount(4)
-        ->and($http->body(3))->not->toHaveKey('fallback_credit_token');
+    expect(fn () => fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest()))
+        ->toThrow(ErrorException::class, 'fallback_credit_token: redemption temporarily unavailable')
+        ->and($http->requests)->toHaveCount(3);
+})->with(['the 529' => 529, 'the 400 it was before' => 400]);
+
+test('a retry the API refuses is not sent again without its token once server tools ran', function () {
+    // composed: the refusal with the docs' web search in its content, which a retry from the start would run again
+    $search = json_decode('{"type":"server_tool_use","id":"srvtoolu_01WYG3ziw53XMcoyKL4XcZmE","name":"web_search","input":{"query":"claude shannon birth date"}}', true);
+    $http = new FallbackRecordingClient(fallbackJson([...fallbackRefusal(), 'content' => [$search]]), fallbackTokenRejected(), fallbackJson(fallbackServed()));
+
+    expect(fn () => fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest()))
+        ->toThrow(BadRequestException::class, 'fallback_credit_token: invalid or malformed')
+        ->and($http->requests)->toHaveCount(2);
 });
 
 test('fast mode is dropped when the fallback is rate limited or overloaded, unless the entry asks for it', function (array $entry, int $requests, ?string $lastSpeed) {
@@ -249,10 +275,9 @@ test('fast mode is dropped when the fallback is rate limited or overloaded, unle
 ]);
 
 test('fast mode dropped on the way stays dropped when an unavailable redemption is tried again', function () {
-    // composed: the error bodies
+    // composed: the error body
     $limited = fallbackJson(['type' => 'error', 'error' => ['type' => 'rate_limit_error', 'message' => 'Number of request tokens has exceeded your per-minute rate limit']], 429);
-    $unavailable = fallbackJson(['type' => 'error', 'error' => ['type' => 'invalid_request_error', 'message' => 'fallback_credit_token: redemption temporarily unavailable']], 400);
-    $http = new FallbackRecordingClient(fallbackJson(fallbackRefusal()), $limited, $unavailable, fallbackJson(fallbackServed()));
+    $http = new FallbackRecordingClient(fallbackJson(fallbackRefusal()), $limited, fallbackTokenUnavailable(), fallbackJson(fallbackServed()));
 
     fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest(['speed' => 'fast']));
 
@@ -339,7 +364,9 @@ test('a fallback block names the model that answered, as the API resolved it', f
 
     $response = fallbackClient($http, new RefusalFallbackMiddleware(['claude-haiku-4-5']))->messages()->create(fallbackRequest());
 
-    expect($response->toArray()['content'][0]['to'])->toBe(['model' => 'claude-haiku-4-5-20251001']);
+    expect($response->toArray()['content'][0]['to'])->toBe(['model' => 'claude-haiku-4-5-20251001'])
+        // the attempt that served is named the same, a refused one as the request named it
+        ->and(array_column($response->toArray()['usage']['iterations'], 'model'))->toBe(['claude-fable-5', 'claude-haiku-4-5-20251001']);
 });
 
 test('iterations the answer brought are kept behind the refused attempts', function () {
@@ -566,8 +593,7 @@ test('without a prefill claim the fallback answers the request from the start', 
 });
 
 test('a 400 on the claim is tried again without it, keeping the token, then without the token', function () {
-    // composed: the error body, with the message the fallback credit guide names
-    $rejected = fn (): Response => fallbackJson(['type' => 'error', 'error' => ['type' => 'invalid_request_error', 'message' => 'fallback_credit_token: the token is invalid']], 400);
+    $rejected = fallbackTokenRejected(...);
     $sent = [];
     splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [fallbackSse('RefusalFallbackRefused'), $rejected(), $rejected(), fallbackSse('RefusalFallbackServed')], $sent);
 
@@ -859,4 +885,125 @@ test('a claim leaves out a client tool call, which nothing answers', function ()
     splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [$refused, fallbackSse('RefusalFallbackServed')], $sent);
 
     expect(splicedBodies($sent)[1]['messages'][1]['content'])->toBe([['type' => 'text', 'text' => 'Hi']]);
+});
+
+test('a refusal with a token is claimed unless its flag is false, since a cloud platform can leave the flag out', function (string $flag, int $messages) {
+    // composed: the refused fixture without its flag, or with it null
+    $sent = [];
+    splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [fallbackSse('RefusalFallbackRefused', [',"fallback_has_prefill_claim":true' => $flag]), fallbackSse('RefusalFallbackServed')], $sent);
+
+    expect(splicedBodies($sent)[1]['messages'])->toHaveCount($messages);
+})->with([
+    'missing' => ['', 2],
+    'null' => [',"fallback_has_prefill_claim":null', 2],
+    'false' => [',"fallback_has_prefill_claim":false', 1],
+]);
+
+test('a claim the API refuses is not sent again without it once server tools ran, and the next model claims it too', function () {
+    $sent = [];
+    $events = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-5', 'claude-opus-4-8']), [fallbackSse('RefusalFallbackToolRefused'), fallbackTokenRejected(), fallbackTokenRejected()], $sent);
+    $bodies = splicedBodies($sent);
+
+    expect(array_column($bodies, 'model'))->toBe(['claude-fable-5', 'claude-opus-5', 'claude-opus-4-8'])
+        ->and($bodies[1]['messages'])->toHaveCount(2)
+        ->and($bodies[2]['messages'])->toBe($bodies[1]['messages'])
+        ->and($bodies[2]['fallback_credit_token'])->toBe($bodies[1]['fallback_credit_token'])
+        // no model answered, so the refusal comes back
+        ->and(splicedOfType($events, 'message_delta')[0]['delta']['stop_reason'])->toBe('refusal');
+});
+
+test('a redemption unavailable twice leaves the entry, the next one getting the same token and claim', function () {
+    $sent = [];
+    $events = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-5', 'claude-opus-4-8']), [fallbackSse('RefusalFallbackRefused'), fallbackTokenUnavailable(), fallbackTokenUnavailable(), fallbackSse('RefusalFallbackServed')], $sent);
+    $bodies = splicedBodies($sent);
+
+    expect(array_column($bodies, 'model'))->toBe(['claude-fable-5', 'claude-opus-5', 'claude-opus-5', 'claude-opus-4-8'])
+        ->and($bodies[3]['messages'])->toBe($bodies[1]['messages'])->toHaveCount(2)
+        ->and($bodies[3]['fallback_credit_token'])->toBe($bodies[1]['fallback_credit_token'])
+        ->and(splicedOfType($events, 'message_delta')[0]['delta']['stop_reason'])->toBe('end_turn');
+});
+
+test('a claim leaves out a text block with nothing in it, and no assistant turn goes when nothing is left', function (array $replace, ?array $claim) {
+    // composed: the refused fixture with its text cut before its first word, or only whitespace
+    $sent = [];
+    splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [fallbackSse('RefusalFallbackRefused', $replace), fallbackSse('RefusalFallbackServed')], $sent);
+    $messages = splicedBodies($sent)[1]['messages'];
+
+    expect(isset($messages[1]) ? array_column($messages[1]['content'], 'type') : null)->toBe($claim);
+})->with([
+    'only whitespace' => [['"text":"Hi"' => '"text":" \\n"'], ['thinking']],
+    'no text yet' => [['"text":"Hi"' => '"text":""'], ['thinking']],
+    'nothing else' => [['"text":"Hi"' => '"text":""', '{"type":"thinking","thinking":"","signature":""}' => '{"type":"text","text":""}'], null],
+    // the text before it is then the last one, and loses its own trailing space
+    'an empty text behind another' => [['"text":"Hi"' => '"text":"\\n"', '{"type":"thinking","thinking":"","signature":""}' => '{"type":"text","text":"Hi "}'], ['text']],
+]);
+
+test('a claim dropped on the way to a fallback that never answers is not dropped again on the next', function () {
+    // composed: a fallback whose stream ends with nothing in it
+    $dead = new Response(200, ['Content-Type' => 'text/event-stream'], '');
+    $sent = [];
+    splicedEvents(new RefusalFallbackMiddleware(['claude-opus-5', 'claude-opus-4-8']), [fallbackSse('RefusalFallbackRefused'), fallbackTokenRejected(), $dead, fallbackTokenRejected(), fallbackSse('RefusalFallbackServed')], $sent);
+    $bodies = splicedBodies($sent);
+
+    expect(array_column($bodies, 'model'))->toBe(['claude-fable-5', 'claude-opus-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-8'])
+        ->and(array_map(fn (array $body): int => count($body['messages']), $bodies))->toBe([1, 2, 1, 1, 1])
+        ->and($bodies[3])->toHaveKey('fallback_credit_token')
+        ->and($bodies[4])->not->toHaveKey('fallback_credit_token');
+});
+
+test('an attempt counts the tokens its start had when its last usage leaves them out', function () {
+    // composed: the fixtures with the final usage the streaming refusals page shows, the output tokens alone
+    $usage = fn (Response $answer): Response => new Response(200, ['Content-Type' => 'text/event-stream'], (string) preg_replace('/("type":"message_delta".*"usage":)\{.*\}(\s*\}\s*)$/m', '$1{"output_tokens":15}$2', (string) $answer->getBody()));
+    $events = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [$usage(fallbackSse('RefusalFallbackRefused')), $usage(fallbackSse('RefusalFallbackServed'))]);
+
+    expect(array_map(fn (array $entry): array => [$entry['type'], $entry['input_tokens'], $entry['output_tokens']], splicedOfType($events, 'message_delta')[0]['usage']['iterations']))
+        ->toBe([['message', 28, 15], ['fallback_message', 31, 15]]);
+});
+
+test('the last attempt of the answer that served is the fallback message, never a compaction after it', function (string $iterations, array $types) {
+    // composed: the served fixture's iterations with a compaction or an advisor's call among them
+    $served = new Response(200, ['Content-Type' => 'text/event-stream'], (string) preg_replace('/"iterations":\[.*?\](?=\})/', '"iterations":['.$iterations.']', (string) fallbackSse('RefusalFallbackServed')->getBody()));
+    $events = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [fallbackSse('RefusalFallbackRefused'), $served]);
+
+    expect(array_column(splicedOfType($events, 'message_delta')[0]['usage']['iterations'], 'type'))->toBe(['message', ...$types]);
+})->with([
+    'an attempt, then a compaction' => ['{"type":"message","input_tokens":31,"output_tokens":547},{"type":"compaction","input_tokens":9,"output_tokens":3}', ['fallback_message', 'compaction']],
+    'a compaction alone' => ['{"type":"compaction","input_tokens":9,"output_tokens":3}', ['compaction', 'fallback_message']],
+]);
+
+test('a turn refused partway loses what the docs say not to send back, before its last fallback block', function () {
+    $http = new FallbackRecordingClient(fallbackJson(fallbackServed()));
+    $seam = ['type' => 'fallback', 'from' => ['model' => 'claude-fable-5'], 'to' => ['model' => 'claude-opus-4-8'], 'trigger' => ['type' => 'refusal', 'category' => 'cyber']];
+    // composed: each block type of the server-side fallback page's table, on both sides of the block
+    $thinking = ['type' => 'thinking', 'thinking' => 'Let me see.', 'signature' => 'EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds'];
+    $search = fn (string $id): array => ['type' => 'server_tool_use', 'id' => $id, 'name' => 'web_search', 'input' => ['query' => 'claude shannon birth date']];
+    $result = ['type' => 'web_search_tool_result', 'tool_use_id' => 'srvtoolu_01WYG3ziw53XMcoyKL4XcZmE', 'content' => []];
+    $mcp = ['type' => 'mcp_tool_use', 'id' => 'mcptoolu_014Q35RayjACSWkSj4X2yov1', 'name' => 'echo', 'server_name' => 'example-mcp', 'input' => ['param1' => 'value1']];
+    $text = ['type' => 'text', 'text' => 'Hi!'];
+
+    fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest(['messages' => [
+        ['role' => 'user', 'content' => 'Hello, Claude'],
+        ['role' => 'assistant', 'content' => [
+            $thinking, ['type' => 'redacted_thinking', 'data' => 'EmwKAhgBEgy3va3pzix'], ['type' => 'connector_text', 'text' => 'Searching.'], $search('srvtoolu_01WYG3ziw53XMcoyKL4XcZmE'), $result, $text, $search('srvtoolu_cut'), $mcp,
+            $seam, $thinking, $text,
+        ]],
+        ['role' => 'user', 'content' => 'Bye'],
+        // a turn no fallback touched keeps its own
+        ['role' => 'assistant', 'content' => [$thinking, $text]],
+        ['role' => 'user', 'content' => 'Bye again'],
+    ]]));
+
+    expect($http->body(0)['messages'][1]['content'])->toBe([$search('srvtoolu_01WYG3ziw53XMcoyKL4XcZmE'), $result, $text, $thinking, $text])
+        ->and($http->body(0)['messages'][3]['content'])->toBe([$thinking, $text]);
+});
+
+test('an event is read with or without the space behind its field name, which alone is not the data\'s', function () {
+    // composed: the served fixture, its fields without the space, and with one more
+    $stream = (string) fallbackSse('RefusalFallbackServed')->getBody();
+    $plain = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [fallbackSse('RefusalFallbackServed')]);
+    $request = new Request('POST', 'https://api.anthropic.com/v1/messages', ['Content-Type' => 'application/json'], json_encode(fallbackRequest(['stream' => true])));
+    $spaced = (new RefusalFallbackMiddleware(['claude-opus-4-8']))($request, fn (): Response => new Response(200, ['Content-Type' => 'text/event-stream'], str_replace("\ndata: ", "\ndata:  ", $stream)))->getBody()->getContents();
+
+    expect(splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [new Response(200, ['Content-Type' => 'text/event-stream'], str_replace(['event: ', "\ndata: "], ['event:', "\ndata:"], $stream))]))->toBe($plain)
+        ->and($spaced)->toContain("\ndata:  {\"type\":\"content_block_delta\"");
 });

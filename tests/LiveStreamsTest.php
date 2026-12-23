@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Anthropic\Client;
+use Anthropic\Exceptions\TimeoutException;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
 use Anthropic\Platforms\Bedrock;
 use Anthropic\Platforms\EventStream;
@@ -120,7 +121,7 @@ function stallingBody(array $pieces, bool $timesOut): StreamInterface
 
 test('a stream silent for longer than the timeout goes on, and one silent for twice as long fails', function (Closure $read, string $first, string $second) {
     expect($read(stallingBody([$first, null, $second], timesOut: true)))->toBe(2)
-        ->and(fn () => $read(stallingBody([$first, null, null, $second], timesOut: true)))->toThrow(RuntimeException::class, 'Unable to read from stream')
+        ->and(fn () => $read(stallingBody([$first, null, null, $second], timesOut: true)))->toThrow(TimeoutException::class, 'The stream timed out')
         // a connection that broke isn't read again
         ->and(fn () => $read(stallingBody([$first, null, $second], timesOut: false)))->toThrow(RuntimeException::class, 'Unable to read from stream');
 })->with([
@@ -141,6 +142,15 @@ test('a stream silent for longer than the timeout goes on, and one silent for tw
         fn () => eventStreamFrame([], '[]'),
     ],
 ]);
+
+test('a Bedrock stream that goes silent throws the timeout, not an error of the API', function () {
+    $body = stallingBody([bedrockEventStream(liveStreamEvents()[0]), null, null], timesOut: true);
+    $stream = Anthropic::factory()->withPlatform(new Bedrock(apiKey: 'bedrock-token', region: 'us-east-1'))
+        ->withStreamHandler(fn (): ResponseInterface => new Response(200, ['Content-Type' => 'application/vnd.amazon.eventstream'], $body))->make()
+        ->messages()->createStreamed(['model' => 'claude-sonnet-4-6', 'max_tokens' => 1024, 'messages' => [['role' => 'user', 'content' => 'Hello, Claude']]]);
+
+    expect(fn () => iterator_to_array($stream))->toThrow(TimeoutException::class, 'The stream timed out');
+});
 
 test('a stream already here is read in a few reads, not a byte at a time', function () {
     [$send, $connection] = chunkedConnection();

@@ -140,6 +140,13 @@ class HttpTransporter implements TransporterContract
 
         $this->throwIfError($response);
 
+        // The stream handler follows no redirect, whose own body would read as an empty stream.
+        if ($response->getStatusCode() >= 300) {
+            $response->getBody()->close();
+
+            throw ErrorException::forStatus("The answer to a streamed request was a redirect ({$response->getStatusCode()}), which the client doesn't follow: check the base URI.", $response);
+        }
+
         return $response;
     }
 
@@ -237,7 +244,7 @@ class HttpTransporter implements TransporterContract
 
             $this->logger?->info('Anthropic response', [
                 'status' => $response->getStatusCode(),
-                'request_id' => $response->getHeaderLine('request-id'),
+                'request_id' => ErrorException::requestIdOf($response) ?? '',
                 'duration_ms' => (int) ((hrtime(true) - $started) / 1_000_000),
             ]);
 
@@ -410,6 +417,12 @@ class HttpTransporter implements TransporterContract
         }
 
         $error = is_array($data) ? $data['error'] ?? null : null;
+
+        // A cloud platform's own layer answers `{"message": ...}` or `{"Message": ...}`, with no error object.
+        if ($error === null && is_array($data)) {
+            $message = $data['message'] ?? $data['Message'] ?? null;
+            $error = is_string($message) && $message !== '' ? $message : null;
+        }
 
         /** @var array{message?: string|array<int, string>, type?: ?string, details?: mixed, request_id?: ?string}|null $error */
         $error = match (true) {

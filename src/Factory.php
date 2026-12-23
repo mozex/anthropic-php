@@ -111,7 +111,7 @@ class Factory
      */
     public function withApiKey(#[SensitiveParameter] string $apiKey): self
     {
-        $this->apiKey = trim($apiKey);
+        $this->apiKey = Headers::sendable(trim($apiKey), 'The API key');
 
         return $this;
     }
@@ -122,7 +122,7 @@ class Factory
      */
     public function withAuthToken(#[SensitiveParameter] string $authToken): self
     {
-        $this->authToken = trim($authToken);
+        $this->authToken = Headers::sendable(trim($authToken), 'The auth token');
 
         return $this;
     }
@@ -207,6 +207,10 @@ class Factory
      */
     public function withTimeout(int|float $seconds): self
     {
+        if ($seconds < 0) {
+            throw new InvalidArgumentException('withTimeout() takes 0 or more seconds.');
+        }
+
         $this->timeout = $seconds;
 
         return $this;
@@ -218,6 +222,10 @@ class Factory
      */
     public function withConnectTimeout(int|float $seconds): self
     {
+        if ($seconds < 0) {
+            throw new InvalidArgumentException('withConnectTimeout() takes 0 or more seconds.');
+        }
+
         $this->connectTimeout = $seconds;
 
         return $this;
@@ -318,9 +326,9 @@ class Factory
     /**
      * Adds a custom HTTP header to the requests.
      */
-    public function withHttpHeader(string $name, string $value): self
+    public function withHttpHeader(string $name, #[SensitiveParameter] string $value): self
     {
-        $this->headers[$name] = $value;
+        $this->headers[$name] = Headers::sendable($value, "The [{$name}] header");
 
         return $this;
     }
@@ -706,7 +714,8 @@ class Factory
         }
 
         if ($client instanceof GuzzleClient) {
-            return fn (RequestInterface $request): ResponseInterface => $client->send($request, ['stream' => true]);
+            // No redirect is followed, as sendRequest() follows none: one would take the key and the body to another host.
+            return fn (RequestInterface $request): ResponseInterface => $client->send($request, ['stream' => true, 'allow_redirects' => false]);
         }
 
         if ($client instanceof Psr18Client) { // @phpstan-ignore-line

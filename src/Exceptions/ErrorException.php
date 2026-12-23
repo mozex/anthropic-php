@@ -15,6 +15,20 @@ class ErrorException extends Exception
     use FakeableError;
 
     /**
+     * The headers that hold a request's ID: the API's, then those of a cloud platform's own layer, whose errors have no
+     * `request-id`.
+     *
+     * @internal
+     */
+    public const REQUEST_ID_HEADERS = ['request-id', 'x-amzn-requestid', 'apim-request-id'];
+
+    /**
+     * The longest wait `getRetryAfter()` gives, 31 days: no limit of the API resets later, and what a broken proxy
+     * sends would overflow the queue or the date it's added to.
+     */
+    private const MAX_RETRY_AFTER = 2_678_400;
+
+    /**
      * @var array{type?: ?string, message?: string|array<int, string>, details?: mixed, request_id?: ?string}
      */
     private readonly array $contents;
@@ -137,7 +151,8 @@ class ErrorException extends Exception
     }
 
     /**
-     * Returns the ID of the request that failed: the error body's `request_id`, else the `request-id` header.
+     * Returns the ID of the request that failed: the error body's `request_id`, else the `request-id` header, else the
+     * ID a cloud platform's own layer gave it (`x-amzn-requestid`, `apim-request-id`).
      */
     public function getRequestId(): ?string
     {
@@ -147,9 +162,23 @@ class ErrorException extends Exception
             return $requestId;
         }
 
-        $header = $this->response?->getHeaderLine('request-id') ?? '';
+        return $this->response === null ? null : self::requestIdOf($this->response);
+    }
 
-        return $header !== '' ? $header : null;
+    /**
+     * Reads a response's request ID from its headers.
+     *
+     * @internal
+     */
+    public static function requestIdOf(ResponseInterface $response): ?string
+    {
+        foreach (self::REQUEST_ID_HEADERS as $name) {
+            if (($id = $response->getHeaderLine($name)) !== '') {
+                return $id;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -165,11 +194,24 @@ class ErrorException extends Exception
     }
 
     /**
-     * Returns how many seconds the `retry-after` header asks to wait, from whole seconds or an HTTP date.
+     * Returns the error's code, which tells apart the causes that share a type: `enforced_spend_limit_reached`,
+     * `thread_not_found`. Most errors have none.
+     */
+    public function getErrorCode(): ?string
+    {
+        $code = $this->getErrorDetails()['error_code'] ?? null;
+
+        return is_string($code) ? $code : null;
+    }
+
+    /**
+     * Returns how many seconds the `retry-after` header asks to wait, from whole seconds or an HTTP date, 31 days at most.
      */
     public function getRetryAfter(): ?int
     {
-        return $this->response === null ? null : self::retryAfterSeconds($this->response);
+        $seconds = $this->response === null ? null : self::retryAfterSeconds($this->response);
+
+        return $seconds === null ? null : min($seconds, self::MAX_RETRY_AFTER);
     }
 
     /**
@@ -181,14 +223,12 @@ class ErrorException extends Exception
      */
     public function context(): array
     {
-        $errorCode = $this->getErrorDetails()['error_code'] ?? null;
-
         return array_filter([
             'anthropic_request_id' => $this->getRequestId(),
             'status' => $this->statusCode,
             'type' => $this->getErrorType(),
             'retry_after' => $this->getRetryAfter(),
-            'error_code' => is_string($errorCode) ? $errorCode : null,
+            'error_code' => $this->getErrorCode(),
         ], fn (mixed $value): bool => $value !== null);
     }
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic\Responses\Meta;
 
 use Anthropic\Contracts\MetaInformationContract;
+use Anthropic\Exceptions\ErrorException;
 use Anthropic\Responses\Concerns\ArrayAccessible;
 
 /**
@@ -63,7 +64,11 @@ class MetaInformation implements MetaInformationContract
         ];
 
         // a cloud platform's own ID when the response has no `request-id` (an error from the platform's own layer)
-        $requestId = $headers['request-id'][0] ?? $headers['x-amzn-requestid'][0] ?? $headers['apim-request-id'][0] ?? null;
+        $requestId = null;
+
+        foreach (ErrorException::REQUEST_ID_HEADERS as $name) {
+            $requestId ??= $headers[$name][0] ?? null;
+        }
 
         $custom = MetaInformationCustom::from($headers, $knownHeaders);
 

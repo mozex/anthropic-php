@@ -289,6 +289,72 @@ test('the IDs the headers carry are recorded, and an error without a JSON body i
         ->and($failed->getAttributes()->get('error.type'))->toBe('502');
 });
 
+test('a usage report is no message, though its path ends the same way', function () {
+    $exporter = new InMemoryExporter;
+    $history = [];
+    $client = tracedClient($exporter, $history, [tracedJson(['data' => [], 'has_more' => false, 'next_page' => null])]);
+
+    $client->organization()->usageReport()->retrieveMessages(['starting_at' => '2026-12-01T00:00:00Z']);
+
+    [$span] = tracedSpans($exporter);
+
+    expect($span->getName())->toBe('GET')
+        ->and($span->getAttributes()->has('gen_ai.operation.name'))->toBeFalse();
+});
+
+test('a refusal\'s category is recorded', function () {
+    $exporter = new InMemoryExporter;
+    $history = [];
+    $refusal = json_decode(messagesDocsExamples()['fallback credit'], true);
+
+    tracedClient($exporter, $history, [tracedJson($refusal)])->messages()->create(['model' => 'claude-fable-5', 'max_tokens' => 1024, 'messages' => []]);
+
+    expect(tracedSpans($exporter)[0]->getAttributes()->get('anthropic.message.stop_details.category'))->toBe('cyber');
+});
+
+test('an answer a fallback served counts the tokens of every attempt, and no compaction', function () {
+    $exporter = new InMemoryExporter;
+    $history = [];
+    $served = json_decode(messagesDocsExamples()['server-side fallback with trigger'], true);
+    // composed: a compaction and cached tokens beside the docs' two attempts
+    $served['usage']['iterations'][0]['cache_read_input_tokens'] = 100;
+    $served['usage']['iterations'][] = ['type' => 'compaction', 'input_tokens' => 5000, 'output_tokens' => 900];
+
+    tracedClient($exporter, $history, [tracedJson($served)])->messages()->create(['model' => 'claude-fable-5', 'max_tokens' => 1024, 'messages' => []]);
+
+    $attempts = array_slice($served['usage']['iterations'], 0, 2);
+    $attributes = tracedSpans($exporter)[0]->getAttributes();
+
+    expect($attributes->get('gen_ai.usage.input_tokens'))->toBe(array_sum(array_column($attempts, 'input_tokens')) + 100)
+        ->and($attributes->get('gen_ai.usage.output_tokens'))->toBe(array_sum(array_column($attempts, 'output_tokens')))
+        ->and($attributes->get('gen_ai.usage.cache_read.input_tokens'))->toBe(100);
+});
+
+test('a request too large to decode for its settings is traced without them, and sent whole', function () {
+    $exporter = new InMemoryExporter;
+    $history = [];
+    $image = str_repeat('A', 8_388_608);
+    $client = tracedClient($exporter, $history, [tracedJson(messagesCompletion())]);
+
+    $client->messages()->create(['model' => 'claude-opus-5-5', 'max_tokens' => 1024, 'messages' => [['role' => 'user', 'content' => $image]]]);
+
+    $attributes = tracedSpans($exporter)[0]->getAttributes();
+
+    expect($attributes->has('gen_ai.request.model'))->toBeFalse()
+        ->and($attributes->get('gen_ai.operation.name'))->toBe('chat')
+        ->and($attributes->get('gen_ai.response.model'))->toBe(messagesCompletion()['model'])
+        ->and($history[0]['request']->getBody()->getSize())->toBeGreaterThan(8_388_608);
+});
+
+test('a cloud platform\'s own request ID is recorded when there is no other', function () {
+    $exporter = new InMemoryExporter;
+    $history = [];
+
+    tracedClient($exporter, $history, [tracedJson(modelRetrieve(), headers: ['apim-request-id' => 'f9e8d7c6-b5a4-3210-fedc-ba9876543210'])])->models()->retrieve('claude-sonnet-4-6');
+
+    expect(tracedSpans($exporter)[0]->getAttributes()->get('anthropic.request.id'))->toBe('f9e8d7c6-b5a4-3210-fedc-ba9876543210');
+});
+
 test('a streamed message gets its span when the headers arrive, and the stream is left whole', function () {
     $exporter = new InMemoryExporter;
     $history = [];

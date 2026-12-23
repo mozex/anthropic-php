@@ -418,6 +418,15 @@ test('the logger gets each attempt and retry, never a key, a query or a body', f
         ->and($serialized)->not->toContain('a secret prompt');
 });
 
+test('the logger names an answer by the ID a cloud platform gave it, when it has no other', function () {
+    $history = $sleeps = [];
+    $logger = new RetriesLogger;
+    $client = retriesFactory($history, $sleeps, retriesError(403, 'permission_error', ['x-amzn-requestid' => '0a1b2c3d-4e5f-6789-abcd-ef0123456789']))->withLogger($logger)->make();
+
+    expect(fn () => $client->models()->list())->toThrow(ErrorException::class)
+        ->and($logger->records[1][2]['request_id'])->toBe('0a1b2c3d-4e5f-6789-abcd-ef0123456789');
+});
+
 test('options set the retries for one client, which keeps the middleware, the logger and the sleep', function () {
     $history = $sleeps = [];
     $attempts = 0;

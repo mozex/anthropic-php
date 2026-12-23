@@ -47,6 +47,13 @@ class RefusalFallbackMiddleware
     private const OVERRIDES = ['model', 'max_tokens', 'thinking', 'output_config', 'speed'];
 
     /**
+     * The calls of the tools the API runs itself.
+     *
+     * @internal
+     */
+    public const SERVER_CALLS = ['server_tool_use', 'mcp_tool_use'];
+
+    /**
      * @var list<array<string, mixed>>
      */
     private readonly array $chain;
@@ -160,7 +167,7 @@ class RefusalFallbackMiddleware
             }
 
             $response->getBody()->close();
-            [$response, $entry] = $this->hop($request, $next, $body, $entry, $token);
+            [$response, $entry] = $this->hop($request, $next, $body, $entry, $token, toolsRan: self::ranServerTools($message['content'] ?? null));
 
             [$response, $message] = self::read($response);
 
@@ -174,13 +181,14 @@ class RefusalFallbackMiddleware
                 $this->state->index = $index;
             }
 
-            $to = is_string($message['model'] ?? null) ? $message['model'] : $entry['model'];
+            $model = is_string($entry['model']) ? $entry['model'] : $model;
+            $to = is_string($message['model'] ?? null) ? $message['model'] : $model;
             $blocks[] = ['type' => 'fallback', 'from' => ['model' => $from], 'to' => ['model' => $to], 'trigger' => ['type' => 'refusal', 'category' => $category]];
             $from = $to;
-            $model = is_string($entry['model']) ? $entry['model'] : $model;
         }
 
-        return $blocks === [] ? $response : self::stitch($response, $blocks, $iterations, $model);
+        // `$from` is the model the last answer names, as its `fallback` block does
+        return $blocks === [] ? $response : self::stitch($response, $blocks, $iterations, $from);
     }
 
     /**
@@ -207,9 +215,9 @@ class RefusalFallbackMiddleware
             $this->chain,
             $index + 1,
             is_string($attempt['model'] ?? null) ? $attempt['model'] : '',
-            function (array $entry, ?string $token, array $continuation, int $claimed) use ($request, $next, $body): array {
+            function (array $entry, ?string $token, array $continuation, int $claimed, bool $toolsRan) use ($request, $next, $body): array {
                 try {
-                    [$response, , $continuation] = $this->hop($request, $next, $body, $entry, $token, $continuation, $claimed);
+                    [$response, , $continuation] = $this->hop($request, $next, $body, $entry, $token, $continuation, $claimed, $toolsRan);
                 } catch (ConnectionException|RetryableException) {
                     // A hop that never answered, or that a retry would send again, which can't happen while the stream
                     // is read: the next entry gets the same token.
@@ -241,8 +249,10 @@ class RefusalFallbackMiddleware
 
     /**
      * Sends one retry to an entry, with the refusal's token and, on a stream, the claimed partial as an assistant turn
-     * the fallback carries on from. On a 400 for the token, a redemption that's only unavailable for now is tried once
-     * more, then the retry goes without the claim it just made, then without the token, the credit forfeited.
+     * the fallback carries on from. On a 400 for the token, the retry goes without the claim it just made, then without
+     * the token, the credit forfeited; but not once server tools ran in the refused answer, since a retry that starts
+     * over runs and bills them again. A redemption that's only unavailable for now is tried once more, and keeps its
+     * token and its claim: a second one is this entry's failure.
      *
      * @param  Closure(RequestInterface): ResponseInterface  $next
      * @param  array<string, mixed>  $body
@@ -250,20 +260,27 @@ class RefusalFallbackMiddleware
      * @param  list<stdClass>  $continuation
      * @return array{ResponseInterface, array<string, mixed>, list<stdClass>} the response, the entry a later attempt merges, and the continuation it went with
      */
-    private function hop(RequestInterface $request, Closure $next, array $body, array $entry, ?string $token, array $continuation = [], int $claimed = 0): array
+    private function hop(RequestInterface $request, Closure $next, array $body, array $entry, ?string $token, array $continuation = [], int $claimed = 0, bool $toolsRan = false): array
     {
         [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation);
 
-        if ($token === null || $response->getStatusCode() !== 400) {
+        if ($token === null) {
             return [$response, $entry, $continuation];
         }
 
-        if (str_contains((string) $response->getBody(), 'redemption temporarily unavailable')) {
+        [$response, $unavailable] = self::redemptionUnavailable($response);
+
+        if ($unavailable) {
             $response->getBody()->close();
             [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation);
+            [$response, $unavailable] = self::redemptionUnavailable($response);
         }
 
-        if ($response->getStatusCode() === 400 && $claimed > 0) {
+        if ($unavailable || $toolsRan || $response->getStatusCode() !== 400) {
+            return [$response, $entry, $continuation];
+        }
+
+        if ($claimed > 0) {
             $response->getBody()->close();
             $continuation = array_slice($continuation, 0, count($continuation) - $claimed);
             [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation);
@@ -275,6 +292,37 @@ class RefusalFallbackMiddleware
         }
 
         return [$response, $entry, $continuation];
+    }
+
+    /**
+     * Whether the API couldn't check the token for now (a 529; a 400 before), which says nothing against the retry.
+     * The response comes back with its body readable again, since it may be the one handed on.
+     *
+     * @return array{ResponseInterface, bool}
+     */
+    private static function redemptionUnavailable(ResponseInterface $response): array
+    {
+        if (! in_array($response->getStatusCode(), [400, 529], true)) {
+            return [$response, false];
+        }
+
+        $raw = (string) $response->getBody();
+
+        return [$response->withBody((new Psr17Factory)->createStream($raw)), str_contains($raw, 'redemption temporarily unavailable')];
+    }
+
+    /**
+     * Whether an answer's content holds a tool call the API ran itself.
+     */
+    private static function ranServerTools(mixed $content): bool
+    {
+        foreach (is_array($content) ? $content : [] as $block) {
+            if (is_array($block) && in_array($block['type'] ?? null, self::SERVER_CALLS, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -380,9 +428,11 @@ class RefusalFallbackMiddleware
 
     /**
      * Takes every `fallback` block out of the assistant turns: the middleware puts them at the front of an answer and,
-     * on a stream, in the middle, and only the server-side fallback reads them. A turn that had one also loses a
-     * `tool_use` no `tool_result` answers: a stream refused in the middle of a tool call leaves it behind, and the API
-     * refuses a call without its result. A turn left without content goes too.
+     * on a stream, in the middle, and only the server-side fallback reads them. What a turn refused partway can't send
+     * back goes with them, as the docs say: before the last `fallback` block, the refused model's thinking (the API
+     * refuses thinking from both sides of a block that isn't there) and its server tool calls without a result; and
+     * anywhere in the turn, a `tool_use` no `tool_result` answers, which a stream refused in the middle of a call leaves
+     * behind. A turn left without content goes too.
      *
      * @param  array<string, mixed>  $body
      * @return array<string, mixed>
@@ -397,7 +447,7 @@ class RefusalFallbackMiddleware
 
         foreach ($body['messages'] as $message) {
             foreach ($message instanceof stdClass && is_array($message->content ?? null) ? $message->content : [] as $block) {
-                if ($block instanceof stdClass && ($block->type ?? null) === 'tool_result' && is_string($block->tool_use_id ?? null)) {
+                if ($block instanceof stdClass && is_string($block->tool_use_id ?? null)) {
                     $answered[$block->tool_use_id] = true;
                 }
             }
@@ -407,19 +457,23 @@ class RefusalFallbackMiddleware
 
         foreach ($body['messages'] as $message) {
             if ($message instanceof stdClass && ($message->role ?? null) === 'assistant' && is_array($message->content ?? null)) {
-                $seamed = array_filter($message->content, fn (mixed $block): bool => $block instanceof stdClass && ($block->type ?? null) === 'fallback') !== [];
+                $content = array_values($message->content);
+                $boundaries = array_keys(array_filter($content, fn (mixed $block): bool => $block instanceof stdClass && ($block->type ?? null) === 'fallback'));
 
-                if (! $seamed) {
+                if ($boundaries === []) {
                     $messages[] = $message;
 
                     continue;
                 }
 
-                $content = array_values(array_filter(
-                    $message->content,
-                    fn (mixed $block): bool => ! $block instanceof stdClass
-                        || (($block->type ?? null) !== 'fallback' && (($block->type ?? null) !== 'tool_use' || isset($answered[is_string($block->id ?? null) ? $block->id : '']))),
-                ));
+                $last = end($boundaries);
+                $content = array_values(array_filter($content, fn (mixed $block, int $index): bool => ! $block instanceof stdClass || match ($block->type ?? null) {
+                    'fallback' => false,
+                    'tool_use' => isset($answered[is_string($block->id ?? null) ? $block->id : '']),
+                    'thinking', 'redacted_thinking', 'connector_text' => $index > $last,
+                    'server_tool_use', 'mcp_tool_use' => $index > $last || isset($answered[is_string($block->id ?? null) ? $block->id : '']),
+                    default => true,
+                }, ARRAY_FILTER_USE_BOTH));
 
                 if ($content === []) {
                     continue;

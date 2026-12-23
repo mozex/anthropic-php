@@ -116,6 +116,36 @@ public function userProfiles(): UserProfilesContract;
 
 `parse()` throws a `StructuredOutputException` before it reads the reply when `stop_reason` is `schema_enforcement_failed` (new on models later than Claude 5.5: the output never matched the schema), `pause_turn`, or `model_context_window_exceeded`, whose `reason` is `max_tokens`. The last two used to be parsed, and mostly ended as `no_json`. Code that matches on `reason` may want an arm for the two new values, `schema_enforcement_failed` and `pause_turn`.
 
+### A Stream That Goes Silent Throws TimeoutException
+
+**Likelihood Of Impact: Low**
+
+A stream that sends nothing for twice the HTTP client's timeout throws `Anthropic\Exceptions\TimeoutException` out of your loop, as a request that times out does. It used to throw the HTTP client's own `RuntimeException` ("Unable to read from stream"), and on Amazon Bedrock an `InternalServerException`, as if the API had failed. `TimeoutException` isn't a `RuntimeException`, so a `catch` for that around a stream needs `TransporterException` beside it.
+
+### Streamed Requests Don't Follow Redirects
+
+**Likelihood Of Impact: Low**
+
+A stream, a `downloadStream()` and `batches()->results()` no longer follow a redirect with the Guzzle client, which the other calls never did: one would send your key and prompt to another host. A 3xx throws an `ErrorException` with its status. If your gateway redirects, set the base URI to where it leads.
+
+### Values That Can't Be Sent Throw As They're Set
+
+**Likelihood Of Impact: Low**
+
+A key, an auth token or a header value with a line break or another control character inside throws an `InvalidArgumentException` that names the setting, where the HTTP client used to throw as the request was sent, with the key in its message. `withTimeout()` and `withConnectTimeout()` throw on a negative number. `withApiKey()` and `withAuthToken()` still trim what surrounds the value, such as a file's last line break.
+
+### Errors From A Cloud Platform's Own Layer Read Better
+
+**Likelihood Of Impact: Low**
+
+An error answered as `{"message": "..."}` or `{"Message": "..."}`, as the gateways of AWS and Azure answer, gives that text as the exception's message, where it used to be the raw JSON. `getRequestId()` falls back to the ID those gateways send, and `getRetryAfter()` gives 31 days at most.
+
+### Fallbacks Follow The Current Fallback Credit Rules
+
+**Likelihood Of Impact: Low**
+
+`RefusalFallbackMiddleware` continues a refused stream unless `fallback_has_prefill_claim` is `false`, where it needed `true`: cloud platforms can leave the field out. A retry the API rejects isn't sent again from the start once a server tool or an MCP tool has run, so you may get the refusal, or the API's error, where the tool used to run twice. A turn with a `fallback` block also goes back without the refused model's thinking and its unfinished server tool calls.
+
 ### A Stream Reports When Its Body Runs Out Or Fails
 
 **Likelihood Of Impact: Low**
