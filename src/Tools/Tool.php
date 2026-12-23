@@ -145,6 +145,8 @@ class Tool implements ToolContract
      */
     public function call(array $input): mixed
     {
+        // the input of a block's toArray() holds its empty objects as `ArrayObject`s
+        $input = EmptyObjects::plain($input);
         $errors = Schema::errors($input, $this->inputSchema);
 
         if ($errors !== []) {
@@ -180,8 +182,6 @@ class Tool implements ToolContract
         $toolset = is_string($block['toolset_name'] ?? null) ? ['toolset_name' => $block['toolset_name']] : [];
         $input = $block['input'] ?? [];
         $input = $input instanceof ArrayObject ? $input->getArrayCopy() : $input;
-        // a block from toArray() holds an empty object as an ArrayObject, nested too
-        $input = is_array($input) ? EmptyObjects::plain($input) : $input;
 
         try {
             if (! is_array($input)) {

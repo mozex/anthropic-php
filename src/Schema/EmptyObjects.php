@@ -183,16 +183,24 @@ class EmptyObjects
 
     /**
      * JSON decoded into arrays, with each object that's empty (or named 0, 1, ..., which an array would make a list)
-     * an `ArrayObject`, so it encodes as the same object again.
+     * an `ArrayObject`, so it encodes as the same object again. JSON with a name PHP's objects can't have (one that starts
+     * with a NUL) decodes into plain arrays.
      *
      * @throws JsonException
      */
     public static function decode(string $json): mixed
     {
-        return self::fromObjects(json_decode($json, false, 512, JSON_THROW_ON_ERROR));
+        try {
+            return self::fromObjects(json_decode($json, false, 512, JSON_THROW_ON_ERROR));
+        } catch (JsonException $e) {
+            return $e->getCode() === JSON_ERROR_INVALID_PROPERTY_NAME ? json_decode($json, true, 512, JSON_THROW_ON_ERROR) : throw $e;
+        }
     }
 
-    private static function plainValue(mixed $value): mixed
+    /**
+     * `plain()` for a value that may not be an array.
+     */
+    public static function plainValue(mixed $value): mixed
     {
         if ($value instanceof ArrayObject) {
             $value = $value->getArrayCopy();

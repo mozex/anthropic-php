@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Anthropic\Client;
 use Anthropic\Exceptions\OverloadedException;
+use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
 use GuzzleHttp\Client as GuzzleClient;
@@ -173,6 +174,30 @@ test('close() ends a stream at once, once, and from inside a callback too', func
     expect($completed)->toHaveCount(2)
         ->and($completed[1]->completed())->toBeTrue()
         ->and($read->finalText())->toBe($text);
+});
+
+test('onMessage() still gets the message when an onEnd() callback threw and the caller reads on', function () {
+    $messages = [];
+    $stream = (new StreamResponse(CreateStreamedResponse::class, new Response(200, [], messagesCompletionStream())))
+        ->onEnd(fn () => throw new RuntimeException('the audit log is down'))
+        ->onMessage(function (CreateResponse $message) use (&$messages): void {
+            $messages[] = $message->id;
+        });
+
+    expect(fn () => iterator_to_array($stream))->toThrow(RuntimeException::class)
+        ->and($messages)->toBe([]);
+
+    $id = $stream->finalMessage()->id;
+    iterator_to_array($stream);
+
+    expect($messages)->toBe([$id]);
+});
+
+test('a copy made of a closed stream is closed too', function () {
+    $stream = new StreamResponse(CreateStreamedResponse::class, new Response(200, [], messagesCompletionStream()));
+    $stream->close();
+
+    expect(iterator_to_array($stream->as(StreamResponse::class)))->toBe([]);
 });
 
 test('a copy of a stream reports nothing of its own', function () {

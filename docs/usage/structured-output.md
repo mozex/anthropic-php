@@ -51,7 +51,7 @@ $contact->demo_requested; // true
 
 A parameter with a default is optional: the reply can leave it out, and you get the default. Every other one is required. A nullable one (`?int $seats`, or `?int $seats = null`) is required too, with `null` as a value Claude can give, because Claude can leave an optional property out even when your input has its value, and you'd get `null` without an error. A reply without it still parses, as `null`.
 
-Up to Claude 5.5, the API takes 16 properties that allow `null` in a request, so a class with more than that, the classes it holds counted, is sent with all of them optional. Split it if you can't miss a value. A tool's parameters are different: a nullable one stays optional there, since an argument Claude has nothing for is one it leaves out.
+Up to Claude 5.5, the API takes 16 properties that allow `null` in a request, so a class with more than that, the classes it holds counted, is sent with all of them optional. Split it if you can't miss a value. Optional properties have a limit of their own there, 24 a request. A tool's parameters are different: a nullable one stays optional there, since an argument Claude has nothing for is one it leaves out.
 
 A class that holds itself, an untyped or `mixed` parameter, a pure enum, an array with no item type, a variadic parameter and a class that can't be built (abstract, or with a private constructor) throw an `InvalidArgumentException` as the schema is built, before anything is sent.
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Responses\Messages\CreateResponseContentFallbackModel;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
+use Anthropic\Schema\Schema;
 use Anthropic\Tools\Tool;
 
 test('from', function () {
@@ -135,6 +136,8 @@ test('a reply\'s tool input goes back as Claude wrote it, and reads as plain arr
     'an empty object and an empty list' => ['{"filter":{},"tags":[]}', ['filter' => [], 'tags' => []]],
     'deep' => ['{"a":[{"b":{"c":{}}}]}', ['a' => [['b' => ['c' => []]]]]],
     'names that count from 0' => ['{"0":"a","1":{}}', ['a', []]],
+    // a name PHP's objects can't have, so the input is what arrays make of it
+    'a name that starts with a NUL' => ['{"\u0000a":1,"tags":[]}', ["\0a" => 1, 'tags' => []]],
 ]);
 
 test('a batch result and a stream keep a tool input too', function () {
@@ -159,9 +162,27 @@ test('a batch result and a stream keep a tool input too', function () {
         ->and($stream->finalMessage()->content[0]->input)->toBe(['filter' => [], 'page' => 1]);
 });
 
+test('an input with a name PHP\'s objects can\'t have loses its empty objects and nothing else', function () {
+    $input = '{"\u0000a":1,"filter":{}}';
+    $history = [];
+    $response = historyClient($history, replyWithInput($input))->messages()->create(['model' => 'claude-opus-5', 'max_tokens' => 1024, 'messages' => []]);
+    $stream = CreateStreamedResponse::fake([
+        ['type' => 'message_start', 'message' => [...json_decode(replyWithInput('{}'), true), 'content' => []]],
+        ['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'tool_use', 'id' => 'toolu_01A09q90qw90lq917835lq9', 'name' => 'get_weather', 'input' => new ArrayObject]],
+        ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'input_json_delta', 'partial_json' => $input]],
+        ['type' => 'content_block_stop', 'index' => 0],
+        ['type' => 'message_stop'],
+    ]);
+
+    expect($response->content[1]->input)->toBe(["\0a" => 1, 'filter' => []])
+        ->and($stream->finalMessage()->content[0]->input)->toBe(["\0a" => 1, 'filter' => []]);
+});
+
 test('a tool gets plain arrays from a block toArray() gives, an empty object nested in it too', function () {
     $block = CreateResponseContent::from(['type' => 'tool_use', 'id' => 'toolu_01A09q90qw90lq917835lq9', 'name' => 'search_orders', 'input' => ['filter' => new ArrayObject, 'page' => 1]])->toArray();
     $tool = Tool::make('search_orders', fn (array $input): string => json_encode($input), options: ['input_schema' => ['type' => 'object', 'properties' => ['filter' => ['type' => 'object'], 'page' => ['type' => 'integer']]]]);
 
-    expect($tool->result($block))->toBe(['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => '{"filter":[],"page":1}']);
+    expect($tool->result($block))->toBe(['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => '{"filter":[],"page":1}'])
+        ->and($tool->call($block['input']))->toBe('{"filter":[],"page":1}')
+        ->and(Schema::errors($block['input'], $tool->inputSchema))->toBe([]);
 });

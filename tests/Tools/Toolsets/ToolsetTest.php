@@ -7,6 +7,7 @@ use Anthropic\Exceptions\ToolsetException;
 use Anthropic\Resources\Messages;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
+use Anthropic\Testing\Blocks;
 use Anthropic\Testing\ClientFake;
 use Anthropic\Tools\Toolsets\BrowserState;
 use Anthropic\Tools\Toolsets\BrowserToolset;
@@ -276,6 +277,110 @@ test('a streamed reply starts a toolset\'s call early only while none of its ear
     expect($ranWhileStreaming)->toBe($early)
         ->and($computer->ran)->toBe(['left_click', 'screenshot']);
 })->with(['none held' => [false, ['left_click', 'screenshot']], 'the first held' => [true, []]]);
+
+test('a toolset\'s later calls wait after one that failed, though the hook that heard of it threw', function () {
+    $computer = new class(confirm: fn (): bool => true) extends ComputerToolset
+    {
+        /** @var list<string> */
+        public array $ran = [];
+
+        protected function leftClick(ToolsetCall $call, array $input): ?string
+        {
+            $this->ran[] = 'left_click';
+
+            return strlen(...$input['modifiers'] ?? ['a', 'b']) > 0 ? null : null;
+        }
+
+        protected function type(ToolsetCall $call, array $input): ?string
+        {
+            $this->ran[] = 'type';
+
+            return null;
+        }
+    };
+    $fake = new ClientFake([
+        CreateStreamedResponse::fake(CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [
+            toolsetCall('computer', 'left_click', ['coordinate' => [512, 742]]),
+            toolsetCall('computer', 'type', ['text' => 'hello'], 'toolu_017nJn3RgSCkTMwuZDb4uUov'),
+            Blocks::text('Done.'),
+        ]])),
+        CreateStreamedResponse::fake(CreateResponse::fake()),
+    ]);
+    $throws = true;
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$computer], thread: false, stream: true, runToolsEagerly: true)
+        ->onToolCall(function () use (&$throws): void {
+            if ($throws) {
+                $throws = false;
+
+                throw new RuntimeException('the audit log is down');
+            }
+        });
+
+    foreach ($runner as $stream) {
+        try {
+            iterator_to_array($stream);
+        } catch (RuntimeException) {
+            iterator_to_array($stream);
+        }
+    }
+
+    $answers = end(runnerSent($fake)[1]['messages'])['content'];
+
+    expect($computer->ran)->toBe(['left_click'])
+        // an engine error's text, without where PHP says it was called
+        ->and($answers[0]['content'][0]['text'])->toContain('strlen() expects exactly 1 argument')->not->toContain('.php')
+        ->and($answers[1]['content'])->toBe('Not executed: an earlier computer action in this turn failed.');
+});
+
+test('a toolset driven wrong ends the run though the caller caught it, its call never made twice', function (bool $eager) {
+    // composed: the browser page's browser_state, which a driver couldn't give after the call ran
+    $browser = new class extends DocsBrowser
+    {
+        public int $visits = 0;
+
+        protected function navigate(ToolsetCall $call, array $input): Navigation
+        {
+            $this->visits++;
+            $this->broken = true;
+
+            return parent::navigate($call, $input);
+        }
+    };
+    $fake = new ClientFake([
+        CreateStreamedResponse::fake(CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [toolsetCall('browser', 'navigate', ['url' => 'https://example.com']), Blocks::text('Done.')]])),
+        CreateStreamedResponse::fake(CreateResponse::fake()),
+    ]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$browser], stream: true, runToolsEagerly: $eager);
+
+    expect(function () use ($runner, $eager): void {
+        foreach ($runner as $stream) {
+            try {
+                $eager ? iterator_to_array($stream) : $runner->generateToolResponse();
+            } catch (ToolsetException) {
+                iterator_to_array($stream);
+            }
+        }
+    })->toThrow(ToolsetException::class, 'browserState() failed')
+        ->and($browser->visits)->toBe(1)
+        ->and(runnerSent($fake))->toHaveCount(1);
+})->with(['eager' => true, 'after the reply' => false]);
+
+test('a member gets plain arrays, an empty object nested in its input too', function () {
+    $computer = new class(confirm: fn (): bool => true) extends ComputerToolset
+    {
+        public mixed $got = null;
+
+        protected function leftClick(ToolsetCall $call, array $input): ?string
+        {
+            $this->got = $input;
+
+            return null;
+        }
+    };
+    $computer->result(toolsetCall('computer', 'left_click', ['coordinate' => [512, 742], 'options' => new ArrayObject]));
+
+    expect($computer->got)->toBe(['coordinate' => [512, 742], 'options' => []]);
+});
 
 test('confirm and the URL policy see the tab the call names, and a ToolsetException from confirm stops the run', function () {
     $seen = [];

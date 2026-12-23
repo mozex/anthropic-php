@@ -128,21 +128,25 @@ class Schema
         }
 
         if (is_array($schema['items'] ?? null)) {
-            $schema['items'] = self::sanitize($schema['items']);
+            // a tuple lists a schema for each position
+            $schema['items'] = $schema['items'] !== [] && array_is_list($schema['items'])
+                ? array_map(fn (mixed $child): mixed => is_array($child) ? self::sanitize($child) : $child, $schema['items'])
+                : self::sanitize($schema['items']);
         }
 
         return $schema;
     }
 
     /**
-     * What's wrong with a value against a schema, each with its path; empty when nothing is.
+     * What's wrong with a value against a schema, each with its path; empty when nothing is. A tool call's `input` from
+     * `toArray()`, whose empty objects are `ArrayObject`s, is read as arrays.
      *
      * @param  class-string|array<array-key, mixed>  $schema
      * @return list<string>
      */
     public static function errors(mixed $value, string|array $schema): array
     {
-        return Validator::errors($value, is_string($schema) ? self::of($schema) : $schema);
+        return Validator::errors(EmptyObjects::plainValue($value), is_string($schema) ? self::of($schema) : $schema);
     }
 
     /**

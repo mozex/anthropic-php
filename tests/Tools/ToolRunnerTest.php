@@ -171,11 +171,11 @@ test('a push made for results the caller sends goes after them, one whose result
         $results = $runner->generateToolResponse();
 
         if ($results !== null) {
-            $runner->pushMessages($reply, $results);
+            $runner->pushMessages($reply, $results, ['role' => 'user', 'content' => 'Also be brief.']);
         }
     }
 
-    expect(array_column(runnerSent($fake)[1]['messages'], 'content')[3])->toBe('The forecast is attached.');
+    expect(array_column(array_slice(runnerSent($fake)[1]['messages'], 3), 'content'))->toBe(['Also be brief.', 'The forecast is attached.']);
 
     // taken over without its results
     $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
@@ -189,6 +189,120 @@ test('a push made for results the caller sends goes after them, one whose result
 
     expect(runnerSent($fake)[1]['messages'])->toHaveCount(2)
         ->and(runnerSent($fake)[1]['messages'][1]['content'])->toBe('Never mind.');
+});
+
+test('a push still waiting as the run ends stays in the history, after the last reply', function () {
+    $runner = null;
+    // composed: the programmatic tool calling page's call, answered at once
+    $call = [...Blocks::toolUse('get_weather', ['location' => 'Paris']), 'caller' => ['type' => 'code_execution_20260120', 'tool_id' => 'srvtoolu_014hJH82Qum7Td6UV8gDXThB']];
+    $fake = new ClientFake([runnerReply([Blocks::serverToolUse(['code' => 'print(1)'], 'code_execution'), $call]), runnerAnswer()]);
+    $thread = $fake->messages()->thread(runnerParameters());
+    $runner = $fake->messages()->toolRunner([], [pushingWeather($runner)], thread: $thread);
+    $runner->runUntilDone();
+
+    expect($thread->messages())->toHaveCount(5)
+        ->and($thread->messages()[4]['content'])->toBe('The forecast is attached.');
+
+    // stopped where only results can follow, it has no place
+    $fake = new ClientFake([runnerReply([Blocks::serverToolUse(['code' => 'print(1)'], 'code_execution'), $call])]);
+    $thread = $fake->messages()->thread(runnerParameters());
+    $runner = $fake->messages()->toolRunner([], [pushingWeather($runner)], maxIterations: 1, thread: $thread);
+    $runner->runUntilDone();
+
+    expect($thread->messages())->toHaveCount(3)
+        ->and($thread->messages()[2]['content'][0]['type'])->toBe('tool_result');
+});
+
+test('what a refused model\'s call pushed goes nowhere, though the fallback model\'s results go', function () {
+    $runner = null;
+    // composed: the client-side fallback page's boundary between two calls, the first started early
+    $reply = runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'], 'toolu_01A09q90qw90lq917835lq9'), Blocks::text('One moment.'), ['type' => 'fallback', 'from' => ['model' => 'claude-fable-5'], 'to' => ['model' => 'claude-opus-4-8']], Blocks::toolUse('calculate_sum', ['a' => 15, 'b' => 27])]);
+    $fake = new ClientFake([CreateStreamedResponse::fake($reply), CreateStreamedResponse::fake(runnerAnswer())]);
+    $ran = [];
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [pushingWeather($runner), runnerSum()], thread: false, stream: true, runToolsEagerly: true)
+        ->onToolCall(function (array $call) use (&$ran): void {
+            $ran[] = $call['name'];
+        });
+    $runner->runUntilDone();
+
+    expect($ran)->toBe(['get_weather', 'calculate_sum'])
+        ->and(array_column(runnerSent($fake)[1]['messages'], 'role'))->toBe(['user', 'assistant', 'user']);
+});
+
+test('a tool that replaces the messages as it runs takes the turn over, its results left out', function (bool $thread, bool $stream, bool $eager) {
+    $runner = null;
+    $weather = Tool::make('get_weather', function (string $location) use (&$runner): string {
+        $runner->setMessagesParams(['messages' => [['role' => 'user', 'content' => 'And again']]]);
+
+        return '15 degrees';
+    });
+    $queue = [runnerCalls(), runnerAnswer()];
+    $fake = new ClientFake($stream ? array_map(CreateStreamedResponse::fake(...), $queue) : $queue);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$weather, runnerSum()], thread: $thread, stream: $stream, runToolsEagerly: $eager);
+    $runner->runUntilDone();
+
+    expect(runnerSent($fake)[1]['messages'])->toBe([['role' => 'user', 'content' => 'And again']]);
+})->with(['without a thread' => [false, false, false], 'on a thread' => [true, false, false], 'eager' => [true, true, true]]);
+
+test('a call Claude makes in place of a summary never runs', function (bool $stream) {
+    $runs = 0;
+    $weather = Tool::make('get_weather', function (string $location) use (&$runs): string {
+        $runs++;
+
+        return '15 degrees';
+    });
+    // the compaction on demand page: "The model called a tool instead of writing the summary"
+    $queue = [runnerCalls(), runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'], 'toolu_01WkoTUvSHDzTBu2xnGk8Ep8')], id: 'msg_01XFDUDYJgAACzvnptvVoYEL'), runnerAnswer()];
+    $fake = new ClientFake($stream ? array_map(CreateStreamedResponse::fake(...), $queue) : $queue);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$weather, runnerSum()], stream: $stream);
+    $answers = [];
+
+    foreach ($runner as $turn => $reply) {
+        if ($turn === 0) {
+            $runner->compactBeforeNextTurn();
+        }
+
+        $answers[] = $runner->generateToolResponse() !== null;
+    }
+
+    expect($answers)->toBe([true, false, false])
+        ->and($runs)->toBe(1)
+        // no summary, so the conversation goes on as it was
+        ->and(runnerSent($fake)[2]['messages'][0]['content'][0]['type'])->toBe('tool_result');
+})->with([false, true]);
+
+test('a compaction waits while the turn takes its results alone, since the API compacts no unfinished one', function () {
+    // composed: the programmatic tool calling page's call
+    $call = [...Blocks::toolUse('get_weather', ['location' => 'Paris']), 'caller' => ['type' => 'code_execution_20260120', 'tool_id' => 'srvtoolu_014hJH82Qum7Td6UV8gDXThB']];
+    $second = runnerReply([['type' => 'code_execution_tool_result', 'tool_use_id' => 'srvtoolu_014hJH82Qum7Td6UV8gDXThB', 'content' => []], Blocks::toolUse('calculate_sum', ['a' => 15, 'b' => 27])], id: 'msg_011CgZT9zeQfqX2AGTJXoTEF');
+    $fake = new ClientFake([runnerReply([Blocks::serverToolUse(['code' => 'print(1)'], 'code_execution'), $call]), $second, runnerCompaction(), runnerAnswer('msg_018gCsTGsXkYJVqYPxTgDHBU')]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()]);
+
+    foreach ($runner as $turn => $reply) {
+        if ($turn === 0) {
+            $runner->compactBeforeNextTurn();
+        }
+    }
+
+    expect(array_map(fn (array $sent): bool => isset($sent['compaction']), runnerSent($fake)))->toBe([false, false, true, false]);
+});
+
+test('a refused run that had compacted gives the thread back its thread', function () {
+    $fake = new ClientFake([threadReply(), runnerCalls(), runnerCompaction(), runnerReply([], 'refusal', 'msg_011CgZT9zeQfqX2AGTJXoTEF'), runnerAnswer('msg_018gCsTGsXkYJVqYPxTgDHBU')]);
+    $thread = $fake->messages()->thread(['model' => 'claude-haiku-4-5', 'max_tokens' => 1024, 'tools' => [runnerWeather(), runnerSum()]]);
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+    $runner = $fake->messages()->toolRunner(['messages' => runnerParameters()['messages']], thread: $thread);
+
+    foreach ($runner as $reply) {
+        if ($reply->stop_reason === 'tool_use') {
+            $runner->compactBeforeNextTurn();
+        }
+    }
+
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    expect(runnerSent($fake)[4]['thread'])->toBe(['type' => 'create'])
+        ->and(array_column(runnerSent($fake)[4]['messages'], 'content')[2])->toBe('And again');
 });
 
 test('a run stopped at its results by max_iterations keeps what a tool pushed, for the thread\'s next turn', function () {

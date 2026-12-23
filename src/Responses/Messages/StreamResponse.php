@@ -44,6 +44,11 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
 
     private bool $closed = false;
 
+    /**
+     * Whether the message is whole and the onMessage() callbacks haven't had it yet.
+     */
+    private bool $messageDue = false;
+
     private readonly int $startedAt;
 
     /**
@@ -81,6 +86,7 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
         $copy = new $class($this->responseClass, $this->response, $this->onComplete);
         $copy->callbacks = $this->callbacks;
         $copy->reported = $this->reported;
+        $copy->closed = $this->closed;
         $this->reported = true;
 
         return $copy;
@@ -97,18 +103,18 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
             throw new LogicException("A stream's callback can't read the stream: call currentMessage() for the message so far.");
         }
 
-        $events = $this->events();
-
         // the callbacks run out here, so an exception of theirs doesn't end the stream: a caller who catches it can read on
-        foreach ($events as $data => $event) {
+        foreach ($this->events() as $data => $event) {
             $this->fire('event', $event);
             $this->fireFor($data);
 
             yield $event;
         }
 
-        if ($events->getReturn() && $this->callbacks['message'] !== []) {
-            $this->fire('message', $this->accumulator->message($this->meta()));
+        // due until it has run, since an exception from onEnd() comes first and a caller can read on after it
+        if ($this->messageDue) {
+            $this->messageDue = false;
+            $this->fire('message', $this->callbacks['message'] === [] ? null : $this->accumulator->message($this->meta()));
         }
     }
 
@@ -117,14 +123,12 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
      * fails to read (a dropped connection, a broken event) ends the stream, and so does its last event, or a body that
      * ran out before it: the stream is reported then, before the caller sees why.
      *
-     * @return Generator<array<array-key, mixed>, TResponse, mixed, bool> whether `message_stop` ended it
+     * @return Generator<array<array-key, mixed>, TResponse>
      */
     private function events(): Generator
     {
-        $stopped = false;
-
         if ($this->isClosed()) {
-            return false;
+            return;
         }
 
         try {
@@ -145,7 +149,7 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
                 $this->accumulator->add($response);
 
                 if ($response['type'] === 'message_stop') {
-                    $stopped = true;
+                    $this->messageDue = true;
 
                     break;
                 }
@@ -156,7 +160,7 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
 
                 // a callback, or the loop over the events, can close it
                 if ($this->isClosed()) {
-                    return false;
+                    return;
                 }
             }
         } catch (Throwable $e) {
@@ -170,8 +174,6 @@ class StreamResponse implements ResponseHasMetaInformationContract, ResponseStre
         }
 
         $this->report();
-
-        return $stopped;
     }
 
     /**

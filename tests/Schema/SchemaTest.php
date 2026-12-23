@@ -79,12 +79,15 @@ test('sanitize() moves what isn\'t JSON Schema\'s into the description, in a str
         'x-order' => ['type' => 'integer', 'example' => 3],
         'plan' => ['type' => ['string', 'null'], 'enum' => ['free', null]],
         'kind' => ['type' => ['string'], 'const' => 'lead'],
+        'point' => ['type' => 'array', 'items' => [['type' => 'number', 'minimum' => 0], ['type' => 'number']]],
     ]];
     $sent = [
         'name' => ['type' => 'string', 'description' => "The name\n\n{x-order: 1, nullable: true}", 'examples' => ['Ann']],
         'x-order' => ['type' => 'integer', 'description' => '{example: 3}'],
         'plan' => ['enum' => ['free', null]],
         'kind' => ['const' => 'lead'],
+        // a tuple's positions are no keywords
+        'point' => ['type' => 'array', 'items' => [['type' => 'number', 'description' => '{minimum: 0}'], ['type' => 'number']]],
     ];
 
     expect(Schema::sanitize($schema)['properties'])->toBe($sent)

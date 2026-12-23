@@ -556,13 +556,15 @@ class MessageThread
     }
 
     /**
-     * Goes back to what a fork made before holds, its history and its fields; the next turn starts a new thread.
+     * Goes back to what a fork made before holds, its history and its fields; the next turn starts a new thread, or goes
+     * without one when this thread has stopped, unless `$threads` says that what stopped it is taken back too.
      *
      * @internal for the tool runner and the Laravel package
      */
-    public function rewindTo(self $before): void
+    public function rewindTo(self $before, bool $threads = false): void
     {
         $this->assertIdle();
+        $this->next = $threads ? $before->next : $this->next;
 
         $this->fields = $before->fields;
         $this->stored = $before->stored;

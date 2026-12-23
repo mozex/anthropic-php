@@ -294,10 +294,15 @@ class StreamingToolRunner extends BaseToolRunner
                 continue;
             }
 
+            // held from before the call, so its later calls wait too when its hook throws
+            if ($family !== null) {
+                $this->waiting[$family] = true;
+            }
+
             $result = $this->startCall($call);
 
-            if ($family !== null && ($result['is_error'] ?? false) === true) {
-                $this->waiting[$family] = true;
+            if ($family !== null && ($result['is_error'] ?? false) !== true) {
+                unset($this->waiting[$family]);
             }
         }
     }
