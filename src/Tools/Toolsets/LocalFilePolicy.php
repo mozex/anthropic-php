@@ -49,7 +49,7 @@ class LocalFilePolicy implements FilePolicy
         $roots = $given = [];
 
         foreach ($uploadRoots as $root) {
-            $real = $root === '' ? false : realpath($root);
+            $real = trim($root) === '' ? false : realpath($root);
 
             if ($real === false || ! is_dir($real)) {
                 throw new ToolsetException('Every upload root must be a directory that exists.');
@@ -65,6 +65,11 @@ class LocalFilePolicy implements FilePolicy
         // a download landing among the uploads could be sent back out: compared as written too, since the download
         // directory may not exist yet
         if ($downloadDir !== null) {
+            // '' reads as the working directory, any file of which would then count as a download
+            if (trim($downloadDir) === '') {
+                throw new ToolsetException('The download directory is blank: give its path, or null for none.');
+            }
+
             $download = realpath($downloadDir);
             $paths = [self::absolute($downloadDir), ...($download === false ? [] : [$download])];
 

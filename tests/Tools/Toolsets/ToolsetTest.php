@@ -696,3 +696,193 @@ test('the local file policy takes a relative path, and one with . parts or doubl
         rmdir($base);
     }
 });
+
+test('only true from confirm lets a call run, and only true in configs turns a member on', function () {
+    $computer = new DocsComputer(confirm: fn (): int => 1);
+    $off = new DocsComputer(['left_click' => ['enabled' => 'false']], fn (): bool => true);
+
+    expect($computer->result(toolsetCall('computer', 'left_click'))['content'][0]['text'])->toStartWith('The user did not grant permission')
+        ->and($computer->ran)->toBe([])
+        ->and($off->toArray()['configs']['left_click'])->toBe(['enabled' => false])
+        ->and($off->result(toolsetCall('computer', 'left_click'))['is_error'])->toBeTrue();
+});
+
+test('key and hold_key need confirm as type does, and toolConfigs can\'t replace what the toolset sets', function () {
+    $keys = new class(confirm: fn (): bool => true) extends ComputerToolset
+    {
+        protected function key(ToolsetCall $call, array $input): ?string
+        {
+            return null;
+        }
+
+        protected function holdKey(ToolsetCall $call, array $input): ?string
+        {
+            return null;
+        }
+    };
+
+    expect(fn () => new $keys)->toThrow(ToolsetException::class, '["hold_key","key"] requires a confirm callable')
+        ->and(fn () => new DocsComputer(confirm: fn (): bool => true, toolConfigs: ['type' => 'computer_20251124']))->toThrow(ToolsetException::class, "toolConfigs can't set `type`");
+});
+
+test('an error answer holds text alone, cut to 4,096 characters, never empty, and all text is UTF-8', function () {
+    $computer = new DocsComputer(confirm: fn (): bool => true);
+    $answer = function (string|array $content) use ($computer): array {
+        $computer->failScreenshot = new ToolError($content);
+
+        return $computer->result(toolsetCall('computer', 'screenshot'))['content'];
+    };
+    $image = ['type' => 'image', 'source' => ['type' => 'base64', 'media_type' => 'image/png', 'data' => 'iVBORw0KGgo=']];
+    $browser = new class extends DocsBrowser
+    {
+        protected function readPage(ToolsetCall $call, array $input): string
+        {
+            return "caf\xE9";
+        }
+    };
+
+    expect($answer([['type' => 'text', 'text' => 'Error: Failed to capture screenshot.'], $image]))->toBe([['type' => 'text', 'text' => 'Error: Failed to capture screenshot.']])
+        ->and($answer(str_repeat('é', 5000)))->toBe([['type' => 'text', 'text' => str_repeat('é', 4096)]])
+        ->and($answer([$image]))->toBe([['type' => 'text', 'text' => 'The tool call failed with an empty error message.']])
+        ->and($browser->result(toolsetCall('browser', 'read_page'))['content'][0]['text'])->toBe("caf\u{FFFD}")
+        ->and(fn () => $computer->result(toolsetCall('browser', 'screenshot')))->toThrow(ToolsetException::class, 'was handed a call of another');
+});
+
+test('an upload\'s paths reach the driver resolved, its documents only from the allowlist, and a policy that fails refuses it', function () {
+    $root = sys_get_temp_dir().DIRECTORY_SEPARATOR.'uploads-'.bin2hex(random_bytes(4));
+    mkdir($root);
+    file_put_contents($file = $root.DIRECTORY_SEPARATOR.'report.pdf', 'x');
+    $browser = fn (?FilePolicy $policy): BrowserToolset => new class(['file_upload' => ['enabled' => true]], fn (): bool => true, filePolicy: $policy) extends DocsBrowser
+    {
+        protected function fileUpload(ToolsetCall $call, array $input): ?string
+        {
+            return implode(',', [...$input['paths'] ?? [], ...$input['document_ids'] ?? []]);
+        }
+    };
+    $text = fn (BrowserToolset $browser, array $input): string => (fn (array $content): string => $content[1]['text'] ?? $content[0]['text'])($browser->result(toolsetCall('browser', 'file_upload', $input))['content']);
+    $failing = new class implements FilePolicy
+    {
+        public function uploadPaths(array $paths): array
+        {
+            throw new RuntimeException('the scanner is down');
+        }
+
+        public function allowsDocument(string $documentId): bool
+        {
+            return true;
+        }
+
+        public function showsDownload(string $path): bool
+        {
+            return false;
+        }
+    };
+
+    try {
+        $local = $browser(new LocalFilePolicy([$root], uploadDocumentIds: ['doc-1']));
+
+        expect($text($local, ['paths' => [$root.DIRECTORY_SEPARATOR.'.'.DIRECTORY_SEPARATOR.'report.pdf']]))->toBe(realpath($file))
+            ->and($text($local, ['document_ids' => ['doc-1']]))->toBe('doc-1')
+            ->and($local->result(toolsetCall('browser', 'file_upload', ['document_ids' => ['doc-1', 'doc-2']]))['content'])->toBe([['type' => 'text', 'text' => 'document not in the upload allowlist']])
+            ->and($browser(null)->result(toolsetCall('browser', 'file_upload', ['document_ids' => ['doc-1']]))['content'])->toBe([['type' => 'text', 'text' => 'file_upload has no configured document allowlist']])
+            ->and($browser($failing)->result(toolsetCall('browser', 'file_upload', ['paths' => [$file]]))['content'])->toBe([['type' => 'text', 'text' => 'the file policy could not vet the upload']]);
+    } finally {
+        unlink($file);
+        rmdir($root);
+    }
+});
+
+test('the local file policy tells a directory from one whose name starts the same, and a path from a link into a root', function () {
+    $base = sys_get_temp_dir().DIRECTORY_SEPARATOR.'policy-'.bin2hex(random_bytes(4));
+    mkdir($uploads = $base.DIRECTORY_SEPARATOR.'uploads', 0700, true);
+    mkdir($sibling = $base.DIRECTORY_SEPARATOR.'uploads2');
+    file_put_contents($uploads.DIRECTORY_SEPARATOR.'q3.pdf', 'q3');
+    file_put_contents($sibling.DIRECTORY_SEPARATOR.'q3.pdf', 'q3');
+    $policy = new LocalFilePolicy([$uploads]);
+
+    try {
+        expect(allowsUpload($policy, $uploads.DIRECTORY_SEPARATOR.'q3.pdf'))->toBeTrue()
+            ->and(allowsUpload($policy, $sibling.DIRECTORY_SEPARATOR.'q3.pdf'))->toBeFalse()
+            ->and(fn () => $policy->uploadPaths([$uploads.str_repeat('/a', 2048)]))->toThrow(ToolError::class, 'file_upload path is too long')
+            ->and(fn () => new LocalFilePolicy([$uploads], $base))->toThrow(ToolsetException::class, 'or hold one')
+            // composed: a setting left blank, which reads as the working directory
+            ->and(fn () => new LocalFilePolicy([], '', exposeDownloadPaths: true))->toThrow(ToolsetException::class, 'The download directory is blank')
+            ->and(fn () => new LocalFilePolicy([' ']))->toThrow(ToolsetException::class, 'Every upload root must be a directory that exists.');
+
+        if (memoryLink($uploads, $base.DIRECTORY_SEPARATOR.'link')) {
+            // resolved, it's under a root, but Claude's words must be too, or it would have any path looked up
+            expect(allowsUpload($policy, implode(DIRECTORY_SEPARATOR, [$base, 'link', 'q3.pdf'])))->toBeFalse();
+        }
+    } finally {
+        file_exists($base.DIRECTORY_SEPARATOR.'link') && removeLinks($base.DIRECTORY_SEPARATOR.'link');
+        unlink($uploads.DIRECTORY_SEPARATOR.'q3.pdf');
+        unlink($sibling.DIRECTORY_SEPARATOR.'q3.pdf');
+        rmdir($uploads);
+        rmdir($sibling);
+        rmdir($base);
+    }
+});
+
+test('history moves skip the URL policy, and a URL that isn\'t a string never reaches it', function () {
+    $asked = [];
+    $browser = new DocsBrowser(urlPolicy: function (ToolsetCall $call, string $url) use (&$asked): void {
+        $asked[] = $url;
+    });
+
+    foreach (['back', 'Forward', ' reload '] as $keyword) {
+        $browser->result(toolsetCall('browser', 'navigate', ['url' => $keyword]));
+    }
+
+    expect($browser->result(toolsetCall('browser', 'navigate', ['url' => ['https://example.com']]))['content'][0]['text'])->toBe("invalid input for browser member 'navigate': url: expected a string")
+        ->and($asked)->toBe([]);
+});
+
+test('new_tab fails when the browser doesn\'t show its tab as the active one, and a tab gone since isn\'t reported opened', function () {
+    $browser = new class extends DocsBrowser
+    {
+        protected function newTab(ToolsetCall $call, array $input): Tab
+        {
+            return new Tab('tab-9', 'about:blank', '', true);
+        }
+    };
+    $browser->changes = [['type' => 'tab_opened', 'tab_id' => 'tab-9'], ['type' => 'tab_opened', 'tab_id' => 'tab-1']];
+    $refused = $browser->result(toolsetCall('browser', 'new_tab'));
+
+    expect($refused['is_error'])->toBeTrue()
+        ->and($refused['content'][0]['text'])->toStartWith('new_tab opened a tab, but the browser does not report it as the only active tab.')
+        ->and(end($browser->result(toolsetCall('browser', 'read_page'))['content'])['state_changes'])->toBe([['type' => 'tab_opened', 'tab_id' => 'tab-1']]);
+});
+
+test('dialogs past the third are counted', function () {
+    $browser = new DocsBrowser;
+    $browser->changes = array_fill(0, 5, ['type' => 'dialog_dismissed', 'kind' => 'confirm']);
+    $content = $browser->result(toolsetCall('browser', 'read_page'))['content'];
+
+    expect(array_column(array_slice($content, 1, -1), 'text'))->toBe([...array_fill(0, 3, 'A confirm dialog was dismissed.'), '2 more dialogs were dismissed.']);
+});
+
+test('a browser_state block lists at most 100 tabs, the active one among them, and 200 changes, the rest with the next answer', function () {
+    $browser = new class extends DocsBrowser
+    {
+        protected function newTab(ToolsetCall $call, array $input): Tab
+        {
+            return $this->tabs[] = new Tab('tab-151', 'about:blank', '', true);
+        }
+    };
+    $browser->tabs = array_map(fn (int $number): Tab => new Tab("tab-{$number}", "https://example.com/{$number}", "Page {$number}"), range(1, 150));
+    $download = fn (int $number): array => ['type' => 'download_started', 'download_id' => "dl-{$number}", 'url' => "https://example.com/{$number}.pdf"];
+    $browser->changes = [['type' => 'tab_opened', 'tab_id' => 'tab-150'], ...array_map($download, range(1, 250))];
+
+    $first = $browser->result(toolsetCall('browser', 'new_tab'))['content'][0];
+    $second = end($browser->result(toolsetCall('browser', 'read_page'))['content']);
+
+    expect($first['tabs'])->toHaveCount(100)
+        ->and($first['tabs'][98]['tab_id'])->toBe('tab-99')
+        ->and($first['tabs'][99])->toMatchArray(['tab_id' => 'tab-151', 'active' => true])
+        ->and($first['state_changes'])->toHaveCount(200)
+        ->and($first['state_changes'][0])->toBe(['type' => 'tab_opened', 'tab_id' => 'tab-151'])
+        ->and($first['state_changes'][199])->toBe($download(199))
+        // the tab the block doesn't list isn't reported opened, which the API refuses
+        ->and($second['state_changes'])->toBe(array_map($download, range(200, 250)))
+        ->and(end($browser->result(toolsetCall('browser', 'read_page'))['content']))->not->toHaveKey('state_changes');
+});

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Tools\Memory;
 
+use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\ToolError;
 use RuntimeException;
 
@@ -29,6 +30,11 @@ class FilesystemMemoryTool extends StoredMemoryTool
     public function __construct(string $basePath = './memory', array $options = [])
     {
         parent::__construct($options);
+
+        // a setting that's missing would otherwise put the notes at the root of the filesystem
+        if (trim($basePath) === '') {
+            throw new InvalidArgumentException('The memory tool needs a base path: a blank one was given.');
+        }
 
         $directory = rtrim($basePath, '/\\').DIRECTORY_SEPARATOR.'memories';
 

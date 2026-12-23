@@ -404,3 +404,108 @@ test('a file name that isn\'t UTF-8 is listed with a replacement character', fun
 
     expect(memoryCall($this->memory, ['command' => 'view', 'path' => '/memories'])['content'])->toContain("1B\t/memories/caf\u{FFFD}.txt");
 });
+
+test('view stops at 16,000 characters, whole lines, and says where to read on', function () {
+    // composed: 400 lines of 99 characters, "é" counting as one, 160 of which with their line breaks are 16,000 but one
+    $line = str_repeat('é', 99);
+    file_put_contents($this->root.DIRECTORY_SEPARATOR.'long.txt', implode("\n", array_fill(0, 400, $line)));
+    file_put_contents($this->root.DIRECTORY_SEPARATOR.'fits.txt', implode("\n", array_fill(0, 160, $line)).'!');
+    file_put_contents($this->root.DIRECTORY_SEPARATOR.'one.txt', str_repeat('x', 20000)."\nlast");
+
+    $view = fn (string $file, ?array $range = null): string => memoryCall($this->memory, ['command' => 'view', 'path' => "/memories/{$file}", ...($range === null ? [] : ['view_range' => $range])])['content'];
+
+    expect($view('long.txt'))->toEndWith("   160\t{$line}\n\n[Lines 1 to 160 of 400: a view stops at 16,000 characters. Read on with a view_range that starts at 161.]")
+        ->and($view('long.txt', [161, -1]))->toStartWith("Here's the content of /memories/long.txt with line numbers:\n   161\t")
+        ->toEndWith('[Lines 161 to 320 of 400: a view stops at 16,000 characters. Read on with a view_range that starts at 321.]')
+        ->and($view('long.txt', [321, 400]))->toEndWith("   400\t{$line}")
+        // 16,000 characters are within the limit, and a longer line is never cut
+        ->and($view('fits.txt'))->toEndWith("   160\t{$line}!")
+        ->and($view('one.txt'))->toContain("     1\t".str_repeat('x', 20000)."\n\n[Lines 1 to 1 of 2: ")
+        ->and($view('one.txt', [2, -1]))->toEndWith("     2\tlast");
+});
+
+test('a blank base path is refused, where /memories at the root of the filesystem would take its place', function (string $blank) {
+    expect(fn () => new FilesystemMemoryTool($blank))->toThrow(InvalidArgumentException::class, 'The memory tool needs a base path');
+})->with(['', ' ']);
+
+test('str_replace puts new_str in as it is, and leaves the rest of the file alone', function () {
+    memoryCall($this->memory, ['command' => 'create', 'path' => '/memories/price.txt', 'file_text' => "Price: unknown\r\nCity: Paris\r\n"]);
+    memoryCall($this->memory, ['command' => 'str_replace', 'path' => '/memories/price.txt', 'old_str' => 'unknown', 'new_str' => '$0 or \1']);
+
+    expect(file_get_contents($this->root.DIRECTORY_SEPARATOR.'price.txt'))->toBe("Price: \$0 or \\1\r\nCity: Paris\r\n");
+});
+
+test('a negative insert_line is refused, and a view_range from 0 starts at the first line', function () {
+    memoryCall($this->memory, ['command' => 'create', 'path' => '/memories/todo.txt', 'file_text' => "- Write the tests\n- Ship the release\n"]);
+
+    expect(memoryCall($this->memory, ['command' => 'insert', 'path' => '/memories/todo.txt', 'insert_line' => -1, 'insert_text' => 'x']))
+        ->toMatchArray(['content' => 'Error: Invalid `insert_line` parameter: -1. It should be within the range of lines of the file: [0, 2]', 'is_error' => true])
+        ->and(memoryCall($this->memory, ['command' => 'view', 'path' => '/memories/todo.txt', 'view_range' => [0, 1]])['content'])
+        ->toBe("Here's the content of /memories/todo.txt with line numbers:\n     1\t- Write the tests");
+});
+
+test('an edit is another file renamed over the old one, and one that fails leaves none behind nor names the real path', function () {
+    memoryCall($this->memory, ['command' => 'create', 'path' => '/memories/notes.txt', 'file_text' => 'draft']);
+    $before = fileinode($this->root.DIRECTORY_SEPARATOR.'notes.txt');
+    memoryCall($this->memory, ['command' => 'str_replace', 'path' => '/memories/notes.txt', 'old_str' => 'draft', 'new_str' => 'final']);
+    clearstatcache();
+
+    expect(fileinode($this->root.DIRECTORY_SEPARATOR.'notes.txt'))->not->toBe($before);
+
+    // the file becomes a directory once it's read, so nothing can be renamed over it
+    $swapped = new class($this->base) extends FilesystemMemoryTool
+    {
+        public string $file = '';
+
+        protected function read(string $path): string
+        {
+            $contents = parent::read($path);
+            unlink($this->file);
+            mkdir($this->file);
+
+            return $contents;
+        }
+    };
+    $swapped->file = $this->root.DIRECTORY_SEPARATOR.'notes.txt';
+    // PHPUnit reports a failed rename()'s warning though it's silenced
+    set_error_handler(fn (): bool => true);
+
+    try {
+        $failure = null;
+        memoryCall($swapped, ['command' => 'str_replace', 'path' => '/memories/notes.txt', 'old_str' => 'final', 'new_str' => 'x']);
+    } catch (RuntimeException $failure) {
+        // checked below
+    } finally {
+        restore_error_handler();
+    }
+
+    expect($failure?->getMessage())->toBe("The memory tool couldn't write /memories/notes.txt.")
+        ->and(array_values(array_diff((array) scandir($this->root), ['.', '..'])))->toBe(['notes.txt']);
+});
+
+test('a link to a directory whose name only starts as the store\'s does is refused', function () {
+    mkdir($backup = $this->base.DIRECTORY_SEPARATOR.'memories_backup');
+    file_put_contents($backup.DIRECTORY_SEPARATOR.'secret.txt', 'secret');
+
+    if (! memoryLink($backup, $this->root.DIRECTORY_SEPARATOR.'backup')) {
+        $this->markTestSkipped('This system can\'t link directories.');
+    }
+
+    try {
+        expect(memoryCall($this->memory, ['command' => 'view', 'path' => '/memories/backup/secret.txt']))
+            ->toMatchArray(['content' => 'Error: Path would escape /memories directory via symlink', 'is_error' => true]);
+    } finally {
+        removeLinks($this->root.DIRECTORY_SEPARATOR.'backup');
+    }
+});
+
+test('on Windows, a path with a colon, which would name a hidden stream of a file, is refused', function () {
+    if (PHP_OS_FAMILY !== 'Windows') {
+        $this->markTestSkipped('Hidden streams are Windows\' own.');
+    }
+
+    memoryCall($this->memory, ['command' => 'create', 'path' => '/memories/notes.txt', 'file_text' => 'x']);
+
+    expect(memoryCall($this->memory, ['command' => 'create', 'path' => '/memories/notes.txt:s', 'file_text' => 'hidden']))
+        ->toMatchArray(['content' => "Error: The path /memories/notes.txt:s can't contain `:` on this system.", 'is_error' => true]);
+});

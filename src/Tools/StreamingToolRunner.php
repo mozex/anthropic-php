@@ -232,8 +232,7 @@ class StreamingToolRunner extends BaseToolRunner
             : null;
 
         if ($closed !== null) {
-            $closed = self::call($closed);
-            $this->streamed[] = $closed;
+            $this->streamed[] = self::call($closed);
         }
 
         if ($event->type === 'content_block_start' && $event->content_block_start->type === 'fallback') {

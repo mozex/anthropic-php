@@ -161,6 +161,15 @@ expect($response->stop_reason)->toBe('max_tokens')
     ->and($response->usage->outputTokens)->toBe(1024);
 ```
 
+Overrides merge into the defaults at every depth, so an empty list leaves the default one as it is. To replace each value you give whole, pass the `Replace` strategy:
+
+```php
+use Anthropic\Responses\UserProfiles\UserProfileResponse;
+use Anthropic\Testing\Enums\OverrideStrategy;
+
+UserProfileResponse::fake(['enforcement_actions' => []], strategy: OverrideStrategy::Replace);
+```
+
 ## Fake streamed responses
 
 For streaming, pass a file resource containing the SSE event data:

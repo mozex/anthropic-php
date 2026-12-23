@@ -17,6 +17,11 @@ abstract class StoredMemoryTool extends MemoryTool
     private const MAX_LINES = 999999;
 
     /**
+     * How many characters of a file one `view` shows, as the tool's description tells Claude.
+     */
+    private const MAX_CHARACTERS = 16000;
+
+    /**
      * The images `view` shows, as the tool's description tells Claude: by extension, then by their first bytes, so a
      * text file named `.png` is shown as text, never sent as an image the API would refuse.
      */
@@ -252,7 +257,8 @@ abstract class StoredMemoryTool extends MemoryTool
     }
 
     /**
-     * A file's lines, numbered; an image as an image block.
+     * A file's lines, numbered, as many whole ones as the character limit takes (at least one) and then where to read on;
+     * an image as an image block.
      *
      * @param  array{0: int, 1: int}|null  $viewRange
      * @return string|list<array<string, mixed>>
@@ -272,6 +278,7 @@ abstract class StoredMemoryTool extends MemoryTool
             throw new ToolError("File {$path} exceeds maximum line limit of 999,999 lines.");
         }
 
+        $total = count($lines);
         $first = 0;
 
         if ($viewRange !== null) {
@@ -279,7 +286,33 @@ abstract class StoredMemoryTool extends MemoryTool
             $lines = array_slice($lines, $first, $viewRange[1] === -1 ? null : max(0, $viewRange[1] - $first));
         }
 
-        return "Here's the content of {$path} with line numbers:\n".self::text(self::numbered($lines, $first + 1));
+        $shown = self::withinLimit($lines);
+        $last = $first + $shown;
+        $more = $shown === count($lines) ? '' : "\n\n[Lines ".($first + 1)." to {$last} of {$total}: a view stops at ".number_format(self::MAX_CHARACTERS).' characters. Read on with a view_range that starts at '.($last + 1).'.]';
+
+        return "Here's the content of {$path} with line numbers:\n".self::text(self::numbered(array_slice($lines, 0, $shown), $first + 1)).$more;
+    }
+
+    /**
+     * How many of the lines the character limit takes, whole: at least one, so a long line can still be read.
+     *
+     * @param  list<string>  $lines
+     */
+    private static function withinLimit(array $lines): int
+    {
+        // the last line has no break to count
+        $characters = -1;
+
+        foreach ($lines as $index => $line) {
+            // each UTF-8 character has one byte that isn't a continuation
+            $characters += (int) preg_match_all('/[^\x80-\xBF]/', $line) + 1;
+
+            if ($characters > self::MAX_CHARACTERS && $index > 0) {
+                return $index;
+            }
+        }
+
+        return count($lines);
     }
 
     private function listing(string $path, string $relative): string

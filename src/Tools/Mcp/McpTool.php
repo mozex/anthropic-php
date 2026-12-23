@@ -7,9 +7,8 @@ namespace Anthropic\Tools\Mcp;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\ToolError;
 use Anthropic\Exceptions\UnsupportedMcpValueException;
-use Anthropic\Schema\EmptyObjects;
+use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Tools\Tool;
-use ArrayObject;
 use Closure;
 
 /**
@@ -20,11 +19,12 @@ use Closure;
 class McpTool extends Tool
 {
     /**
+     * @param  string  $serverName  the name the server knows the tool by, where `$name` is what Claude calls
      * @param  array<array-key, mixed>  $inputSchema
      * @param  array<string, mixed>  $options
      * @param  Closure(string, array<string, mixed>): array<array-key, mixed>  $send
      */
-    protected function __construct(string $name, ?string $description, array $inputSchema, array $options, private readonly Closure $send)
+    protected function __construct(string $name, private readonly string $serverName, ?string $description, array $inputSchema, array $options, private readonly Closure $send)
     {
         parent::__construct($name, $description, $inputSchema, $options, $send, null);
     }
@@ -33,14 +33,16 @@ class McpTool extends Tool
      * @param  array<array-key, mixed>  $definition  an MCP tool definition (`name`, `description`, `inputSchema`)
      * @param  Closure(string, array<string, mixed>): array<array-key, mixed>  $send
      * @param  array<string, mixed>  $options
+     * @param  string  $prefix  put before the server's name for the tool, which each call still goes by
      */
-    public static function fromDefinition(array $definition, Closure $send, array $options = []): self
+    public static function fromDefinition(array $definition, Closure $send, array $options = [], string $prefix = ''): self
     {
-        $name = $definition['name'] ?? null;
+        $serverName = $definition['name'] ?? null;
+        $name = is_string($serverName) ? $prefix.$serverName : $serverName;
         $schema = $definition['inputSchema'] ?? null;
         $description = $definition['description'] ?? null;
 
-        if (! is_string($name) || preg_match(self::NAME, $name) !== 1) {
+        if (! is_string($serverName) || ! is_string($name) || preg_match(self::NAME, $name) !== 1) {
             throw new InvalidArgumentException('['.(is_string($name) ? $name : get_debug_type($name))."] isn't a tool name the API takes: 1 to 128 letters, digits, underscores and hyphens. Leave the MCP tool out of the tools you pass.");
         }
 
@@ -54,15 +56,26 @@ class McpTool extends Tool
             }
         }
 
-        return new self($name, is_string($description) ? $description : null, $schema, $options, $send);
+        return new self($name, $serverName, is_string($description) ? $description : null, $schema, $options, $send);
+    }
+
+    /**
+     * @param  CreateResponseContent|array<array-key, mixed>  $toolUse
+     * @return array<string, mixed>
+     */
+    public function result(CreateResponseContent|array $toolUse): array
+    {
+        // its array holds the input's empty objects, which `$toolUse->input` has as `[]`
+        return parent::result($toolUse instanceof CreateResponseContent ? $toolUse->toArray() : $toolUse);
     }
 
     /**
      * Sends a call to the server, and reads its result: the content as blocks (`structuredContent` as its JSON when the
      * result has no content; an empty object nested in it reads `[]`, as PHP decoded it), or a `ToolError` holding the
-     * blocks when the server reports an error. The arguments are Claude's input, decoded into arrays, with `{}` back
-     * wherever the schema declares an object; the client sends them as a JSON object (`(object) $arguments`), since an
-     * input without arguments is `[]`.
+     * blocks when the server reports an error. The arguments are the input as it's given: a reply's block holds each empty
+     * object as an `ArrayObject`, which goes out as `{}` again, where its `$block->input` has `[]` for it, so `result()`
+     * with the block sends exactly what Claude wrote. The client sends them as a JSON object (`(object) $arguments`), since
+     * an input without arguments is `[]`.
      *
      * @param  array<array-key, mixed>  $input
      * @return string|list<array<string, mixed>>|null
@@ -76,11 +89,11 @@ class McpTool extends Tool
         // `(object)` sends as the name again
         $arguments = [];
 
-        foreach (self::arguments($input, $this->inputSchema, $this->inputSchema) as $name => $value) {
+        foreach ($input as $name => $value) {
             $arguments[(string) $name] = $value;
         }
 
-        $result = ($this->send)($this->name, $arguments);
+        $result = ($this->send)($this->serverName, $arguments);
         $content = $result['content'] ?? [];
 
         if (! is_array($content) || ! array_is_list($content)) {
@@ -101,97 +114,5 @@ class McpTool extends Tool
         }
 
         return $blocks === [] ? null : $blocks;
-    }
-
-    /**
-     * Claude's input with `{}` back for each value the schema declares an object, at any depth: through `properties`
-     * (else `additionalProperties`), `items` and `prefixItems`, a local `$ref`, and the branches of `anyOf`, `oneOf`
-     * and `allOf`.
-     *
-     * @param  array<array-key, mixed>  $input
-     * @param  array<array-key, mixed>  $schema
-     * @param  array<array-key, mixed>  $root  the whole schema, for a `$ref`
-     * @return array<array-key, mixed>
-     */
-    private static function arguments(array $input, array $schema, array $root): array
-    {
-        $properties = is_array($schema['properties'] ?? null) ? $schema['properties'] : [];
-        $additional = is_array($schema['additionalProperties'] ?? null) ? $schema['additionalProperties'] : [];
-
-        foreach ($input as $name => $value) {
-            $input[$name] = self::argument($value, is_array($properties[$name] ?? null) ? $properties[$name] : $additional, $root);
-        }
-
-        return $input;
-    }
-
-    /**
-     * @param  array<array-key, mixed>  $schema
-     * @param  array<array-key, mixed>  $root
-     */
-    private static function argument(mixed $value, array $schema, array $root): mixed
-    {
-        if (! is_array($value)) {
-            return $value;
-        }
-
-        $object = self::branch($schema, $root, true);
-        $array = self::branch($schema, $root, false);
-
-        // an object, never an array: an empty one decodes as [], and one named 0, 1, ... as a list
-        if (EmptyObjects::isObject($object) && ! EmptyObjects::isArray($array)) {
-            $walked = self::arguments($value, $object, $root);
-
-            return array_is_list($walked) ? new ArrayObject($walked) : $walked;
-        }
-
-        if (! array_is_list($value)) {
-            return self::arguments($value, $object, $root);
-        }
-
-        $items = $array['items'] ?? null;
-        $prefix = is_array($array['prefixItems'] ?? null) ? $array['prefixItems'] : (is_array($items) && array_is_list($items) ? $items : []);
-        $items = is_array($items) && ! array_is_list($items) ? $items : [];
-
-        foreach ($value as $index => $item) {
-            $value[$index] = self::argument($item, is_array($prefix[$index] ?? null) ? $prefix[$index] : $items, $root);
-        }
-
-        return $value;
-    }
-
-    /**
-     * The schema a value is read by: a local `$ref` followed, else the first branch of `anyOf`, `oneOf` or `allOf` that
-     * declares an object (or an array), else the schema itself.
-     *
-     * @param  array<array-key, mixed>  $schema
-     * @param  array<array-key, mixed>  $root
-     * @return array<array-key, mixed>
-     */
-    private static function branch(array $schema, array $root, bool $object, int $depth = 0): array
-    {
-        // a reference that leads back to itself ends here
-        if ($depth > 16) {
-            return $schema;
-        }
-
-        if (is_string($schema['$ref'] ?? null) && preg_match('~^#/(\$defs|definitions)/([^/]+)$~D', $schema['$ref'], $match) === 1) {
-            $definitions = $root[$match[1]] ?? null;
-            $target = is_array($definitions) ? ($definitions[strtr($match[2], ['~1' => '/', '~0' => '~'])] ?? null) : null;
-
-            return is_array($target) ? self::branch($target, $root, $object, $depth + 1) : $schema;
-        }
-
-        foreach (['anyOf', 'oneOf', 'allOf'] as $keyword) {
-            foreach (is_array($schema[$keyword] ?? null) ? $schema[$keyword] : [] as $candidate) {
-                $candidate = is_array($candidate) ? self::branch($candidate, $root, $object, $depth + 1) : [];
-
-                if ($object ? EmptyObjects::isObject($candidate) : EmptyObjects::isArray($candidate)) {
-                    return $candidate;
-                }
-            }
-        }
-
-        return $schema;
     }
 }

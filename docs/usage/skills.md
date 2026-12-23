@@ -23,7 +23,7 @@ $skill->source->type;    // 'custom'
 $skill->createdAt;       // '2024-10-30T23:58:27.427722Z'
 ```
 
-Pass `display_name` to label it otherwise (up to 255 characters; it doesn't need to be unique). `fromDirectory()` walks every file below the directory in name order and leaves out a link to another directory. Each file is read as the request is built.
+Pass `display_name` to label it otherwise (up to 255 characters; it doesn't need to be unique). `fromDirectory()` walks every file below the directory in name order and leaves out a link to another directory. Dot files go too, a `.env` or a `.git` directory included, so point it at a directory that holds only the skill. Each file is opened as the request is built, one at a time.
 
 You can also build the list yourself, or send one zip archive of the directory:
 

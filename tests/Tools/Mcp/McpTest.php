@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\UnsupportedMcpValueException;
+use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Responses\Messages\CreateResponseContent;
+use Anthropic\Responses\Messages\CreateStreamedResponse;
+use Anthropic\Responses\Meta\MetaInformation;
+use Anthropic\Schema\EmptyObjects;
 use Anthropic\Testing\Blocks;
 use Anthropic\Testing\ClientFake;
 use Anthropic\Tools\Mcp\Mcp;
@@ -43,8 +48,9 @@ test('an empty object comes back as {} wherever a schema takes only an object, a
 });
 
 test('a map of schemas stays a map, an empty default of an object stays an object, and a strict schema too', function () {
-    // composed: properties named 0 and 1, which decode as a list, a draft-07 dependencies map, an object's default
-    $json = '{"type":"object","properties":{"0":{"type":"string"},"1":{}},"dependencies":{"0":{}},"default":{}}';
+    // composed: properties named 0 and 1, which decode as a list, a draft-07 dependencies map, an empty dependentRequired
+    // and one whose values stay lists, an object's default
+    $json = '{"type":"object","properties":{"0":{"type":"string"},"1":{},"rest":{"type":"object","dependentRequired":{"0":["1"],"1":[]}}},"dependencies":{"0":{}},"dependentRequired":{},"default":{}}';
     $tool = Mcp::tool(['name' => 'pair', 'inputSchema' => mcpJson($json)], fn (string $name, array $arguments): array => []);
     $strict = Mcp::tool(['name' => 'search', 'inputSchema' => mcpJson('{"type":"object","properties":{"filters":{"type":"object","properties":{}}}}')], fn (string $name, array $arguments): array => [], ['strict' => true]);
 
@@ -53,21 +59,6 @@ test('a map of schemas stays a map, an empty default of an object stays an objec
         ->toBe('{"type":"object","properties":{"tags":{"type":"array","default":[]}}}')
         ->and(json_encode($strict->toArray()['input_schema']))
         ->toBe('{"type":"object","properties":{"filters":{"type":"object","properties":{},"additionalProperties":false}},"additionalProperties":false}');
-});
-
-test('Claude\'s input reaches the server with {} back wherever the schema declares an object', function () {
-    $sent = [];
-    // composed: a search tool with an object argument, a list of objects and a free-form one
-    $tool = Mcp::tool(['name' => 'search', 'inputSchema' => mcpJson('{"type":"object","properties":{"filters":{"type":"object"},"rows":{"type":"array","items":{"type":["object","null"]}},"tags":{"type":"array"},"any":{}}}')], function (string $name, array $arguments) use (&$sent): array {
-        $sent[] = json_encode((object) $arguments);
-
-        return ['content' => []];
-    });
-
-    $tool->result(['id' => 'toolu_01A09q90qw90lq917835lq9', 'input' => ['filters' => [], 'rows' => [[], ['id' => 1]], 'tags' => [], 'any' => []]]);
-    $tool->result(['id' => 'toolu_01A09q90qw90lq917835lq9', 'input' => []]);
-
-    expect($sent)->toBe(['{"filters":{},"rows":[{},{"id":1}],"tags":[],"any":[]}', '{}']);
 });
 
 test('a strict MCP tool goes out with its schema sanitized, as a tool with an input_schema of its own does', function () {
@@ -116,6 +107,73 @@ test('the runner sends each call to the server as Claude made it, and answers wi
         ]]]]);
 });
 
+test('Claude\'s input reaches the server as Claude wrote it, its empty objects with it, while the hook gets plain arrays', function (bool $thread, bool $stream, bool $eager) {
+    // composed: a value under every shape a schema can declare an object in, and a schema that refers to itself
+    $input = '{"filters":{},"rows":[{},{"id":1}],"tags":[],"any":{},"pair":{"0":"a","1":{}},"deep":{"x":{"y":{}}}}';
+    $itself = '{"$ref":"#/$defs/Any"}';
+    $schema = '{"type":"object","additionalProperties":'.$itself.',"$defs":{"Any":{"anyOf":['.implode(',', [$itself, $itself]).']}}}';
+    $reply = CreateResponse::from(EmptyObjects::decode('{"id":"msg_011CgZT9wyRuVTS1vFiVBniU","type":"message","role":"assistant","model":"claude-haiku-4-5","stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"toolu_01A09q90qw90lq917835lq9","name":"search","input":'.$input.'}]}'), MetaInformation::from([]));
+    $fake = new ClientFake($stream ? [CreateStreamedResponse::fake($reply), CreateStreamedResponse::fake(runnerAnswer())] : [$reply, runnerAnswer()]);
+    $sent = $hooked = [];
+    $tool = Mcp::tool(['name' => 'search', 'inputSchema' => mcpJson($schema)], function (string $name, array $arguments) use (&$sent): array {
+        $sent[] = json_encode((object) $arguments);
+        // what a client does to its arguments stays out of the history
+        $arguments['filters']['changed'] = true;
+
+        return ['content' => []];
+    });
+
+    $fake->messages()->toolRunner(runnerParameters(), [$tool], thread: $thread, stream: $stream, runToolsEagerly: $eager)
+        ->onToolCall(function (array $call) use (&$hooked): void {
+            $hooked[] = $call['input'];
+        })
+        ->runUntilDone();
+    $replayed = array_filter(runnerSent($fake)[1]['messages'], fn (array $message): bool => $message['role'] === 'assistant');
+
+    expect($sent)->toBe([$input])
+        ->and($hooked)->toBe([mcpJson($input)])
+        ->and(array_map(fn (array $message): string => (string) json_encode($message['content'][0]['input']), array_values($replayed)))->toBe($thread ? [] : [$input]);
+})->with(['threaded' => true, 'unthreaded' => false])->with(['not streamed' => [false, false], 'streamed' => [true, false], 'streamed and eager' => [true, true]]);
+
+test('a reply\'s block answered by hand sends its empty objects too, and an input without arguments goes as an object', function () {
+    $sent = [];
+    $tool = Mcp::tool(['name' => 'search', 'inputSchema' => ['type' => 'object']], function (string $name, array $arguments) use (&$sent): array {
+        $sent[] = json_encode((object) $arguments);
+
+        return ['content' => []];
+    });
+    $block = CreateResponseContent::from(['type' => 'tool_use', 'id' => 'toolu_01A09q90qw90lq917835lq9', 'name' => 'search', 'input' => ['filters' => new ArrayObject, 'tags' => []]]);
+
+    $tool->result($block);
+    $tool->result($block->toArray());
+    $tool->result(CreateResponseContent::from(['type' => 'tool_use', 'id' => 'toolu_01A09q90qw90lq917835lq9', 'name' => 'search', 'input' => []]));
+
+    expect($sent)->toBe(['{"filters":{},"tags":[]}', '{"filters":{},"tags":[]}', '{}']);
+});
+
+test('a prefix tells two servers\' tools of one name apart, each call going by the server\'s own name', function () {
+    $called = [];
+    $server = function (string $server) use (&$called): Closure {
+        return function (string $name) use ($server, &$called): array {
+            $called[] = "{$server}: {$name}";
+
+            return mcpWeatherResult();
+        };
+    };
+    // composed: the specification's weather tool, listed by two servers
+    $tools = [...Mcp::tools([mcpWeatherTool()], $server('one')), ...Mcp::tools([mcpWeatherTool()], $server('two'), prefix: 'two_')];
+    $fake = new ClientFake([
+        runnerReply([Blocks::toolUse('two_get_weather', ['location' => 'New York']), Blocks::toolUse('get_weather', ['location' => 'New York'], 'toolu_01A09q90qw90lq917835lq9')]),
+        runnerAnswer(),
+    ]);
+    $fake->messages()->toolRunner(runnerParameters(), $tools)->runUntilDone();
+
+    expect(array_column(runnerSent($fake)[0]['tools'], 'name'))->toBe(['get_weather', 'two_get_weather'])
+        ->and($called)->toBe(['two: get_weather', 'one: get_weather'])
+        ->and(fn () => Mcp::tool(mcpWeatherTool(), $server('one'), prefix: 'my server.'))->toThrow(InvalidArgumentException::class, "[my server.get_weather] isn't a tool name the API takes")
+        ->and(fn () => Mcp::tool(['inputSchema' => ['type' => 'object']], $server('one'), prefix: 'two_'))->toThrow(InvalidArgumentException::class, "[null] isn't a tool name the API takes");
+});
+
 test('a server\'s result becomes the tool_result: an error with is_error, structured content as its JSON, none as no content', function (array $result, array $expected) {
     $tool = Mcp::tool(mcpWeatherTool(), fn (string $name, array $arguments): array => $result);
 
@@ -130,28 +188,6 @@ test('a server\'s result becomes the tool_result: an error with is_error, struct
     // composed: an empty structured content, and none at all
     'an empty structured content' => [['content' => [], 'structuredContent' => []], ['content' => '{}']],
     'no content' => [['content' => []], []],
-]);
-
-test('the input follows a reference, an anyOf branch, a map of objects, a tuple and digit names', function (string $schema, string $input, string $sent) {
-    $arguments = null;
-    $tool = Mcp::tool(['name' => 'search', 'inputSchema' => mcpJson($schema)], function (string $name, array $given) use (&$arguments): array {
-        $arguments = json_encode((object) $given);
-
-        return ['content' => []];
-    });
-
-    $tool->result(['id' => 'toolu_01A09q90qw90lq917835lq9', 'input' => mcpJson($input)]);
-
-    expect($arguments)->toBe($sent);
-})->with([
-    // composed, all of them: the shapes a Python server's models give, among others
-    'a nullable map' => ['{"type":"object","properties":{"metadata":{"anyOf":[{"type":"object","additionalProperties":true},{"type":"null"}],"default":null}}}', '{"metadata":{}}', '{"metadata":{}}'],
-    'a reference' => ['{"type":"object","properties":{"filters":{"$ref":"#/$defs/Filters"}},"$defs":{"Filters":{"type":"object","properties":{"tags":{"type":"object"}}}}}', '{"filters":{"tags":{}}}', '{"filters":{"tags":{}}}'],
-    'a map of objects' => ['{"type":"object","properties":{"labels":{"type":"object","additionalProperties":{"type":"object"}}}}', '{"labels":{"a":{}}}', '{"labels":{"a":{}}}'],
-    'a tuple' => ['{"type":"object","properties":{"pair":{"type":"array","prefixItems":[{"type":"string"},{"type":"object"}]}}}', '{"pair":["x",{}]}', '{"pair":["x",{}]}'],
-    'digit names' => ['{"type":"object","properties":{"pair":{"type":"object","properties":{"0":{"type":"string"},"1":{"type":"object"}}}}}', '{"pair":{"0":"a","1":{}}}', '{"pair":{"0":"a","1":{}}}'],
-    'an object or an array' => ['{"type":"object","properties":{"rows":{"anyOf":[{"type":"object"},{"type":"array"}]}}}', '{"rows":[]}', '{"rows":[]}'],
-    'a reference to itself' => ['{"type":"object","properties":{"loop":{"$ref":"#/$defs/Loop"}},"$defs":{"Loop":{"$ref":"#/$defs/Loop"}}}', '{"loop":{}}', '{"loop":[]}'],
 ]);
 
 test('structured content that is not UTF-8 goes out with U+FFFD', function () {

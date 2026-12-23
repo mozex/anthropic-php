@@ -26,6 +26,13 @@ abstract class BrowserToolset extends Toolset
     private const STATE_ONLY = ['new_tab', 'switch_tab', 'close_tab', 'list_tabs'];
 
     /**
+     * What one `browser_state` block may list; the API refuses a longer one.
+     */
+    private const MAX_TABS = 100;
+
+    private const MAX_CHANGES = 200;
+
+    /**
      * The state changes an answer couldn't carry (an error's, another tab's opening), for the next one.
      *
      * @var list<array<string, mixed>>
@@ -192,14 +199,17 @@ abstract class BrowserToolset extends Toolset
             return [[...$blocks, ...$notices], true];
         }
 
+        $tabs = $this->listed();
         $block = ['type' => 'browser_state', 'tabs' => array_map(fn (Tab $tab): array => [
             'tab_id' => $tab->tabId,
             'title' => self::line($tab->title),
             'url' => self::url($tab->url),
             ...($tab->active ? ['active' => true] : []),
-        ], $this->tabs)];
+        ], $tabs)];
 
-        $changes = $this->shown($changes);
+        $changes = $this->shown($changes, $tabs);
+        // the rest goes with the next answer, each change once
+        $this->held = [...$this->held, ...array_splice($changes, self::MAX_CHANGES)];
 
         return [[...$blocks, ...$notices, $changes === [] ? $block : [...$block, 'state_changes' => $changes]], false];
     }
@@ -624,7 +634,21 @@ abstract class BrowserToolset extends Toolset
             }
         }
 
-        return [null, [...$kept, ['type' => 'tab_opened', 'tab_id' => $tab->tabId]]];
+        // first, so a long list of changes never leaves it for the next answer
+        return [null, [['type' => 'tab_opened', 'tab_id' => $tab->tabId], ...$kept]];
+    }
+
+    /**
+     * The tabs one block may list: all of them, or the first ones and the active one, which a block needs.
+     *
+     * @return list<Tab>
+     */
+    private function listed(): array
+    {
+        $tabs = array_slice($this->tabs, 0, self::MAX_TABS);
+        $active = array_filter(array_slice($this->tabs, self::MAX_TABS), fn (Tab $tab): bool => $tab->active);
+
+        return $active === [] ? $tabs : [...array_slice($tabs, 0, self::MAX_TABS - count($active)), ...array_values($active)];
     }
 
     /**
@@ -632,11 +656,12 @@ abstract class BrowserToolset extends Toolset
      * `path` only on a finished one the file policy shows, its URL and error on one line.
      *
      * @param  list<array<string, mixed>>  $changes
+     * @param  list<Tab>  $tabs  the tabs the block lists
      * @return list<array<string, mixed>>
      */
-    private function shown(array $changes): array
+    private function shown(array $changes, array $tabs): array
     {
-        $listed = array_flip(array_map(fn (Tab $tab): string => $tab->tabId, $this->tabs));
+        $listed = array_flip(array_map(fn (Tab $tab): string => $tab->tabId, $tabs));
         $shown = [];
 
         foreach ($changes as $change) {

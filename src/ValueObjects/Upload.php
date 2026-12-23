@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic\ValueObjects;
 
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\ValueObjects\Transporter\LazyFileStream;
 use Http\Discovery\Psr17Factory;
 use Psr\Http\Message\StreamInterface;
 
@@ -74,8 +75,8 @@ class Upload
      * Every file below a directory, as a skill's files go: each named with the directory's own name and its path inside
      * it (`refunds/SKILL.md`, `refunds/scripts/check.py`), joined by `/` on every system, in name order, as Python's
      * `files_from_dir()` names them, a link to the directory itself under its own name. A link inside to a directory
-     * isn't followed, since it could lead back up. Each file is opened now and read as the request is built, so a
-     * directory of many files holds as many handles until then.
+     * isn't followed, since it could lead back up. Dot files go too (`.env`, a `.git` directory). Each file is opened as
+     * the request reaches it and closed after, so what goes is what it holds then.
      *
      * @return list<self>
      */
@@ -149,7 +150,9 @@ class Upload
             $path = $directory.DIRECTORY_SEPARATOR.$entry;
 
             if (! is_dir($path)) {
-                $uploads[] = self::fromPath($path, "{$name}/{$entry}");
+                $uploads[] = is_file($path) && is_readable($path)
+                    ? new self(new LazyFileStream($path), "{$name}/{$entry}", null)
+                    : throw new InvalidArgumentException("An upload reads files that exist and are readable: [{$name}/{$entry}] isn't one.");
 
                 continue;
             }

@@ -444,3 +444,40 @@ test('a held call of a reply that never matched its schema is not listed for the
 
     expect($runner->deferredToolCalls())->toBe([]);
 });
+
+test('without a thread, a streamed reply\'s container goes on the next request, unless the caller set one', function (?string $own, string $sent) {
+    // composed: the programmatic tool calling page's container
+    $call = CreateResponse::fake(['content' => [Blocks::toolUse('get_weather', ['location' => 'Paris'])], 'stop_reason' => 'tool_use', 'container' => ['id' => 'container_011CRrLVTn2mHGgrjvFXRUvj', 'expires_at' => '2025-01-15T14:30:00Z']]);
+    $fake = new ClientFake([CreateStreamedResponse::fake($call), CreateStreamedResponse::fake(runnerAnswer())]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [Tool::make('get_weather', function (string $location) use (&$runner, $own): string {
+        if ($own !== null) {
+            $runner->setMessagesParams(['container' => $own]);
+        }
+
+        return '20°C';
+    })], thread: false, stream: true, runToolsEagerly: true);
+    $runner->runUntilDone();
+
+    expect(runnerSent($fake)[1]['container'])->toBe($sent);
+})->with(['the reply\'s' => [null, 'container_011CRrLVTn2mHGgrjvFXRUvj'], 'the caller\'s' => ['container_of_mine', 'container_of_mine']]);
+
+test('the last call of a reply whose stream fails never starts', function () {
+    $ran = [];
+    $call = [
+        ['type' => 'message_start', 'message' => ['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-haiku-4-5', 'content' => [], 'stop_reason' => null, 'stop_sequence' => null, 'usage' => ['input_tokens' => 1, 'output_tokens' => 1]]],
+        ['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'tool_use', 'id' => 'toolu_01A09q90qw90lq917835lq9', 'name' => 'get_weather', 'input' => new ArrayObject]],
+        ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'input_json_delta', 'partial_json' => '{"location": "Paris"}']],
+        ['type' => 'content_block_stop', 'index' => 0],
+        ['type' => 'message_delta', 'delta' => ['stop_reason' => 'tool_use', 'stop_sequence' => null], 'usage' => ['output_tokens' => 5]],
+        // the error event of the errors page, before message_stop
+        ['type' => 'error', 'error' => ['type' => 'overloaded_error', 'message' => 'Overloaded']],
+    ];
+    $fake = new ClientFake([CreateStreamedResponse::fake($call)]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()], stream: true, runToolsEagerly: true)
+        ->onToolCall(function (array $call) use (&$ran): void {
+            $ran[] = $call['name'];
+        });
+
+    expect(fn () => $runner->runUntilDone())->toThrow(OverloadedException::class)
+        ->and($ran)->toBe([]);
+});

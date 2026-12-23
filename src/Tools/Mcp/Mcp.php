@@ -31,10 +31,12 @@ class Mcp
      * @param  Closure(string, array<string, mixed>): array<array-key, mixed>  $call
      * @param  array<string, mixed>  $options  the definition's other keys, as `Tool::make()` takes them (`cache_control`,
      *                                         `defer_loading`, `strict`, ...)
+     * @param  string  $prefix  put before the tool's name for Claude (`github_`), since the API takes each name once and
+     *                          two servers can share one; `$call` still gets the server's own
      */
-    public static function tool(array $definition, Closure $call, array $options = []): McpTool
+    public static function tool(array $definition, Closure $call, array $options = [], string $prefix = ''): McpTool
     {
-        return McpTool::fromDefinition($definition, $call, $options);
+        return McpTool::fromDefinition($definition, $call, $options, $prefix);
     }
 
     /**
@@ -43,14 +45,15 @@ class Mcp
      * @param  iterable<array<array-key, mixed>>  $definitions
      * @param  Closure(string, array<string, mixed>): array<array-key, mixed>  $call
      * @param  array<string, mixed>  $options  as `tool()` takes them, for every tool
+     * @param  string  $prefix  as `tool()` takes it, for every tool
      * @return list<McpTool>
      */
-    public static function tools(iterable $definitions, Closure $call, array $options = []): array
+    public static function tools(iterable $definitions, Closure $call, array $options = [], string $prefix = ''): array
     {
         $tools = [];
 
         foreach ($definitions as $definition) {
-            $tools[] = self::tool($definition, $call, $options);
+            $tools[] = self::tool($definition, $call, $options, $prefix);
         }
 
         return $tools;

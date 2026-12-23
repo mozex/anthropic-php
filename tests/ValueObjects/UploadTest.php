@@ -131,3 +131,41 @@ test('an upload reads a stream or a path as it is sent, named by it', function (
 
     unlink($path);
 });
+
+test('a directory\'s files are opened one at a time as the request reaches them, and can be sent twice', function () {
+    $directory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'anthropic-'.bin2hex(random_bytes(4));
+    mkdir($directory);
+    $files = array_map(fn (int $number): string => $directory.DIRECTORY_SEPARATOR."{$number}.md", range(1, 5));
+    array_map(fn (string $file) => file_put_contents($file, 'draft'), $files);
+    $open = fn (): int => count(array_filter(get_resources('stream'), fn ($stream): bool => str_starts_with((string) (stream_get_meta_data($stream)['uri'] ?? ''), $directory)));
+
+    try {
+        $uploads = Upload::fromDirectory($directory);
+        $opened = $open();
+        // one written since goes as it is when it's sent
+        file_put_contents($files[4], 'final');
+        $first = multipartBody(['files' => $uploads]);
+        $stream = $uploads[4]->stream;
+
+        expect($opened)->toBe(0)
+            ->and($open())->toBe(0)
+            ->and(substr_count($first, 'draft'))->toBe(4)
+            ->and(substr_count($first, 'final'))->toBe(1)
+            ->and(substr_count(multipartBody(['files' => $uploads]), 'draft'))->toBe(4)
+            ->and((string) $stream)->toBe('final')
+            ->and([$stream->eof(), $stream->read(5), $stream->tell(), $stream->getSize(), $stream->getMetadata('uri')])->toBe([true, '', 5, 5, $files[4]]);
+
+        $stream->seek(1);
+        $read = $stream->read(2);
+        $stream->seek(-2, SEEK_CUR);
+
+        expect([$read, $stream->getContents(), $open()])->toBe(['in', 'inal', 0]);
+
+        unlink($files[0]);
+
+        expect(fn () => multipartBody(['files' => $uploads]))->toThrow(RuntimeException::class, 'The file [1.md] can\'t be opened for the upload any more.');
+    } finally {
+        array_map(fn (string $file): bool => ! file_exists($file) || unlink($file), $files);
+        rmdir($directory);
+    }
+});

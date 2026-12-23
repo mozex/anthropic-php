@@ -58,6 +58,8 @@ class EmptyObjects
                 in_array($keyword, self::SCHEMA_MAPS, true) => array_is_list($value) ? new ArrayObject(array_map(self::walk(...), $value)) : array_map(self::walk(...), $value),
                 in_array($keyword, self::SCHEMA_LISTS, true), $keyword === 'items' && $value !== [] && array_is_list($value) => array_map(self::walk(...), $value),
                 in_array($keyword, self::SCHEMAS, true) => self::walk($value),
+                // a map too, of lists of names
+                $keyword === 'dependentRequired' && array_is_list($value) => new ArrayObject($value),
                 in_array($keyword, ['default', 'const'], true) && $value === [] && self::isObject($schema) => new ArrayObject,
                 default => $value,
             };
@@ -168,17 +170,11 @@ class EmptyObjects
      *
      * @param  array<array-key, mixed>  $schema
      */
-    public static function isObject(array $schema): bool
+    private static function isObject(array $schema): bool
     {
-        return in_array('object', self::types($schema), true) && ! self::isArray($schema);
-    }
+        $types = is_array($schema['type'] ?? null) ? $schema['type'] : [$schema['type'] ?? null];
 
-    /**
-     * @param  array<array-key, mixed>  $schema
-     */
-    public static function isArray(array $schema): bool
-    {
-        return in_array('array', self::types($schema), true);
+        return in_array('object', $types, true) && ! in_array('array', $types, true);
     }
 
     /**
@@ -227,14 +223,5 @@ class EmptyObjects
         }
 
         return is_array($value) ? array_map(self::fromObjects(...), $value) : $value;
-    }
-
-    /**
-     * @param  array<array-key, mixed>  $schema
-     * @return array<array-key, mixed>
-     */
-    private static function types(array $schema): array
-    {
-        return is_array($schema['type'] ?? null) ? $schema['type'] : [$schema['type'] ?? null];
     }
 }

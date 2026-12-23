@@ -48,6 +48,8 @@ Supported types map to content blocks like this:
 | Images | `image/jpeg`, `image/png`, `image/gif`, `image/webp` | `image` block |
 | Code execution inputs | varies (CSV, XLSX, JSON, etc.) | `container_upload` block |
 
+The API detects a type from the file's contents, so a CSV goes in as `text/csv`, which a `document` block refuses. For a CSV, Markdown or other text file Claude should read there, pass the type: `Upload::fromPath('/path/to/prices.csv', contentType: 'text/plain')`.
+
 Max file size is 500 MB. The storage ceiling is 1 TB per organization.
 
 Keep the `id` wherever you'd normally keep a file path. You'll hand it back to the Messages API as a `file_id`.

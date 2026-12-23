@@ -252,7 +252,7 @@ $reply = $client->messages()->toolRunner([
 ], [$memory])->runUntilDone();
 ```
 
-`/memories` is the `memories` directory inside the one you give, created if it's missing (owner-only on Linux and macOS). Give an absolute path: a relative one resolves against the working directory, which under PHP-FPM is your public directory. Every path Claude sends is checked first: it has to be `/memories` or start with `/memories/`, `\` counts as a separator too, and a `..` that climbs out or a symlink (or Windows junction) leading outside is refused with an error Claude reads. `/memories` itself can't be deleted or renamed, deleting a link removes the link and never what it leads to, and a listing never follows a link to a directory. An edit goes to a temporary file renamed into place, so a crash leaves the old text or the new, and a create that fails leaves no file. `view` shows a `.png` or `.jpg` as an image, as Claude's tool description says it will. The answers use the docs' wording, such as `File created successfully at: /memories/notes.txt` or `Error: The path /memories/x.txt does not exist`, and the refusals go back with `is_error: true` as `ToolError`s, so the runner's `onToolCall()` gets no exception for them.
+`/memories` is the `memories` directory inside the one you give, created if it's missing (owner-only on Linux and macOS). Give an absolute path: a relative one resolves against the working directory, which under PHP-FPM is your public directory. A blank path is refused. Every path Claude sends is checked first: it has to be `/memories` or start with `/memories/`, `\` counts as a separator too, and a `..` that climbs out or a symlink (or Windows junction) leading outside is refused with an error Claude reads. `/memories` itself can't be deleted or renamed, deleting a link removes the link and never what it leads to, and a listing never follows a link to a directory. An edit goes to a temporary file renamed into place, so a crash leaves the old text or the new, and a create that fails leaves no file. `view` shows a `.png` or `.jpg` as an image, as Claude's tool description says it will, and at most 16,000 characters of a text file: whole lines, then a line that tells Claude where to read on with `view_range` (a single line longer than that is shown whole). The answers use the docs' wording, such as `File created successfully at: /memories/notes.txt` or `Error: The path /memories/x.txt does not exist`, and the refusals go back with `is_error: true` as `ToolError`s, so the runner's `onToolCall()` gets no exception for them.
 
 To keep the notes somewhere else, extend `StoredMemoryTool` and implement its seven storage operations (`kind()`, `read()`, `write()`, `createFile()`, `remove()`, `move()`, and `children()`, which gives each entry's kind, size and whether it's a link in one call, so a listing on a remote store makes one request per directory). The commands, their texts and the path checks come with it. To run the commands yourself, against a database say, extend `MemoryTool` and implement `view()`, `create()`, `strReplace()`, `insert()`, `delete()` and `rename()`, throwing a `ToolError` with the text Claude should read. Extra definition keys, such as `cache_control`, go in the constructor's `$options`.
 
@@ -279,7 +279,8 @@ class Desktop extends ComputerToolset
 
     protected function leftClick(ToolsetCall $call, array $input): ?string
     {
-        $this->display->click(...$input['coordinate']);
+        // the coordinate is optional: without one, Claude clicks where the cursor is
+        $this->display->click(...$input['coordinate'] ?? $this->display->cursor());
 
         return null;
     }
@@ -293,8 +294,27 @@ A member you don't override is sent to Claude as turned off, so it's never calle
 Three hooks guard what runs, before a member does:
 
 - `confirm` (`fn (ToolsetCall $call): bool`) is asked before every call, and only `true` lets it run. For a browser call, `$call->tabUrl` and `$call->tabId` are the tab the call names (its `tab_id`), else the active one. It's required while a member that types (`type`, `key`, `hold_key` on the computer) or runs code or uploads (`javascript_exec`, `file_upload` on the browser, both off until `configs` turns them on) is served.
-- `urlPolicy` (`fn (ToolsetCall $call, string $url)`) gets each URL `navigate` goes to, as Claude wrote it. Return nothing to allow it, throw a `ToolError` to refuse. Any other exception refuses it too, without its message, which could hold the URL.
+- `urlPolicy` (`fn (ToolsetCall $call, string $url)`) gets each URL `navigate` goes to, as Claude wrote it. Return nothing to allow it, throw a `ToolError` to refuse. Any other exception refuses it too, without its message, which could hold the URL. Without a policy no URL is checked, so `file:` and `javascript:` URLs reach your driver.
 - `filePolicy` decides what `file_upload` may send. Without one, every upload is refused; `new LocalFilePolicy([$uploads])` allows only files inside the directories you name, and the driver gets each path resolved, symlinks followed.
+
+A `null` `confirm` or `urlPolicy` is one that isn't set, so a policy read from a missing config key guards nothing. This `urlPolicy` lets only web addresses through. It asks for the whole URL, because one written without a scheme can still be a `javascript:` URL to a browser:
+
+```php
+use Anthropic\Exceptions\ToolError;
+use Anthropic\Tools\Toolsets\ToolsetCall;
+
+$urlPolicy = function (ToolsetCall $call, string $url): void {
+    $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+
+    if (! in_array($scheme, ['http', 'https'], true)) {
+        throw new ToolError('Error: Navigation refused. Give the whole URL, starting with https:// or http://.');
+    }
+};
+```
+
+The policy sees only what Claude passes to `navigate`. A link Claude clicks, a redirect and a script on the page can all take the browser elsewhere, so limit the hosts it can reach at the network layer too, as the browser tool page advises.
+
+A `browser_state` block lists at most 100 tabs and 200 changes, the API's limits. The active tab is always listed, and the changes past 200 go with the next answer.
 
 `configs` turns members on or off (`['zoom' => ['enabled' => false]]`), and `toolConfigs` adds `cache_control` to the entry. A setup mistake, such as a `confirm` a toolset needs and lacks, or a `browserState()` that throws, is a `ToolsetException`, which stops the run. A toolset can't be added or removed mid-run with `addTools()`; give it in the runner's tools.
 
@@ -313,7 +333,7 @@ $reply = $client->messages()->toolRunner($parameters, $tools)->runUntilDone();
 
 Each tool goes to Claude with the server's name, description and `inputSchema`. Decoding JSON into arrays turns an empty object into `[]`, so the schema goes out with `{}` back wherever JSON Schema takes an object. The third argument takes the definition's other keys for every tool (`defer_loading`, `strict`, which sanitizes the schema as it does for any tool). A `cache_control` breakpoint belongs on the last tool only, since a request takes four: build that one with `Mcp::tool()` and the option.
 
-Claude's input goes to the server unchecked, since the server checks its own. It reaches the closure decoded into arrays, with `{}` back wherever the schema declares an object, so send it as a JSON object: `(object) $arguments`, since a call without arguments is `[]`. An exception from the closure reaches Claude as `Error: <message>` (a `ToolError` as its own content), so rethrow a client failure whose message names the server's URL as a `ToolError` with a text that doesn't.
+Claude's input goes to the server unchecked, since the server checks its own. It reaches the closure decoded into arrays, each empty object in it an `ArrayObject`, which encodes as `{}` again. Send it as a JSON object, `(object) $arguments`, since a call without arguments is `[]`. To answer a call yourself, pass the reply's block to `$tool->result($block)`: `$block->input` holds plain arrays, where `{}` and `[]` are the same. An exception from the closure reaches Claude as `Error: <message>` (a `ToolError` as its own content), so rethrow a client failure whose message names the server's URL as a `ToolError` with a text that doesn't.
 
 The server's result becomes the `tool_result`:
 
@@ -323,6 +343,15 @@ The server's result becomes the `tool_result`:
 - Audio and resource links throw an `UnsupportedMcpValueException`, which the runner answers as `Error: Unsupported MCP content type: audio`.
 
 A tool whose name the API can't take (`weather.get`, with its dot) throws as it's built, so leave it out of the list you pass.
+
+The API refuses a request with two tools of one name, which two servers can easily have. Give one of them a prefix, and Claude calls `gitlab_search` while the closure still gets the server's own `search`:
+
+```php
+$tools = [
+    ...Mcp::tools($github['tools'], $callGitHub),
+    ...Mcp::tools($gitlab['tools'], $callGitLab, prefix: 'gitlab_'),
+];
+```
 
 Prompts and resources convert the same way, following the official SDKs' rules and error texts:
 

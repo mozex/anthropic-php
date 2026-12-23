@@ -161,3 +161,28 @@ test('the run\'s span is current only while the runner works, never for the call
     expect($current)->toHaveCount(2)
         ->and($current)->not->toContain(runnerSpans($exporter)['anthropic.messages.tool_runner']->getSpanId());
 });
+
+test('a tool call\'s span is current while the tool runs, and a description that isn\'t UTF-8 is left off it', function () {
+    $exporter = new InMemoryExporter;
+    $current = null;
+    $weather = Tool::make('get_weather', function (string $location) use (&$current): string {
+        $current = Span::getCurrent()->getContext()->getSpanId();
+
+        return '20°C';
+    }, "The weather in a caf\xE9.");
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $fake->messages()->toolRunner(runnerParameters(), [$weather, runnerSum()], thread: false)->withTracing(runnerTracer($exporter))->runUntilDone();
+    $span = runnerSpans($exporter)['anthropic.custom_tool_use get_weather'];
+
+    expect($current)->toBe($span->getSpanId())
+        ->and($span->getAttributes()->get('gen_ai.tool.description'))->toBeNull();
+});
+
+test('a tracer that throws never fails the run', function () {
+    $tracer = Mockery::mock(TracerInterface::class);
+    $tracer->shouldReceive('spanBuilder')->andThrow(new RuntimeException('the exporter is down'));
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+
+    expect($fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()])->withTracing($tracer)->runUntilDone()->content[0]->text)
+        ->toBe('It is 20°C and sunny in Paris, and 15 + 27 is 42.');
+});

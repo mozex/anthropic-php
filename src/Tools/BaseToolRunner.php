@@ -15,6 +15,7 @@ use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
 use Anthropic\Schema\EmptyObjects;
 use Anthropic\Threads\MessageThread;
+use Anthropic\Tools\Mcp\McpTool;
 use ArrayObject;
 use Closure;
 use Generator;
@@ -1062,7 +1063,7 @@ abstract class BaseToolRunner implements IteratorAggregate
     /**
      * The client tool calls a turn's content leaves to answer, in Claude's order: never a server tool's, nor one before
      * the last `fallback` block, which a refused model made and the model that answered never read (the docs: leave it
-     * out and send no `tool_result` for it).
+     * out and send no `tool_result` for it). Their inputs are as decoded, as `call()` takes them.
      *
      * @param  array<array-key, mixed>  $content
      * @return list<array<array-key, mixed>>
@@ -1078,7 +1079,7 @@ abstract class BaseToolRunner implements IteratorAggregate
             if ($type === 'fallback') {
                 $calls = [];
             } elseif (is_array($block) && $type === 'tool_use') {
-                $calls[] = self::call($block);
+                $calls[] = $block;
             }
         }
 
@@ -1108,6 +1109,10 @@ abstract class BaseToolRunner implements IteratorAggregate
     private function run(array $call, array $available): array
     {
         $this->stopOnMisuse();
+        // an MCP server gets the input as Claude wrote it, its empty objects with it (a copy, since the history holds them);
+        // everything else gets plain arrays
+        $decoded = [...$call, 'input' => EmptyObjects::copy($call['input'] ?? null)];
+        $call = self::call($call);
         $name = is_string($call['name'] ?? null) ? $call['name'] : '';
         $tool = $this->handler($call, $available);
         $error = null;
@@ -1115,9 +1120,9 @@ abstract class BaseToolRunner implements IteratorAggregate
         if ($tool === null) {
             $result = self::errorResult($call, is_string($call['toolset_name'] ?? null) ? "Error: Toolset '".self::quotedName($call['toolset_name'])."' member '".self::quotedName($name)."' not found" : "Error: Tool '{$name}' not found");
         } else {
-            $answer = function () use ($tool, $call, &$error): array {
+            $answer = function () use ($tool, $call, $decoded, &$error): array {
                 try {
-                    return $tool->result($call);
+                    return $tool->result($tool instanceof McpTool ? $decoded : $call);
                 } catch (ToolsetException $e) {
                     // a toolset set up or driven wrong: the run stops, as the SDKs' toolset usage errors stop it
                     throw $this->misuse = $e;
@@ -1155,6 +1160,7 @@ abstract class BaseToolRunner implements IteratorAggregate
      */
     private function answered(array $call, array $result, ?Throwable $error): array
     {
+        $call = self::call($call);
         $id = self::idOf($call);
         $this->ran[$id] = $result;
 
