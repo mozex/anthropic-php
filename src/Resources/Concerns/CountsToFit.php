@@ -24,8 +24,8 @@ trait CountsToFit
 
     /**
      * These parameters with the oldest turns of `messages` dropped until they fit in `$limit` input tokens; as they are
-     * when they already fit. A cut only falls before a user turn without tool results, so every tool call keeps its
-     * result and the conversation still starts with the user; the system prompt and the tools stay, while a `system`
+     * when they already fit. A cut only falls before a user turn without tool results, and never between a call that ran on
+     * and a later result of it, nor after one that still runs, whose result is to come, so every tool call keeps its results and the conversation still starts with the user; the system prompt and the tools stay, while a `system`
      * message among the dropped turns goes with them. It counts a few times (the full request, then a binary search
      * over the cuts), and throws when even the last cut doesn't fit. Thinking blocks kept after a cut were made with
      * the dropped history in place, which Claude 5.1 models reject unless `thinking.block_binding` says to drop them.
@@ -47,7 +47,8 @@ trait CountsToFit
 
         $messages = array_values($parameters['messages']);
         $from = fn (int $cut): array => [...$parameters, 'messages' => array_slice($messages, $cut)];
-        $cuts = array_values(array_filter(array_keys($messages), fn (int $index): bool => $index > 0 && self::startsTurn($messages[$index])));
+        $kept = self::wholeFrom($messages);
+        $cuts = array_values(array_filter(array_keys($messages), fn (int $index): bool => $index > 0 && self::startsTurn($messages[$index]) && $kept[$index]));
 
         if ($cuts !== []) {
             $tokens = $this->inputTokens($from($cuts[count($cuts) - 1]));
@@ -84,6 +85,52 @@ trait CountsToFit
         $counted = ['betas', 'cache_control', 'compaction', 'context_management', 'mcp_servers', 'messages', 'model', 'output_config', 'output_format', 'speed', 'system', 'thinking', 'tool_choice', 'tools'];
 
         return $this->countTokens(array_intersect_key($parameters, array_flip($counted)))->inputTokens;
+    }
+
+    /**
+     * For each message, whether a conversation that starts there has the call of every result in it: an async call's later
+     * results can come many turns after it.
+     *
+     * @param  list<mixed>  $messages
+     * @return array<int, bool>
+     */
+    private static function wholeFrom(array $messages): array
+    {
+        $calls = $results = $kept = [];
+        // the last message each one's calls need it for
+        $open = array_fill(0, count($messages), 0);
+
+        foreach ($messages as $index => $message) {
+            $content = self::field($message, 'content');
+
+            foreach (is_array($content) ? $content : [] as $block) {
+                $id = self::field($block, self::field($block, 'type') === 'tool_use' ? 'id' : 'tool_use_id');
+
+                if (! is_string($id)) {
+                    continue;
+                }
+
+                if (self::field($block, 'type') === 'tool_use') {
+                    $calls[$id] = $index;
+                } elseif (isset($calls[$id])) {
+                    // a conversation that starts after the call, and up to this result, would hold the result alone
+                    $results[$id] = self::field($block, 'status') === 'running' ? count($messages) : $index;
+                }
+            }
+        }
+
+        foreach ($results as $id => $index) {
+            $open[$calls[$id]] = max($open[$calls[$id]], $index);
+        }
+
+        $until = 0;
+
+        foreach (array_keys($messages) as $index) {
+            $kept[$index] = $index > $until;
+            $until = max($until, $open[$index]);
+        }
+
+        return $kept;
     }
 
     /**

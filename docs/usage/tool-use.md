@@ -187,6 +187,8 @@ It resumes the paused turn first. The calls Claude made before the pause run alo
 
 A run over a thread of your own that ends in a refusal is taken back whole: the thread's history and fields are what they were before the run, or the refused message would go with every later turn. That includes what you appended to the thread while the run was going, and the turns the run had finished, whose tools did run. When what Claude refused was to go on with a paused turn, that turn goes too. Structured output works inside the runner: put the format in `output_config` and `parse()` the final reply.
 
+A tool that takes minutes needn't hold the run up: it can answer that it's still running and have its result sent later. See [Async Tools](./async-tools.md).
+
 In tests, the fake's queue scripts the replies, and the requests it records show the tool results each turn sent. Queue `CreateStreamedResponse::fake($reply)` for a streamed run.
 
 ### Streaming each turn

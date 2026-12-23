@@ -82,7 +82,7 @@ class ResumableClient implements ClientInterface
     public array $requests = [];
 
     /** @var list<array<string, mixed>|ResponseInterface|Throwable> */
-    private array $script;
+    protected array $script;
 
     /**
      * @param  array<string, mixed>|ResponseInterface|Throwable  ...$script
@@ -106,10 +106,17 @@ class ResumableClient implements ClientInterface
             return $reply;
         }
 
+        $this->answering($number, $reply);
+
         return ($this->body($number - 1)['stream'] ?? false) === true
             ? new Response(200, ['Content-Type' => 'text/event-stream', 'request-id' => "req_{$number}"], resumableEvents($number, $reply))
             : new Response(200, ['Content-Type' => 'application/json', 'request-id' => "req_{$number}"], json_encode(resumableMessage($number, $reply), JSON_PRESERVE_ZERO_FRACTION));
     }
+
+    /**
+     * @param  array<string, mixed>  $reply
+     */
+    protected function answering(int $number, array $reply): void {}
 
     /**
      * @return array<string, mixed>

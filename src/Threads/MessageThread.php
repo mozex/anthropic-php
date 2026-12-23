@@ -35,6 +35,9 @@ use TypeError;
  *
  * With Resumable Messages (the `resumption` field, or `Factory::withAutoResume()`), a reply that stopped early can hold a
  * token: `send()` without a message then goes on with it where it stopped, and a message ends that turn there.
+ *
+ * With the wait tool among its `tools` (async tools), a call answered with a `running` result runs on: `finish()` gives its
+ * outcome, which the next turn sends, and each `wait` of Claude's is answered by the thread.
  */
 class MessageThread
 {
@@ -156,6 +159,18 @@ class MessageThread
     private int $givenToTurn = 0;
 
     /**
+     * What has come of the calls that run on, and no turn has taken yet.
+     */
+    private RunningCalls $calls;
+
+    /**
+     * What the turn in progress took of it, and the history as it was without that and without what the turn was given.
+     *
+     * @var array{stored: list<array<array-key, mixed>|CreateResponse|PartialReply>, staged: list<array<array-key, mixed>|CreateResponse|PartialReply>, late: array<string, array{result: array<string, mixed>, refused?: true}>, words: bool}|null
+     */
+    private ?array $taken = null;
+
+    /**
      * @param  array<string, mixed>  $parameters  the fields of `create()`, with `messages` as the start of the history
      * @param  bool  $continueUnthreaded  on a request the API can't thread (`thread_unsupported_request`), or a thread
      *                                    it loses twice in a row, go on without a thread instead of throwing
@@ -167,10 +182,16 @@ class MessageThread
     ) {
         self::rejectThreadParameter($parameters);
 
+        $this->calls = new RunningCalls;
         $this->stage(self::messageList($parameters['messages'] ?? null));
         unset($parameters['messages']);
 
         $this->fields = $parameters;
+    }
+
+    public function __clone(): void
+    {
+        $this->calls = clone $this->calls;
     }
 
     /**
@@ -206,13 +227,175 @@ class MessageThread
      * plain arrays only (an empty tool input as `[]`, which a request sends as `{}`), so it survives a cache that
      * unserializes no classes, or JSON. An empty object inside a tool input stays `[]`, and a model with preserved thinking
      * can refuse the thinking after it: keep a conversation with `toArray()` and `restore()`. They hold no resumption
-     * token, so a paused turn ends in them where it stopped.
+     * token, so a paused turn ends in them where it stopped, and the results that wait for the next turn are among them.
      *
      * @return array<string, mixed>
      */
     public function parameters(): array
     {
-        return [...$this->fields, 'messages' => array_map(EmptyObjects::plain(...), $this->wholeHistory([...$this->answersToCutTurn(), ...$this->staged, ...($this->deferred ?? [])]))];
+        $stored = $this->stored;
+        $pending = [...$this->answersToCutTurn(), ...$this->staged, ...($this->deferred ?? [])];
+        $paused = $this->pausedReply();
+
+        // a wait with nothing to tell stays Claude's last word, and a server tool still at work takes no message
+        if (($pending !== [] || $this->calls->hasLate() || self::isUnfinished(end($stored))) && ($paused === null || self::hadResumptionOn($paused))) {
+            ['stored' => $stored, 'staged' => $pending] = $this->brought() ?? ['stored' => $stored, 'staged' => $pending];
+        }
+
+        return [...$this->fields, 'messages' => array_map(EmptyObjects::plain(...), $this->wholeHistory($pending, stored: $stored))];
+    }
+
+    /**
+     * The calls that run on after their first result, as their `tool_use` blocks: those whose latest result has
+     * `status: running`, but for one whose outcome waits for the next turn.
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    public function runningCalls(): array
+    {
+        return array_values($this->calls->running($this->asSent()));
+    }
+
+    /**
+     * Whether the next turn has something to tell of the calls that run on: anything, or an outcome (`$outcomes`).
+     *
+     * @internal for the tool runner and the Laravel package
+     */
+    public function hasResults(bool $outcomes = false): bool
+    {
+        $sent = $this->isPaused() ? [] : $this->brought()['sent'] ?? [];
+
+        return $outcomes ? RunningCalls::haveOutcome($sent) : $sent !== [];
+    }
+
+    /**
+     * A call a runner starts, which can end before its reply is in the history.
+     *
+     * @internal for the tool runner
+     */
+    public function callStarted(?string $toolUseId): void
+    {
+        $toolUseId === null ? $this->calls->forgetStarted() : $this->calls->started($toolUseId);
+    }
+
+    /**
+     * The outcome that waits for a call that can have one result alone, taken out.
+     *
+     * @internal for the tool runner
+     *
+     * @return array<string, mixed>|null
+     */
+    public function takeOutcome(string $toolUseId): ?array
+    {
+        return $this->calls->takeOutcome($toolUseId);
+    }
+
+    /**
+     * Whether the history ends in a reply that leaves calls to answer, a `wait` that the thread answers aside.
+     *
+     * @internal for the tool runner and the Laravel package
+     */
+    public function leavesCalls(): bool
+    {
+        return $this->staged === [] && ! $this->takesUserMessage($this->stored);
+    }
+
+    /**
+     * Whether the next turn answers the last reply by itself: it has something to tell of the calls that run on, or a `wait` to
+     * answer.
+     *
+     * @internal for the tool runner
+     */
+    public function answersByItself(): bool
+    {
+        return ! $this->isPaused() && $this->brought() !== null;
+    }
+
+    /**
+     * The messages as the next turn would send them with what came of the calls that run on.
+     *
+     * @internal for the tool runner
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    public function messagesWithResults(): array
+    {
+        $brought = $this->hasResults() ? $this->brought() : null;
+
+        return $brought === null ? $this->messages() : array_map(self::messageParam(...), [...$brought['stored'], ...$brought['staged']]);
+    }
+
+    /**
+     * `withResults()` with what the thread has to tell, over a caller's own copy of its messages.
+     *
+     * @internal for the tool runner
+     *
+     * @param  list<array<array-key, mixed>>  $messages
+     * @return array{messages: list<array<array-key, mixed>>, sent: array<string, array{result: array<string, mixed>, refused?: true}>}|null
+     */
+    public function bringTo(array $messages): ?array
+    {
+        return self::withResults($messages, $this->fields['tools'] ?? null, clone $this->calls);
+    }
+
+    /**
+     * What a reply answered, as the turn sent it: the history up to it, or all of it when it isn't in it (a stream still to
+     * be read, a reply that was discarded).
+     *
+     * @internal for the tool runner
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    public function messagesBefore(mixed $reply): array
+    {
+        $last = $this->stored[count($this->stored) - 1] ?? null;
+
+        return $reply instanceof CreateResponse && self::replyOf($last) === $reply ? array_map(self::messageParam(...), array_slice($this->stored, 0, -1)) : $this->messages();
+    }
+
+    /**
+     * Messages kept without a thread, with what came of the calls that run on, as a thread's next turn has them, and the
+     * results it took; null when there's nothing to bring.
+     *
+     * @internal for the tool runner
+     *
+     * @param  list<array<array-key, mixed>>  $messages
+     * @return array{messages: list<array<array-key, mixed>>, sent: array<string, array{result: array<string, mixed>, refused?: true}>}|null
+     */
+    public static function withResults(array $messages, mixed $tools, RunningCalls $calls): ?array
+    {
+        $brought = self::bringing([], $messages, $tools, $calls);
+
+        return $brought === null ? null : ['messages' => array_map(self::messageParam(...), $brought['staged']), 'sent' => $brought['sent']];
+    }
+
+    /**
+     * What the next turn would bring, null while one is in progress, which has taken it.
+     *
+     * @return array{stored: list<array<array-key, mixed>|CreateResponse|PartialReply>, staged: list<array<array-key, mixed>|CreateResponse|PartialReply>, sent: array<string, array{result: array<string, mixed>, refused?: true}>, added: bool, words: bool}|null
+     */
+    private function brought(): ?array
+    {
+        return $this->deferred !== null ? null : self::bringing($this->stored, [...$this->answersToCutTurn(), ...$this->staged], $this->fields['tools'] ?? null, clone $this->calls);
+    }
+
+    /**
+     * Ends a call that runs on with its outcome, which the next turn sends: what a tool returns (a string, content blocks,
+     * null, or anything as its JSON), or a `ToolError` for one that failed. Several calls, or turns, can go by in between.
+     * False, and nothing kept, for a call that has ended or that the thread doesn't know, so a queue may deliver twice.
+     */
+    public function finish(string $toolUseId, mixed $result = null): bool
+    {
+        return $this->calls->add($toolUseId, $result, true, $this->asSent());
+    }
+
+    /**
+     * Tells Claude how far a call that runs on has come, with the next turn: only what the updates before didn't say, and that
+     * the work goes on. Those of one call that no turn has taken yet go as one. False as for `finish()`.
+     */
+    public function progress(string $toolUseId, mixed $output): bool
+    {
+        return $this->calls->add($toolUseId, $output, false, $this->asSent());
     }
 
     /**
@@ -254,7 +437,8 @@ class MessageThread
     /**
      * Sends the staged messages, then `$messages` (a message, a reply, or a list), as one turn and returns the reply. With
      * none, a paused turn goes on where it stopped (`isPaused()`), with the fields it was given: a reply that holds a
-     * resumption token can be resumed for 24 hours.
+     * resumption token can be resumed for 24 hours. What `finish()` and `progress()` gave goes first, but for a paused turn,
+     * which goes on without it.
      *
      * @param  array<array-key, mixed>|CreateResponse|null  $messages
      * @param  array<string, mixed>  $parameters  fields of `create()` for this turn only; one set to null is left out
@@ -367,7 +551,7 @@ class MessageThread
     public function fork(?int $at = null): static
     {
         $fork = clone $this;
-        $fork->deferred = null;
+        $fork->deferred = $fork->taken = null;
         $fork->tookBack = false;
         $fork->stage($this->deferred ?? []);
         $fork->startNewThread();
@@ -386,6 +570,8 @@ class MessageThread
         $fork->stored = array_slice($fork->stored, 0, $at);
         $fork->staged = array_slice($fork->staged, 0, $at - count($fork->stored));
         $fork->ran = $fork->stillRan();
+        // a call that ran there gets again what came of it since
+        $fork->calls->goBack($fork->asSent(), $this->asSent(), refused: false);
 
         return $fork;
     }
@@ -395,12 +581,13 @@ class MessageThread
      * definitions), every message in order with its `role` and `content` (a reply with the rest of the response in
      * `response`, and `partial` when its stream ended early), how many at the end wait for the next turn (`staged`),
      * and how that turn is sent (`next`, `anchor`); for a paused turn also what resuming it takes (`resumes`), and the
-     * results of its calls that ran already (`ran`). An empty object the API needs as `{}` is an `ArrayObject`, so the
+     * results of its calls that ran already (`ran`); for calls that run on, what waits to be sent (`late`), and since when
+     * Claude has waited (`waiting_since`, a Unix time). An empty object the API needs as `{}` is an `ArrayObject`, so the
      * JSON keeps it; encode it with `JSON_PRESERVE_ZERO_FRACTION`, since the API refuses to resume a turn whose blocks
      * changed, a `1.0` in a tool call's input among them. An MCP server's `authorization_token` is left out: give
      * `mcp_servers` again with `update()`, and `continueUnthreaded` when the thread is built.
      *
-     * @return array{parameters: array<array-key, mixed>, messages: list<array<array-key, mixed>>, staged: int, next: string, anchor: array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null, resumption?: true}|null, resumes?: array<string, array{parameters: array<string, mixed>, given: int}>, ran?: array<string, array{result: array<string, mixed>, pushed: list<array<array-key, mixed>>}>}
+     * @return array{parameters: array<array-key, mixed>, messages: list<array<array-key, mixed>>, staged: int, next: string, anchor: array{id: string, created_with: array{system: string, tools: string}, replayed_with: string|null, resumption?: true}|null, resumes?: array<string, array{parameters: array<string, mixed>, given: int}>, ran?: array<string, array{result: array<string, mixed>, pushed: list<array<array-key, mixed>>}>, late?: array<string, array{result: array<string, mixed>, refused?: true}>, waiting_since?: int}
      *
      * @throws LogicException while a turn is in progress
      */
@@ -440,6 +627,7 @@ class MessageThread
             'anchor' => $this->anchor,
             ...($resumes === [] ? [] : ['resumes' => $resumes]),
             ...($ran === [] ? [] : ['ran' => $ran]),
+            ...$this->calls->state($this->asSent()),
         ];
     }
 
@@ -500,6 +688,7 @@ class MessageThread
         $history = array_map(self::recorded(...), $messages);
         $this->resumes = self::resumesOf($state['resumes'] ?? null);
         $this->ran = self::ranOf($state['ran'] ?? null);
+        $this->calls = RunningCalls::restored($state['late'] ?? null, $state['waiting_since'] ?? null);
         $this->fields = $fields;
         $this->stored = array_slice($history, 0, count($history) - $staged);
         $this->staged = array_slice($history, count($history) - $staged);
@@ -635,6 +824,7 @@ class MessageThread
     {
         $this->assertIdle();
 
+        $before = $this->asSent();
         $sent = array_map(self::comparable(...), $this->stored);
         $given = array_map(self::comparable(...), array_slice($messages, 0, count($sent)));
 
@@ -653,17 +843,20 @@ class MessageThread
 
         $this->staged = [];
         $this->stage(array_slice($messages, count($this->stored)));
+        $this->calls->goOnFrom($this->asSent(), $before);
     }
 
     /**
      * Goes back to what a fork made before holds, its history and its fields; the next turn starts a new thread, or goes
-     * without one when this thread has stopped, unless `$threads` says that what stopped it is taken back too.
+     * without one when this thread has stopped, unless `$threads` says that what stopped it is taken back too. A call that ran
+     * there gets again what came of it since, unless Claude refused to go on from that (`$refused`).
      *
      * @internal for the tool runner and the Laravel package
      */
-    public function rewindTo(self $before, bool $threads = false): void
+    public function rewindTo(self $before, bool $threads = false, bool $refused = false): void
     {
         $this->assertIdle();
+        $history = $this->asSent();
         $this->next = $threads ? $before->next : $this->next;
 
         $this->fields = $before->fields;
@@ -672,6 +865,7 @@ class MessageThread
         $this->resumes = $before->resumes;
         $this->ran = $before->ran;
         $this->tookBack = $before->tookBack;
+        $this->calls->goBack($this->asSent(), $history, $refused, $before->calls);
         $this->startNewThread();
     }
 
@@ -864,12 +1058,12 @@ class MessageThread
             }
         }
 
-        while ($keep > $started && ! self::takesUserMessage(array_slice($recorded, 0, $keep))) {
+        while ($keep > $started && ! $this->takesUserMessage(array_slice($recorded, 0, $keep))) {
             $keep--;
         }
 
         if ($keep < count($recorded)) {
-            $this->rewindTo($this->fork($keep));
+            $this->rewindTo($this->fork($keep), refused: true);
         }
     }
 
@@ -904,13 +1098,15 @@ class MessageThread
 
     /**
      * Whether the API takes a user message after this history: no call of its last assistant turn is left without a
-     * result. A turn that ended unfinished goes without such a call, so it takes one.
+     * result, but for a `wait`, which the thread answers. A turn that ended unfinished goes without such a call, so it takes
+     * one.
      *
      * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $recorded
      */
-    private static function takesUserMessage(array $recorded): bool
+    private function takesUserMessage(array $recorded): bool
     {
         $after = [];
+        $answersWaits = self::answersWaits($this->fields['tools'] ?? null);
 
         for ($end = count($recorded) - 1; $end >= 0; $end--) {
             $one = $recorded[$end];
@@ -934,7 +1130,7 @@ class MessageThread
 
                 if ($type === 'fallback') {
                     $calls = [];
-                } elseif (is_array($block) && $type === 'tool_use' && is_string($block['id'] ?? null)) {
+                } elseif (is_array($block) && $type === 'tool_use' && is_string($block['id'] ?? null) && ! ($answersWaits && RunningCalls::isWait($block))) {
                     $calls[$block['id']] = true;
                 }
             }
@@ -1035,8 +1231,7 @@ class MessageThread
     {
         $turn = array_slice($this->stored, $this->lastTurnAt());
 
-        if ($turn === [] || ! self::isUnfinished($turn[count($turn) - 1])
-            || array_filter($turn, fn (mixed $reply): bool => $reply instanceof CreateResponse && self::hadResumptionOn($reply)) === []) {
+        if ($turn === [] || ! self::isUnfinished($turn[count($turn) - 1]) || ! self::isWhole($turn)) {
             return [];
         }
 
@@ -1081,7 +1276,8 @@ class MessageThread
 
     /**
      * What answers the calls a cut turn left, ahead of the message that ends it: the results of those that ran, with what
-     * they pushed, and an error for the others, which the docs ask for.
+     * they pushed, and an error for the others, which the docs ask for. A `wait` gets an answer of its own, and a call that
+     * ended since its outcome, as the turn takes them (`bringing()`).
      *
      * @return list<array<array-key, mixed>>
      */
@@ -1091,6 +1287,11 @@ class MessageThread
 
         foreach ($this->unansweredCalls() as $call) {
             $id = is_string($call['id'] ?? null) ? $call['id'] : '';
+
+            if (! isset($this->ran[$id]) && ($this->calls->has($id) || (RunningCalls::isWait($call) && self::answersWaits($this->fields['tools'] ?? null)))) {
+                continue;
+            }
+
             $results[] = $this->ran[$id]['result'] ?? [
                 'type' => 'tool_result', 'tool_use_id' => $id, 'content' => 'Not run: the reply was cut short before its tool calls could run.', 'is_error' => true,
                 ...(is_string($call['toolset_name'] ?? null) ? ['toolset_name' => $call['toolset_name']] : []),
@@ -1103,6 +1304,8 @@ class MessageThread
 
     private function endPausedTurn(): void
     {
+        $history = $this->asSent();
+
         // what a later part brought before it was dropped, or cut for good, goes first
         if ($this->lastPaused() !== null && self::isOnlyRetried($this->stored[count($this->stored) - 1])) {
             array_pop($this->stored);
@@ -1115,6 +1318,7 @@ class MessageThread
             array_splice($this->stored, max(0, count($this->stored) - $given));
         }
 
+        $this->calls->goBack($this->asSent(), $history, refused: true);
         $this->startNewThread();
     }
 
@@ -1184,12 +1388,174 @@ class MessageThread
 
         $paused = $compacts ? null : $this->pausedReply();
         $answers = $this->staged === [] && ! $compacts ? [] : $this->answersToCutTurn();
+        $own = array_slice($this->staged, 0, count($this->staged) - $this->givenToTurn);
         $this->staged = [...$answers, ...$this->staged];
         $this->answeredByTurn = count($answers);
+        $this->taken = null;
+
+        if ($paused === null && ! $compacts) {
+            $this->takeResults(self::overlay($this->fields, $parameters)['tools'] ?? null, $own);
+        }
+
         $this->deferred = $this->updatedDuringTurn = $this->updatedMeanwhile = [];
         $this->tookBack = $compacts;
 
         return new SentTurn($this->fields, $paused === null ? $parameters : $this->resuming($paused, $parameters), $paused);
+    }
+
+    /**
+     * Puts what came of the running calls, and the answers to Claude's waits, in the messages of the turn that starts.
+     *
+     * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $own  the staged messages the turn wasn't given
+     */
+    private function takeResults(mixed $tools, array $own): void
+    {
+        $brought = self::bringing($this->stored, $this->staged, $tools, $this->calls);
+
+        if ($brought === null) {
+            return;
+        }
+
+        // the API has the reply that is left out
+        if (array_filter(array_slice($this->stored, count($brought['stored'])), self::isAssistant(...)) !== []) {
+            $this->startNewThread();
+        }
+
+        $this->taken = ['stored' => $this->stored, 'staged' => $own, 'late' => $brought['sent'], 'words' => $brought['words']];
+        $this->calls->take($brought['sent']);
+        ['stored' => $this->stored, 'staged' => $this->staged] = $brought;
+        $this->answeredByTurn += $brought['added'] ? 1 : 0;
+    }
+
+    /**
+     * The history as the next request sends it with what came of the running calls: the messages after the last reply that
+     * goes out, with the results in their places. A reply of which nothing would go out, an empty one say, is left out then,
+     * as the docs ask, and the messages it answered are sent again. Null when there's nothing to bring.
+     *
+     * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $stored
+     * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $pending  the messages after them
+     * @return array{stored: list<array<array-key, mixed>|CreateResponse|PartialReply>, staged: list<array<array-key, mixed>|CreateResponse|PartialReply>, sent: array<string, array{result: array<string, mixed>, refused?: true}>, added: bool, words: bool}|null
+     */
+    private static function bringing(array $stored, array $pending, mixed $tools, RunningCalls $calls): ?array
+    {
+        $recorded = [...$stored, ...$pending];
+        $end = count($recorded);
+
+        while ($end > 0 && ! self::isAssistant($recorded[$end - 1])) {
+            $end--;
+        }
+
+        // every part of the last turn
+        for ($start = $end; $start > 0 && self::isAssistant($recorded[$start - 1]);) {
+            $start--;
+        }
+
+        $turn = array_slice($recorded, $start, $end - $start);
+        $content = array_merge(...array_map(fn (array|CreateResponse|PartialReply $part): array => self::blocks(self::messageParam($part)), $turn));
+        $waits = RunningCalls::waitsOf($content, array_map(self::messageParam(...), array_slice($recorded, $end)));
+
+        // a turn cut without resumption goes without its calls
+        if ($waits['ids'] !== [] && ((self::isUnfinished(end($turn)) && ! self::isWhole($turn)) || ! self::answersWaits($tools))) {
+            $waits['ids'] = [];
+        }
+
+        if ($waits['ids'] === [] && ! $calls->hasLate()) {
+            return null;
+        }
+
+        $sent = self::withoutRefusedParts(self::ended($recorded, array_map(self::messageParam(...), $recorded)));
+        $calls->keepOnly($sent);
+
+        if ($waits['ids'] === [] && ! $calls->hasLate()) {
+            return null;
+        }
+
+        for ($from = $end; $calls->hasLate() && $from > 0 && ! (self::isAssistant($recorded[$from - 1]) && self::goesOut($recorded[$from - 1], $sent[$from - 1]));) {
+            $from--;
+        }
+
+        $held = $waits['alone'] && ! self::waitsForServer($content);
+
+        // the part of the turn that is left out has no wait, those before it can
+        if ($from <= $start && $from < $end) {
+            $waits['ids'] = [];
+        }
+
+        $next = array_values(array_filter(array_slice($recorded, $from), fn (array|CreateResponse|PartialReply $one): bool => $from === $end || ! self::isAssistant($one)));
+        $messages = array_map(self::messageParam(...), $next);
+        $brought = $calls->compose(array_slice($sent, 0, $from), $messages, $waits['ids'], $held);
+
+        // a reply is left out for a result alone
+        if ($from < $end && $brought['sent'] === []) {
+            return null;
+        }
+
+        $composed = [];
+
+        foreach ($brought['messages'] as $index => $message) {
+            $given = $index - ($brought['added'] ? 1 : 0);
+            // one that nothing was put in stays the thread's own, a reply with its response
+            $composed[] = $given >= 0 && $messages[$given] === $message ? $next[$given] : $message;
+        }
+
+        $kept = min($from, count($stored));
+
+        return [
+            'stored' => array_slice($stored, 0, $kept),
+            'staged' => [...array_slice($recorded, $kept, $from - $kept), ...$composed],
+            'sent' => $brought['sent'],
+            'added' => $brought['added'],
+            'words' => RunningCalls::holdsWords($messages),
+        ];
+    }
+
+    /**
+     * Whether a reply is still there once what can't go back is left out of it.
+     *
+     * @param  array<array-key, mixed>|CreateResponse|PartialReply  $reply
+     * @param  array<array-key, mixed>  $sent  as a request has it
+     */
+    private static function goesOut(array|CreateResponse|PartialReply $reply, array $sent): bool
+    {
+        return array_filter(self::blocks($sent), fn (mixed $block): bool => ! self::isUnfinished($reply) || ! is_array($block) || ($block['type'] ?? null) !== 'fallback') !== [];
+    }
+
+    /**
+     * @param  array<array-key, mixed>|CreateResponse|PartialReply  $recorded
+     */
+    private static function isAssistant(array|CreateResponse|PartialReply $recorded): bool
+    {
+        return ! is_array($recorded) || ($recorded['role'] ?? null) === 'assistant';
+    }
+
+    /**
+     * Whether a turn that stopped early was asked for with resumption on, so that its calls are whole.
+     *
+     * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $turn
+     */
+    private static function isWhole(array $turn): bool
+    {
+        return array_filter($turn, fn (mixed $reply): bool => $reply instanceof CreateResponse && self::hadResumptionOn($reply)) !== [];
+    }
+
+    /**
+     * Whether the thread answers Claude's waits: its `tools` have the wait tool.
+     */
+    private static function answersWaits(mixed $tools): bool
+    {
+        return RunningCalls::canWait(self::definitions($tools));
+    }
+
+    /**
+     * The history and what is staged, each reply without what can't go back: the calls that can still take a result.
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    private function asSent(): array
+    {
+        $recorded = [...$this->stored, ...$this->staged, ...($this->deferred ?? [])];
+
+        return self::withoutRefusedParts(self::ended($recorded, array_map(self::messageParam(...), $recorded)));
     }
 
     /**
@@ -1231,9 +1597,16 @@ class MessageThread
     private function endTurn(): void
     {
         // a reply recorded, whole or in part, empties `$staged`, so this takes messages back only from a turn that left none
-        array_splice($this->staged, count($this->staged) - $this->givenToTurn);
-        array_splice($this->staged, 0, $this->answeredByTurn);
+        if ($this->taken !== null && $this->staged !== []) {
+            ['stored' => $this->stored, 'staged' => $this->staged] = $this->taken;
+            $this->calls->putBack($this->taken['late']);
+        } else {
+            array_splice($this->staged, count($this->staged) - $this->givenToTurn);
+            array_splice($this->staged, 0, $this->answeredByTurn);
+        }
+
         $this->givenToTurn = $this->answeredByTurn = 0;
+        $this->taken = null;
 
         $deferred = $this->deferred ?? [];
         $this->deferred = null;
@@ -1257,6 +1630,7 @@ class MessageThread
             array_pop($this->stored);
             // a call that ran in it can come back from the same pause with another input
             $this->ran = $this->stillRan();
+            $this->calls->keepOnly($this->asSent());
             // the API can hold it
             $this->startNewThread();
         }
@@ -1287,20 +1661,22 @@ class MessageThread
      * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>  $pending
      * @param  bool  $resumes  whether the turn it ends in goes on: its replies then go on one message as they came, and the messages they answer as they went
      * @param  bool  $asCame  whether the request has the resumption beta, with which a reply that came with resumption on goes back as it came, its refused model's part too
+     * @param  list<array<array-key, mixed>|CreateResponse|PartialReply>|null  $stored  the stored messages, when others than the thread's
      * @return list<array<array-key, mixed>>
      */
-    private function wholeHistory(array $pending, bool $resumes = false, bool $asCame = false): array
+    private function wholeHistory(array $pending, bool $resumes = false, bool $asCame = false, ?array $stored = null): array
     {
-        $recorded = [...$this->stored, ...$pending];
+        $stored ??= $this->stored;
+        $recorded = [...$stored, ...$pending];
         $turn = count($recorded);
 
         while ($resumes && $turn > 0 && (is_array($recorded[$turn - 1]) ? $recorded[$turn - 1]['role'] ?? null : 'assistant') === 'assistant') {
             $turn--;
         }
 
-        $answered = min($turn, count($this->stored));
+        $answered = min($turn, count($stored));
 
-        while ($answered > 0 && self::replyOf($this->stored[$answered - 1]) === null) {
+        while ($answered > 0 && self::replyOf($stored[$answered - 1]) === null) {
             $answered--;
         }
 
@@ -1355,7 +1731,7 @@ class MessageThread
                 continue;
             }
 
-            $whole = array_filter(array_slice($recorded, $start, $end - $start + 1), fn (mixed $reply): bool => $reply instanceof CreateResponse && self::hadResumptionOn($reply)) !== [];
+            $whole = self::isWhole(array_slice($recorded, $start, $end - $start + 1));
             $followed = false;
 
             for ($index = $end; $index >= $start; $index--) {
@@ -1765,6 +2141,7 @@ class MessageThread
         $given = $sent === count($this->staged) ? $sent : $this->givenToTurn;
         $this->stored = [...$this->stored, ...$this->staged, $cut ? new PartialReply($reply) : $reply];
         $this->staged = [];
+        $this->calls->replied(RunningCalls::waitsOf(self::blocks(self::messageParam($reply)), [])['ids'] !== [] && self::answersWaits(self::overlay($turn->fields, $turn->parameters)['tools'] ?? null));
         unset($this->resumes[$reply->id]);
 
         if (self::isPausedAt($reply) && self::hadResumptionOn($reply)) {
@@ -1791,6 +2168,11 @@ class MessageThread
     private function discard(CreateResponse $reply, SentTurn $turn): void
     {
         $this->startNewThread();
+
+        if ($reply->stop_reason === 'refusal' && $this->taken !== null) {
+            $this->calls->refused($this->taken['late'], $this->taken['words'], array_map(self::messageParam(...), $this->stored));
+            $this->taken['late'] = [];
+        }
 
         if ($reply->stop_reason === 'refusal' && $turn->paused?->resumptionToken() !== null) {
             $this->endPausedTurn();
@@ -1900,6 +2282,7 @@ class MessageThread
 
         $this->stored = [...$this->stored, ...$this->staged];
         $this->staged = [];
+        $this->calls->replied(false);
 
         if ($content !== [] || $cut !== '') {
             $this->stored[] = new PartialReply(CreateResponse::from([...$snapshot->toArray(), 'content' => array_map(fn (CreateResponseContent $block): array => $block->toArray(), $content)], $snapshot->meta()));

@@ -112,6 +112,7 @@ This documentation covers every feature the client supports:
 - [Message Threads](./usage/threads.md): Conversations the API keeps, so each turn sends only its new messages
 - [Resumable Messages](./usage/resumption.md): Long turns that go on where they stopped, by themselves or with a token
 - [Tool Use](./usage/tool-use.md): Give Claude custom functions to call, defined from classes and closures or listed by an MCP server
+- [Async Tools](./usage/async-tools.md): Tools that keep running while Claude goes on, their results sent when they're there
 - [Structured Output](./usage/structured-output.md): JSON answers that match a PHP class or a schema
 - [Thinking](./usage/thinking.md): Adaptive and extended thinking for complex reasoning
 - [Server Tools](./usage/server-tools.md): Web search, sandboxed code execution, the MCP connector and the advisor tool

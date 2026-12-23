@@ -92,14 +92,19 @@ class ClassSchema
      * @param  string  $owner  what the parameters belong to, for the errors (`App\Tools\GetWeather`, `get_weather`)
      * @param  self::ARGUMENT|self::SENT|self::CHECKED  $for
      * @param  array<class-string, true>  $visiting
+     * @param  string|null  $except  a parameter the schema leaves out: what the caller gives itself
      * @return array{properties: array<string, array<string, mixed>>, required: list<string>}
      */
-    public static function parameters(ReflectionFunctionAbstract $function, string $owner, string $for = self::ARGUMENT, array $visiting = []): array
+    public static function parameters(ReflectionFunctionAbstract $function, string $owner, string $for = self::ARGUMENT, array $visiting = [], ?string $except = null): array
     {
         $properties = [];
         $required = [];
 
         foreach ($function->getParameters() as $parameter) {
+            if ($parameter->getName() === $except) {
+                continue;
+            }
+
             if ($parameter->isVariadic()) {
                 throw new InvalidArgumentException("[{$owner}::\${$parameter->getName()}] is variadic: a schema property holds one value, so make it an array.");
             }

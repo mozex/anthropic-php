@@ -20,6 +20,12 @@ A request with `resumption` enabled throws on a client with `RefusalFallbackMidd
 
 `parse()` on a reply that stopped with `server_timeout` throws a `StructuredOutputException` whose `reason` is `server_timeout`, where it was `no_json` or `invalid`.
 
+### Answers To Claude's Wait Calls
+
+**Likelihood Of Impact: Very Low**
+
+If your requests already have the `wait_20261101` tool, a message thread and the tool runner now answer its calls with the next request. An answer you give yourself still wins, and so does a tool object of your own for it in the runner. With the plain definition among a run's tools, a `wait` call used to be answered with "Tool 'wait' not found".
+
 ### settings() Has One More Value
 
 **Likelihood Of Impact: Very Low**

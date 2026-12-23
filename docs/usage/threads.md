@@ -104,6 +104,10 @@ An automatic resume that fails is different. `send()` throws, the thread is as i
 
 A thread keeps the betas it was created with. So the first turn after you turn resuming on for an existing thread starts a new one, with the whole history.
 
+## Tools that keep running
+
+A tool that takes minutes can answer that it's still running, and `finish()` gives its outcome to the thread later. The thread sends it with the next turn and answers Claude's calls of the wait tool. See [Async Tools](./async-tools.md).
+
 ## Storing a thread
 
 `toArray()` gives the thread's whole state: its fields, every message in order (a reply with the rest of its response), and how its next turn goes out. JSON-encode it to keep the conversation in a database or a file, and `restore()` takes the JSON back on a new thread, so the conversation goes on in a later request or job:

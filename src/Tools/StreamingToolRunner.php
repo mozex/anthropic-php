@@ -133,7 +133,7 @@ class StreamingToolRunner extends BaseToolRunner
      */
     public function deferredToolCalls(): array
     {
-        return array_values(array_filter($this->streamed, fn (array $call): bool => is_string($call['id'] ?? null) && isset($this->held[$call['id']]) && ! $this->hasRun($call['id'])));
+        return array_values(array_filter($this->streamed, fn (array $call): bool => is_string($call['id'] ?? null) && isset($this->held[$call['id']]) && ! $this->hasRun($call['id']) && ! $this->isWait($call)));
     }
 
     /**
@@ -309,6 +309,11 @@ class StreamingToolRunner extends BaseToolRunner
 
         // taken off first: a call whose hook throws isn't started again here, and the loop has its result
         foreach (array_splice($this->ready, 0, $count) as $call) {
+            // the next request answers it, once every call of the reply has started
+            if ($this->isWait($call)) {
+                continue;
+            }
+
             $id = is_string($call['id'] ?? null) ? $call['id'] : '';
             $family = is_string($call['toolset_name'] ?? null) ? $call['toolset_name'] : null;
 

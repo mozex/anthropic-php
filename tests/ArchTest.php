@@ -130,6 +130,8 @@ arch('threads')->expect('Anthropic\Threads')->toOnlyUse([
     'Anthropic\Contracts\Resources\MessagesContract',
     'Anthropic\Exceptions\ErrorException',
     'Anthropic\Exceptions\InvalidArgumentException',
+    // a call that ran on and failed
+    'Anthropic\Exceptions\ToolError',
     'Anthropic\Responses\Messages',
     'Anthropic\Contracts\ToolContract',
     'Anthropic\Schema\EmptyObjects',
@@ -147,6 +149,9 @@ arch('tools')->expect('Anthropic\Tools')->toOnlyUse([
     'Anthropic\Responses\Messages\CreateStreamedResponse',
     'Anthropic\Responses\Messages\StreamResponse',
     'Anthropic\Threads\MessageThread',
+    // the calls that run on: a runner without a thread keeps them itself, and a tool's output is made the same way later
+    'Anthropic\Threads\RunningCalls',
+    'Anthropic\Threads\ToolOutput',
     'Anthropic\Exceptions\InvalidArgumentException',
     'Anthropic\Exceptions\ToolError',
     'Anthropic\Exceptions\ToolsetException',

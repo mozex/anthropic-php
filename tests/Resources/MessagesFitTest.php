@@ -136,3 +136,30 @@ test('trimToFit() throws when even the last turn it can start from is over the l
 test('trimToFit() throws for a single turn over the limit', function () {
     countingFake()->messages()->trimToFit(['model' => 'claude-sonnet-4-6', 'messages' => [['role' => 'user', 'content' => 'Hello!']]], 500);
 })->throws(InvalidArgumentException::class, 'is 1000 input tokens');
+
+test('trimToFit() never cuts between a call that ran on and a later result of it', function () {
+    $fake = countingFake();
+    // composed: the async tools guide's conversation, the user writing twice while the tests run
+    $messages = [
+        ASYNC_TASK,
+        ['role' => 'assistant', 'content' => [runsTests()]],
+        ['role' => 'user', 'content' => [stillRuns()]],
+        ['role' => 'assistant', 'content' => [says('The tests are running.')]],
+        ['role' => 'user', 'content' => 'How far is it?'],
+        ['role' => 'assistant', 'content' => [says('Still running.')]],
+        ['role' => 'user', 'content' => [resultOf('toolu_api', ASYNC_OUTCOME)]],
+        ['role' => 'assistant', 'content' => [says('test_login failed.')]],
+        ['role' => 'user', 'content' => 'Fix it.'],
+        ['role' => 'assistant', 'content' => [says('Fixed.')]],
+        ['role' => 'user', 'content' => 'Thanks!'],
+    ];
+
+    // from turn 4 would be 7,000, but it holds the outcome of a call before it: the first cut that fits is turn 8
+    expect($fake->messages()->trimToFit(['model' => 'claude-opus-5-6', 'messages' => $messages], 7000)['messages'][0])
+        ->toBe(['role' => 'user', 'content' => 'Fix it.']);
+
+    // while the tests run, their result is still to come: no cut after the call
+    $messages[6] = ['role' => 'user', 'content' => 'And now?'];
+
+    expect(fn () => $fake->messages()->trimToFit(['model' => 'claude-opus-5-6', 'messages' => $messages], 7000))->toThrow(InvalidArgumentException::class, 'over the limit');
+});

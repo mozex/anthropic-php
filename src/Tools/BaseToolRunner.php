@@ -15,6 +15,7 @@ use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
 use Anthropic\Schema\EmptyObjects;
 use Anthropic\Threads\MessageThread;
+use Anthropic\Threads\RunningCalls;
 use Anthropic\Tools\Mcp\McpTool;
 use ArrayObject;
 use Closure;
@@ -34,6 +35,10 @@ use Throwable;
  * and `tools` stay as the first request had them (`addTools()` and `removeTools()` change what Claude may call without
  * touching `tools`); `thread: false` sends the whole history every time. A tool that throws answers its call with
  * `is_error: true` and the exception's message, as the official runners do, and `onToolCall()` sees every call.
+ *
+ * With a `WaitTool` among the tools, one that returns `ToolRunning` runs on while Claude does other work, and `finish()` gives
+ * its outcome, which goes with the next request. The run ends when Claude only waits for it, or ends its turn, unless the
+ * outcome is there or the wait tool's `until` holds the run.
  *
  * @template TItem of CreateResponse|StreamResponse<CreateStreamedResponse>
  *
@@ -181,9 +186,25 @@ abstract class BaseToolRunner implements IteratorAggregate
     private array $pushedByCalls = [];
 
     /**
-     * What a toolset set up or driven wrong threw, which ends the run, even when the caller catches it.
+     * What a toolset set up or driven wrong threw, or a tool that runs on without the wait tool, which ends the run, even
+     * when the caller catches it.
      */
-    private ?ToolsetException $misuse = null;
+    private ToolsetException|InvalidArgumentException|null $misuse = null;
+
+    /**
+     * Without a thread, what has come of the calls that run on.
+     */
+    private RunningCalls $calls;
+
+    /**
+     * Whether the run is over, after which `getParams()` gives the messages with every result that came.
+     */
+    private bool $over = false;
+
+    /**
+     * The last reply of your own thread, when the run had nothing to send after it: a call it waits for still runs.
+     */
+    private ?CreateResponse $waitsOn = null;
 
     /**
      * Whether a summary took your own thread off its thread, which going back to before the run undoes.
@@ -260,9 +281,11 @@ abstract class BaseToolRunner implements IteratorAggregate
         $messages = $parameters['messages'] ?? [];
         unset($parameters['messages']);
 
+        $this->calls = new RunningCalls;
         $this->messages = self::messageList($messages);
         $this->fields = $parameters;
         $this->tools = array_values($tools);
+        self::rejectOtherWait($this->tools);
         $this->index($this->tools);
 
         if ($thread instanceof MessageThread) {
@@ -309,6 +332,8 @@ abstract class BaseToolRunner implements IteratorAggregate
         try {
             yield from $this->turns();
         } finally {
+            $this->over = true;
+            $this->callStarted(null);
             $this->stopped();
 
             // the run ended, or the caller left it: a stream it left half read no longer keeps its thread's turn open
@@ -336,7 +361,7 @@ abstract class BaseToolRunner implements IteratorAggregate
                 $history = $this->history();
 
                 // nor when it ends in calls nobody answered yet, which take nothing but their results
-                if ($this->afterResults !== [] && ! $this->takesResultsAlone() && self::callsOf(self::lastTurn($history)) === []) {
+                if ($this->afterResults !== [] && ! $this->takesResultsAlone() && $this->withoutWaits(self::callsOf(self::lastTurn($history))) === []) {
                     $this->add($this->afterResults);
                 }
             }
@@ -383,9 +408,33 @@ abstract class BaseToolRunner implements IteratorAggregate
 
         $resumes = $paused && $this->thread?->lastMessage()?->resumptionToken() !== null;
 
+        // a thread of your own can end where Claude waits for a call that still runs, with nothing to tell it yet
+        if (! $paused && $this->waitsStill()) {
+            $goesOn = false;
+
+            try {
+                $goesOn = $this->goesOnPast(self::lastTurn($this->history()) ?? [], $iterations);
+            } finally {
+                if (! $goesOn) {
+                    $this->takeBackFields();
+                }
+            }
+
+            if (! $goesOn) {
+                $this->waitsOn = $this->thread?->lastMessage();
+
+                return;
+            }
+        }
+
         while ($this->maxIterations === null || $iterations < $this->maxIterations) {
             // before compacting, so a compaction due now summarizes them too
             $this->sendWhatWaits($paused);
+
+            // the API compacts no conversation in which a call ran on
+            if ($this->pendingCompaction !== null && RunningCalls::everIn($this->messagesOf($this->history()))) {
+                $this->pendingCompaction = null;
+            }
 
             // the API can't compact a conversation that ends mid-turn, so a paused turn is resumed first, and one that waits on
             // its results alone answered
@@ -406,10 +455,14 @@ abstract class BaseToolRunner implements IteratorAggregate
             // the turn the run found paused, through each further pause
             $this->resumesFirst = $resumes = $resumes && $paused;
 
+            $this->bringResults($paused);
+            $answers = $this->thread?->answersByItself() === true;
             $this->messagesWithoutReply = $this->thread?->messages();
             // a history that is sent ends in no assistant message but the parts of a turn to go on with
-            $this->earlier = self::blocksOf([self::lastTurn($this->history()) ?? []]);
+            $this->earlier = $answers ? [] : self::blocksOf([self::lastTurn($this->history()) ?? []]);
             $this->neverRun = [];
+            // the results of the calls before are in the history
+            $this->callStarted(null);
 
             // what ran in the earlier parts of a turn stays done, and nothing of a part a caller went back before: its calls can
             // come back with other inputs
@@ -426,6 +479,8 @@ abstract class BaseToolRunner implements IteratorAggregate
             // no turn while its request is out: one that fails leaves none
             $this->current = null;
             $item = $this->current = $this->sendTurn();
+            // with what the turn brought of the calls that run on
+            $this->messagesWithoutReply = $answers ? $this->thread?->messagesBefore($item) : $this->messagesWithoutReply;
             $before = $this->goesOn;
             $this->goesOn = null;
 
@@ -453,6 +508,7 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             $callerMessages = $this->history();
             $this->messagesWithoutReply = null;
+            $this->calls->replied($this->thread === null && RunningCalls::waitsOf($message->toArray()['content'], [])['ids'] !== [] && $this->answersWaits());
 
             // the docs start such a turn again: a caller who keeps the history going on has it without the refused one
             if ($resumed > 0 && $message->stop_reason === 'refusal' && json_encode(array_slice($callerMessages, 0, count($asked))) === json_encode($asked)) {
@@ -473,7 +529,7 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             // the thread holds the reply already, so the run goes on while there's something to send
             if ($this->thread !== null && ! $this->changedByCaller()) {
-                if (($next === self::RUN_TOOLS && $this->answerOnThread($this->thread)) || $paused) {
+                if (($next === self::RUN_TOOLS && $this->answerOnThread($this->thread)) || $paused || $this->goesOnAfter($message, $iterations)) {
                     continue;
                 }
 
@@ -490,6 +546,10 @@ abstract class BaseToolRunner implements IteratorAggregate
                 }
 
                 if ($next === self::STOP) {
+                    if ($this->goesOnAfter($message, $iterations)) {
+                        continue;
+                    }
+
                     $final = $message;
 
                     break;
@@ -525,6 +585,10 @@ abstract class BaseToolRunner implements IteratorAggregate
             if ($answer !== null) {
                 $this->addResults($answer);
             } elseif (! $this->changedByCaller()) {
+                if ($this->goesOnAfter($message, $iterations)) {
+                    continue;
+                }
+
                 $final = $message;
 
                 break;
@@ -547,7 +611,214 @@ abstract class BaseToolRunner implements IteratorAggregate
     }
 
     /**
-     * Runs the whole loop and returns its last reply.
+     * Whether the run goes on after a reply that leaves it no tool to run.
+     */
+    private function goesOnAfter(CreateResponse $reply, int $iterations): bool
+    {
+        return in_array($reply->stop_reason, ['tool_use', 'end_turn'], true) && $this->goesOnPast(self::lastTurn($this->history()) ?? [], $iterations);
+    }
+
+    /**
+     * Whether the run goes on past a turn that only waits for a call that runs on, or that ended while one does: an outcome is
+     * there to send, or the wait tool's `until` brings something. An update alone doesn't carry the run on, since each costs a
+     * request. A wait that nothing holds is answered at once.
+     *
+     * @param  array<array-key, mixed>  $turn
+     */
+    private function goesOnPast(array $turn, int $iterations): bool
+    {
+        $content = is_array($turn['content'] ?? null) ? $turn['content'] : [];
+        $waits = RunningCalls::waitsOf($content, []);
+
+        if (! $this->answersWaits() || ! $waits['alone']) {
+            return false;
+        }
+
+        // only results can follow a server tool's call, so the turn isn't over
+        if ($waits['ids'] !== [] && MessageThread::waitsForServer($content)) {
+            return true;
+        }
+
+        $runs = $this->runningCalls() !== [];
+        // Claude went on from what the run had sent, so a refusal from here on is taken back to here
+        $reached = $this->unrun === null ? null : $this->thread?->fork();
+        $goesOn = ($waits['ids'] !== [] && ! $runs) || $this->hasResults(outcomes: true) || ($runs && ($this->maxIterations === null || $iterations < $this->maxIterations) && $this->hold($content));
+
+        if ($goesOn && $reached !== null) {
+            $this->unrun = $reached;
+            $this->resumesFirst = $this->leftPaused = $this->summarized = false;
+        }
+
+        return $goesOn;
+    }
+
+    /**
+     * Holds the run on the wait tool's `until`, for as long as Claude and the tool allow, and says whether it goes on: with what
+     * came, or because the wait is over.
+     *
+     * @param  array<array-key, mixed>  $content  the turn's
+     */
+    private function hold(array $content): bool
+    {
+        $wait = array_values(array_filter($this->tools, fn (ToolContract|array $tool): bool => $tool instanceof WaitTool))[0] ?? null;
+
+        if (! $wait instanceof WaitTool || $wait->until === null) {
+            return false;
+        }
+
+        $limits = $wait->maxSeconds === null ? [] : [$wait->maxSeconds];
+        $waits = false;
+
+        foreach ($content as $block) {
+            if (is_array($block) && RunningCalls::isWait($block)) {
+                $waits = true;
+                $input = $block['input'] ?? null;
+                $timeout = $input instanceof ArrayObject || is_array($input) ? $input['timeout_seconds'] ?? null : null;
+                $limits = is_int($timeout) || is_float($timeout) ? [...$limits, max(0, (int) $timeout)] : $limits;
+            }
+        }
+
+        $limit = $limits === [] ? null : min($limits);
+        $before = json_encode($this->history());
+        $start = hrtime(true);
+
+        ($wait->until)($this, $limit);
+
+        // a message it pushed takes nothing over: the turn is done
+        $this->mutated = false;
+
+        return $this->hasResults() || json_encode($this->history()) !== $before
+            // a sleep can end a moment early
+            || ($waits && $limit !== null && (hrtime(true) - $start) / 1e9 >= $limit - 0.1);
+    }
+
+    /**
+     * After a run that sent nothing, your own thread keeps the `system` and `tools` it was created with, or its next turn would
+     * be refused for the run's. The same tools stay the run's, whose handlers a restored thread doesn't have.
+     */
+    private function takeBackFields(): void
+    {
+        $before = $this->unrun?->parameters() ?? [];
+        $had = array_map(fn (mixed $tool): mixed => $tool instanceof ToolContract ? $tool->toArray() : $tool, is_array($before['tools'] ?? null) ? $before['tools'] : []);
+
+        $this->thread?->update([
+            ...(array_key_exists('system', $this->fields) ? ['system' => $before['system'] ?? null] : []),
+            ...(json_encode($had) === json_encode($this->definitions()) ? [] : ['tools' => $before['tools'] ?? null]),
+        ]);
+    }
+
+    /**
+     * Whether your own thread ends where Claude waits for a call that still runs, or ended its turn meanwhile, with nothing to
+     * send.
+     */
+    private function waitsStill(): bool
+    {
+        $turn = $this->unrun === null ? null : self::lastTurn($this->history());
+
+        return is_array($turn['content'] ?? null) && $this->withoutWaits(self::callsOf($turn)) === [] && $this->runningCalls() !== [] && ! $this->hasResults();
+    }
+
+    /**
+     * The calls that run on after their first result, as their `tool_use` blocks, as `MessageThread::runningCalls()` gives them.
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    public function runningCalls(): array
+    {
+        return $this->thread?->runningCalls() ?? array_values($this->calls->running($this->messages));
+    }
+
+    /**
+     * Ends a call that runs on with its outcome, which goes with the next request: what a tool returns, or a `ToolError` for one
+     * that failed. Call it from the loop, from another tool, or from the wait tool's `until`; after the run, give it to the
+     * thread. False, and nothing kept, for a call that has ended or that the run doesn't know.
+     */
+    public function finish(string $toolUseId, mixed $result = null): bool
+    {
+        return $this->thread?->finish($toolUseId, $result) ?? $this->calls->add($toolUseId, $result, true, $this->messages);
+    }
+
+    /**
+     * Tells Claude how far a call that runs on has come, with the next request: what the updates before didn't say.
+     */
+    public function progress(string $toolUseId, mixed $output): bool
+    {
+        return $this->thread?->progress($toolUseId, $output) ?? $this->calls->add($toolUseId, $output, false, $this->messages);
+    }
+
+    /**
+     * Whether something came of the calls that run on that the next request would tell: anything, or an outcome.
+     */
+    private function hasResults(bool $outcomes = false): bool
+    {
+        if ($this->thread !== null) {
+            return $this->thread->hasResults($outcomes);
+        }
+
+        $sent = MessageThread::withResults($this->messages, $this->definitions(), clone $this->calls)['sent'] ?? [];
+
+        return $outcomes ? RunningCalls::haveOutcome($sent) : $sent !== [];
+    }
+
+    /**
+     * Without a thread, puts what came of the calls that run on, and the answers to Claude's waits, in the messages of the next
+     * request, as a thread does.
+     */
+    private function bringResults(bool $paused): void
+    {
+        $brought = $this->thread !== null || $paused ? null : MessageThread::withResults($this->messages, $this->definitions(), $this->calls);
+
+        if ($brought !== null) {
+            $this->messages = $brought['messages'];
+            $this->calls->take($brought['sent']);
+        }
+    }
+
+    private function callStarted(?string $toolUseId): void
+    {
+        $this->thread?->callStarted($toolUseId);
+        $toolUseId === null ? $this->calls->forgetStarted() : $this->calls->started($toolUseId);
+    }
+
+    /**
+     * Whether Claude's calls of the wait tool are answered with the next request: a `WaitTool`, or its plain definition, is among
+     * the tools. A handler of your own for it runs as any tool.
+     */
+    private function answersWaits(): bool
+    {
+        return array_filter($this->tools, fn (ToolContract|array $tool): bool => $tool instanceof WaitTool || (is_array($tool) && RunningCalls::canWait([$tool]))) !== [];
+    }
+
+    /**
+     * Whether a call is one of Claude's waits, which nothing runs.
+     *
+     * @param  array<array-key, mixed>  $call
+     */
+    protected function isWait(array $call): bool
+    {
+        return RunningCalls::isWait($call) && $this->answersWaits();
+    }
+
+    /**
+     * @param  list<array<array-key, mixed>>  $calls
+     * @return list<array<array-key, mixed>>
+     */
+    private function withoutWaits(array $calls): array
+    {
+        return array_values(array_filter($calls, fn (array $call): bool => ! $this->isWait($call)));
+    }
+
+    /**
+     * @return list<array<array-key, mixed>>
+     */
+    private function definitions(): array
+    {
+        return array_map(fn (ToolContract|array $tool): array => $tool instanceof ToolContract ? $tool->toArray() : $tool, $this->tools);
+    }
+
+    /**
+     * Runs the whole loop and returns its last reply: your own thread's, when a call it waits for still runs and there was
+     * nothing to send.
      */
     public function runUntilDone(): CreateResponse
     {
@@ -558,7 +829,7 @@ abstract class BaseToolRunner implements IteratorAggregate
         }
 
         if ($last === null) {
-            throw new RuntimeException('The tool runner ended without a reply.');
+            return $this->waitsOn ?? throw new RuntimeException('The tool runner ended without a reply.');
         }
 
         return $this->reply($last);
@@ -569,7 +840,7 @@ abstract class BaseToolRunner implements IteratorAggregate
      * it is: each call runs once, here or in the loop, and one a streamed reply started early isn't run again. Null
      * when the reply calls no tool, or didn't stop to have its calls run: only a `tool_use` stop does, where a call of a
      * reply cut off at `max_tokens` can be incomplete, and a refusal's never runs, nor does one Claude makes in place of a
-     * compaction's summary. A streamed turn is read to its end first. To send the results yourself while handling a reply, once this isn't null: `pushMessages($reply, $results)`.
+     * compaction's summary. A `wait` call isn't among them: the next request answers it. A streamed turn is read to its end first. To send the results yourself while handling a reply, once this isn't null: `pushMessages($reply, $results)`.
      *
      * @return array{role: 'user', content: list<array<string, mixed>>}|null
      */
@@ -660,6 +931,7 @@ abstract class BaseToolRunner implements IteratorAggregate
         $tools = array_key_exists('tools', $new) ? $new['tools'] ?? [] : null;
 
         if (is_array($tools) && $tools !== $this->tools) {
+            self::rejectOtherWait(self::toolList($tools));
             $this->tools = self::toolList($tools);
             $this->runnable = $this->unnamed = $this->pendingToolChanges = $this->removedByHistory = [];
             $this->index($this->tools);
@@ -674,6 +946,10 @@ abstract class BaseToolRunner implements IteratorAggregate
                 $this->thread?->setMessages($messages);
             } else {
                 $this->messagesWithoutReply = $messages;
+            }
+
+            if ($this->thread === null) {
+                $this->calls->goOnFrom($messages, $this->messages);
             }
 
             $this->messages = $messages;
@@ -748,6 +1024,10 @@ abstract class BaseToolRunner implements IteratorAggregate
         $definitions = array_map(fn (ToolContract|array $tool): array => $tool instanceof ToolContract ? $tool->toArray() : $tool, $tools);
 
         foreach ($definitions as $definition) {
+            if (RunningCalls::canWait([$definition]) || (($definition['name'] ?? null) === 'wait' && $this->answersWaits())) {
+                throw new InvalidArgumentException('addTools() can\'t add the wait tool, which the API takes in `tools` alone, nor another tool named wait beside it.');
+            }
+
             $family = self::toolsetFamily($definition);
 
             if ($family !== null) {
@@ -796,6 +1076,10 @@ abstract class BaseToolRunner implements IteratorAggregate
         }
 
         foreach ($tools as $tool) {
+            if (($tool instanceof ToolContract ? $tool->toArray()['name'] ?? null : $tool) === 'wait' && $this->answersWaits()) {
+                throw new InvalidArgumentException('removeTools() can\'t remove the wait tool: the API needs it for as long as the conversation has a call that ran on.');
+            }
+
             $family = $tool instanceof ToolContract ? self::toolsetFamily($tool->toArray()) : (isset($families[$tool]) ? $tool : null);
 
             if ($family !== null) {
@@ -822,7 +1106,8 @@ abstract class BaseToolRunner implements IteratorAggregate
      * its tool calls are done, the runner asks for a summary and the history becomes the response. On the last turn it
      * compacts and stops, unless that turn ended with tool calls that were never run or `max_iterations` ended the run
      * first. The response is yielded with a `compaction` stop reason and doesn't count towards `max_iterations`; called
-     * while handling it, this does nothing.
+     * while handling it, this does nothing. The API compacts no conversation in which a call ran on (`ToolRunning`), ended since
+     * or not: it throws then, and one asked for before isn't sent. Use the threshold compaction edit there.
      *
      * @param  array<string, mixed>|null  $compaction  what `create()` takes as `compaction`; `['type' => 'summarize']`
      */
@@ -832,13 +1117,17 @@ abstract class BaseToolRunner implements IteratorAggregate
             return;
         }
 
+        if (RunningCalls::everIn($this->messagesOf($this->history()))) {
+            throw new LogicException('compactBeforeNextTurn() can\'t be used once a call has run on, which the API refuses: compact at a token threshold instead (the compact_20260112 edit of `context_management`).');
+        }
+
         self::assertNoCompactionEdit($this->getParams()['context_management'] ?? null);
         $this->pendingCompaction = $compaction ?? ['type' => 'summarize'];
     }
 
     /**
      * The current parameters, as `setMessagesParams()` takes them: the fields, the history in `messages`, the `tools`
-     * as given and `max_iterations`.
+     * as given and `max_iterations`. Once the run is over, the history ends with whatever came of a call that ran on.
      *
      * @return array<string, mixed>
      */
@@ -846,7 +1135,32 @@ abstract class BaseToolRunner implements IteratorAggregate
     {
         $fields = $this->thread === null ? [...$this->fields, 'tools' => $this->tools === [] ? null : $this->tools] : $this->thread->parameters();
 
-        return array_filter([...$fields, 'messages' => $this->history(), 'max_iterations' => $this->maxIterations], fn (mixed $value): bool => $value !== null);
+        return array_filter([...$fields, 'messages' => $this->messagesToKeep(), 'max_iterations' => $this->maxIterations], fn (mixed $value): bool => $value !== null);
+    }
+
+    /**
+     * The history, with what came of the calls that ran on once the run is over: as the thread has it, or as a caller who left
+     * the loop with a turn taken over made it. A turn a server tool paused takes no message.
+     *
+     * @return list<array<array-key, mixed>|CreateResponse>
+     */
+    private function messagesToKeep(): array
+    {
+        $history = $this->history();
+        $turn = self::lastTurn($history);
+
+        if (! $this->over || $this->goesOn !== null || (is_array($turn['content'] ?? null) && self::callsOf($turn) === [] && MessageThread::waitsForServer($turn['content']))) {
+            return $history;
+        }
+
+        if ($this->thread !== null && $this->messagesWithoutReply === null) {
+            return $this->thread->messagesWithResults();
+        }
+
+        $messages = self::messageList($history);
+        $brought = $this->thread === null ? MessageThread::withResults($messages, $this->definitions(), clone $this->calls) : $this->thread->bringTo($messages);
+
+        return ($brought['sent'] ?? []) === [] ? $history : $brought['messages'];
     }
 
     /**
@@ -946,7 +1260,7 @@ abstract class BaseToolRunner implements IteratorAggregate
      */
     private function requestParameters(): array
     {
-        $tools = array_map(fn (ToolContract|array $tool): array => $tool instanceof ToolContract ? $tool->toArray() : $tool, $this->tools);
+        $tools = $this->definitions();
         // a turn a token resumes goes back as it came; the ones before it, and any other history, without what can't
         $turn = isset($this->goesOn) && $this->goesOn->resumptionToken() !== null ? count($this->messages) - self::partsAt($this->messages, count($this->messages)) : count($this->messages);
         $messages = [...MessageThread::withoutRefusedParts(array_slice($this->messages, 0, $turn)), ...array_slice($this->messages, $turn)];
@@ -1183,8 +1497,9 @@ abstract class BaseToolRunner implements IteratorAggregate
      */
     private function results(array $message): ?array
     {
-        // a copy of a reply whose calls never run, put in the history by the caller, answers nothing either
-        $calls = array_filter(self::callsOf($message), fn (array $call): bool => ! isset($this->neverRun[self::idOf($call)]));
+        // a copy of a reply whose calls never run, put in the history by the caller, answers nothing either; a wait is
+        // answered by the next request, which knows what still runs
+        $calls = array_filter($this->withoutWaits(self::callsOf($message)), fn (array $call): bool => ! isset($this->neverRun[self::idOf($call)]));
 
         if ($calls === []) {
             return null;
@@ -1297,15 +1612,45 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             $calling = $this->calling;
             $this->calling = self::idOf($call);
+            // its job can end before its result is in the history
+            $this->callStarted($this->calling);
 
             try {
                 $result = $this->spans?->toolCall($call, $tool->toArray(), $answer) ?? $answer();
             } finally {
                 $this->calling = $calling;
             }
+
+            if (($result['status'] ?? null) === 'running') {
+                $result = $this->ranOn($call, $result);
+            }
         }
 
         return $this->answered($call, $result, $error);
+    }
+
+    /**
+     * The result of a call that runs on: the only one of a call code execution made, which can't, and one the API refuses
+     * without the wait tool.
+     *
+     * @param  array<array-key, mixed>  $call
+     * @param  array<string, mixed>  $result
+     * @return array<string, mixed>
+     */
+    private function ranOn(array $call, array $result): array
+    {
+        if (MessageThread::waitsForServer([$call])) {
+            // its job can have ended already
+            return ($this->thread === null ? $this->calls->takeOutcome(self::idOf($call)) : $this->thread->takeOutcome(self::idOf($call))) ?? array_diff_key($result, ['status' => true]);
+        }
+
+        if (! RunningCalls::canWait($this->definitions())) {
+            $name = is_string($call['name'] ?? null) ? $call['name'] : '';
+
+            throw $this->misuse = new InvalidArgumentException("The [{$name}] tool answered that it's still running, which the API takes only with the wait tool: add a WaitTool to the run's tools.");
+        }
+
+        return $result;
     }
 
     /**
@@ -1604,7 +1949,7 @@ abstract class BaseToolRunner implements IteratorAggregate
     {
         $calls = MessageThread::discards($final) ? [] : self::callsOf(self::joined($this->earlier, $final));
 
-        if ($calls !== [] || $final->resumptionToken() !== null || $this->endsMidTurn($final) || $this->history() === [] || ($this->thread === null && $this->takesResultsAlone())) {
+        if ($calls !== [] || RunningCalls::everIn($this->messagesOf($this->history())) || $final->resumptionToken() !== null || $this->endsMidTurn($final) || $this->history() === [] || ($this->thread === null && $this->takesResultsAlone())) {
             $this->pendingCompaction = null;
         }
 
@@ -1656,6 +2001,29 @@ abstract class BaseToolRunner implements IteratorAggregate
     protected function changedByCaller(): bool
     {
         return $this->mutated;
+    }
+
+    /**
+     * @param  list<array<array-key, mixed>|CreateResponse>  $history
+     * @return list<array<array-key, mixed>>
+     */
+    private function messagesOf(array $history): array
+    {
+        return array_values(array_filter($history, is_array(...)));
+    }
+
+    /**
+     * The API takes one tool named `wait`, and only the wait tool lets a call run on.
+     *
+     * @param  list<ToolContract|array<array-key, mixed>>  $tools
+     */
+    private static function rejectOtherWait(array $tools): void
+    {
+        $waits = array_filter(array_map(fn (ToolContract|array $tool): array => $tool instanceof ToolContract ? $tool->toArray() : $tool, $tools), fn (array $tool): bool => ($tool['name'] ?? null) === 'wait');
+
+        if (count($waits) > 1 && RunningCalls::canWait($waits)) {
+            throw new InvalidArgumentException('The wait tool goes by the name wait alone: give the other tool of that name another one.');
+        }
     }
 
     /**

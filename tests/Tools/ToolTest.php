@@ -9,6 +9,9 @@ use Anthropic\Schema\Attributes\Constraints;
 use Anthropic\Schema\Attributes\Description;
 use Anthropic\Testing\Blocks;
 use Anthropic\Tools\Tool;
+use Anthropic\Tools\ToolCall;
+use Anthropic\Tools\ToolRunning;
+use Anthropic\Tools\WaitTool;
 
 /**
  * The tool use pages' response calling get_weather: the define tools page's input, or the handle tool calls page's
@@ -298,4 +301,64 @@ test('an input_schema of your own goes out with {} wherever it takes an object, 
 
     expect(json_encode(Tool::make('search', fn (array $input): string => 'none', options: ['input_schema' => $schema])->toArray()['input_schema']))
         ->toBe('{"type":"object","properties":{"filters":{"type":"object","properties":{}}}}');
+});
+
+test('a tool that answers with ToolRunning gives a running result, which can also carry blocks', function () {
+    $tool = Tool::make('run_tests', fn (string $package): ToolRunning => new ToolRunning("Started the tests of {$package}. They are still running."));
+    $blocks = Tool::make('run_tests', fn (): ToolRunning => new ToolRunning([says('Started job 12. The tests are still running.')]));
+
+    expect($tool->result(runsTests()))->toBe(stillRuns())
+        ->and($blocks->result(['input' => []] + runsTests()))->toBe(['type' => 'tool_result', 'tool_use_id' => 'toolu_api', 'content' => [says('Started job 12. The tests are still running.')], 'status' => 'running']);
+});
+
+test('a handler gets the call it answers through a ToolCall parameter, which its schema leaves out', function () {
+    $handled = null;
+    $tool = Tool::make('run_tests', function (ToolCall $call, string $package) use (&$handled): string {
+        $handled = $call;
+
+        return $package;
+    });
+    $result = $tool->result(CreateResponse::fake(['content' => [runsTests()]])->content[0]);
+
+    expect($tool->inputSchema)->toBe(['type' => 'object', 'properties' => ['package' => ['type' => 'string']], 'required' => ['package'], 'additionalProperties' => false])
+        ->and($result)->toBe(resultOf('toolu_api', 'api'))
+        ->and($handled)->toEqual(new ToolCall('toolu_api', 'run_tests', ['package' => 'api']))
+        // Claude can't fill the parameter in
+        ->and($tool->result(['input' => ['package' => 'api', 'call' => 'x']] + runsTests()))->toHaveKey('is_error', true)
+        ->and(fn () => $tool->call(['package' => 'api']))->toThrow(InvalidArgumentException::class, "The [run_tests] tool's handler takes the call it answers");
+});
+
+test('a handler with an input_schema of its own gets the call too, on either side of the input', function (Closure $handler) {
+    $tool = Tool::make('run_tests', $handler, options: ['input_schema' => ['type' => 'object', 'properties' => ['package' => ['type' => 'string']]]]);
+
+    expect($tool->result(runsTests()))->toBe(resultOf('toolu_api', 'toolu_api: api'));
+})->with([
+    'after it' => [fn (array $input, ToolCall $call): string => "{$call->id}: {$input['package']}"],
+    'before it' => [fn (ToolCall $call, array $input): string => "{$call->id}: {$input['package']}"],
+    'past another parameter' => [fn (array $input, bool $quick = false, ?ToolCall $call = null): string => "{$call?->id}: {$input['package']}"],
+]);
+
+test('an invokable class gets the call, its instance included', function () {
+    $tool = Tool::fromClass(new class
+    {
+        public function __invoke(string $package, ToolCall $call): ToolRunning
+        {
+            return new ToolRunning("{$call->name} {$call->id}: {$package}");
+        }
+    }, name: 'run_tests');
+
+    expect($tool->result(runsTests())['content'])->toBe('run_tests toolu_api: api');
+});
+
+test('the wait tool is the docs\' definition, with its limit and its cache breakpoint', function () {
+    $wait = new WaitTool(600, options: ['cache_control' => ['type' => 'ephemeral']]);
+
+    expect((new WaitTool)->toArray())->toBe(['type' => 'wait_20261101', 'name' => 'wait'])
+        ->and($wait->toArray())->toBe(['type' => 'wait_20261101', 'name' => 'wait', 'max_wait_seconds' => 600, 'cache_control' => ['type' => 'ephemeral']])
+        ->and($wait->handles(waits()))->toBeTrue()
+        ->and($wait->handles(runsTests()))->toBeFalse()
+        ->and($wait->handles(['toolset_name' => 'browser'] + waits()))->toBeFalse()
+        // only a thread or a runner knows what still runs
+        ->and(fn () => $wait->result(waits()))->toThrow(LogicException::class, 'answers its calls')
+        ->and(fn () => new WaitTool(options: ['max_wait_seconds' => 600]))->toThrow(InvalidArgumentException::class, 'maxSeconds');
 });
