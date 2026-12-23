@@ -681,7 +681,7 @@ The cost endpoint takes the same filters and time buckets. Its two extra dimensi
 
 #### Fresh data and cursors
 
-`dataRefreshedAt` is when the data behind the page was exported. Usage after it is missing or partial, and it's `null`, with no rows, when nothing covers the range yet. Data refreshes about every 4 hours, and values can still change until about 7 days after the end of the month. For stable totals, end your range at or before a `dataRefreshedAt` you've seen.
+`dataRefreshedAt` is when the data behind the page was exported. Usage after it is missing or partial, and it's `null`, with no rows, when nothing covers the range yet. Data usually refreshes within 4 hours of the usage and can take up to 24, and values can still change later. For stable totals, end your range at or before a `dataRefreshedAt` you've seen.
 
 A cursor can expire when the data refreshes. The next page then fails with a 410, an `ErrorException` whose `getStatusCode()` is `410`, and the walk has to start again from the first page.
 
