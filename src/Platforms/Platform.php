@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Platforms;
 
+use Anthropic\Environment;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Closure;
 use Http\Discovery\Psr17Factory;
@@ -73,6 +74,77 @@ abstract class Platform
     protected static function filled(?string $value): bool
     {
         return $value !== null && trim($value) !== '';
+    }
+
+    /**
+     * The value given, else the first of these environment variables that's set. A blank one is none, so a `config()`
+     * value left empty doesn't hide the variable.
+     */
+    protected static function given(?string $value, string ...$variables): ?string
+    {
+        if (self::filled($value)) {
+            return $value;
+        }
+
+        foreach ($variables as $variable) {
+            $found = Environment::get($variable);
+
+            if ($found !== null) {
+                return $found;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * A name that becomes a part of the platform's host (a resource, a region), trimmed: anything but letters, digits and
+     * hyphens would send the credential to another host.
+     */
+    protected static function hostPart(string $name, string $platform, string $what): string
+    {
+        $name = trim($name);
+
+        if (preg_match('/^[A-Za-z0-9-]+$/D', $name) !== 1) {
+            throw new InvalidArgumentException("Pass {$platform} the name of its {$what}, letters, digits and hyphens only: a URL goes in the base URL.");
+        }
+
+        return $name;
+    }
+
+    /**
+     * A base URL of the caller's, trimmed, trailing slashes dropped. One with a query or a fragment is refused without
+     * being shown (a query can hold a key), since the API's path would go inside it.
+     */
+    protected static function root(string $url, string $platform): string
+    {
+        $url = rtrim(trim($url), '/');
+
+        if (strpbrk($url, '?#') !== false) {
+            throw new InvalidArgumentException("Pass {$platform} a base URL without a query or a fragment: the API's path goes at its end.");
+        }
+
+        return $url;
+    }
+
+    /**
+     * A model's ID as a segment of the path, `@` and `:` as they are, as the official SDK sends them. `.` and `..` lead to
+     * another endpoint, and so can one with a `;` after them or before anything else, since some servers drop a segment's
+     * `;` and what follows.
+     */
+    protected static function modelSegment(mixed $model, string $platform): string
+    {
+        $model = is_string($model) ? trim($model) : '';
+
+        if ($model === '') {
+            throw new InvalidArgumentException("A request to {$platform} needs its `model`.");
+        }
+
+        if (in_array(explode(';', $model, 2)[0], ['', '.', '..'], true)) {
+            throw new InvalidArgumentException("The model [{$model}] would send the request to {$platform} to another path.");
+        }
+
+        return str_replace(['%40', '%3A'], ['@', ':'], rawurlencode($model));
     }
 
     /**

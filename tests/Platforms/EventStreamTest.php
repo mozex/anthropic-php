@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use Anthropic\Exceptions\ApiTimeoutException;
 use Anthropic\Exceptions\ErrorException;
+use Anthropic\Exceptions\InternalServerException;
+use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Platforms\BedrockStream;
 use Anthropic\Platforms\EventStream;
@@ -116,9 +119,20 @@ test('a Bedrock exception ends the stream as the Messages API\'s error, its type
 })->with([
     // composed: Bedrock's exception frames
     'throttling' => [[['name' => ':message-type', 'type' => 7, 'value' => 'exception'], ['name' => ':exception-type', 'type' => 7, 'value' => 'throttlingException'], ['name' => ':content-type', 'type' => 7, 'value' => 'application/json']], '{"message":"Too many requests, please wait before trying again."}', RateLimitException::class, 'throttlingException: Too many requests'],
+    'unavailable' => [[['name' => ':message-type', 'type' => 7, 'value' => 'exception'], ['name' => ':exception-type', 'type' => 7, 'value' => 'serviceUnavailableException']], '{"message":"Bedrock is unable to process your request."}', OverloadedException::class, 'serviceUnavailableException: Bedrock is unable'],
+    'the model timed out' => [[['name' => ':message-type', 'type' => 7, 'value' => 'exception'], ['name' => ':exception-type', 'type' => 7, 'value' => 'modelTimeoutException']], '{"message":"Model has timed out."}', ApiTimeoutException::class, 'modelTimeoutException: Model has timed out.'],
+    'the model failed' => [[['name' => ':message-type', 'type' => 7, 'value' => 'exception'], ['name' => ':exception-type', 'type' => 7, 'value' => 'modelStreamErrorException']], '{"message":"The system encountered an unexpected error."}', InternalServerException::class, 'modelStreamErrorException: The system encountered'],
     'an unknown exception' => [[['name' => ':message-type', 'type' => 7, 'value' => 'exception'], ['name' => ':exception-type', 'type' => 7, 'value' => 'someNewException']], '{"message":"Something new."}', ErrorException::class, 'Something new.'],
     'an error frame' => [[['name' => ':message-type', 'type' => 7, 'value' => 'error'], ['name' => ':error-code', 'type' => 7, 'value' => 'InternalFailure'], ['name' => ':error-message', 'type' => 7, 'value' => 'The request failed.']], '', ErrorException::class, 'The request failed.'],
 ]);
+
+test('nothing after a Bedrock exception is read', function () {
+    $exception = eventStreamFrame([['name' => ':message-type', 'type' => 7, 'value' => 'exception'], ['name' => ':exception-type', 'type' => 7, 'value' => 'throttlingException']], '{"message":"Too many requests"}');
+    $after = bedrockEventStream("data: {\"type\": \"message_stop\"}\n");
+    $stream = new BedrockStream(Utils::streamFor($exception.$after));
+
+    expect($stream->getContents())->toBe("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"throttlingException: Too many requests\"}}\n\n");
+});
 
 test('reading nothing from a Bedrock stream reads nothing from its body', function () {
     $stream = new BedrockStream(FnStream::decorate(Utils::streamFor(''), ['read' => fn (int $length): string => throw new LogicException('read')]));

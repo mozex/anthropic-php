@@ -7,14 +7,17 @@ namespace Anthropic\Credentials;
 use Anthropic\Contracts\TokenProviderContract;
 use Anthropic\ValueObjects\AccessToken;
 use Psr\Http\Client\ClientInterface;
+use RuntimeException;
 use SensitiveParameter;
 use SensitiveParameterValue;
 
 /**
  * A `user_oauth` profile with a `client_id` (an interactive login): the access token from the profile's credentials
  * file while it has two minutes left, else a new one from `POST /v1/oauth/token` with the refresh token, both written
- * back to the file (a temporary file, mode 0600, synced and renamed into place). The file is read again on every call,
- * so a token another process refreshed is used, and the token the API just refused is never served again.
+ * back to the file (a temporary file, mode 0600, synced and renamed into place). A file that can't be written is never
+ * refreshed: the exchange spends the refresh token it holds, and the one that replaces it would be lost. The file is read
+ * again on every call, so a token another process refreshed is used, and the token the API just refused is never served
+ * again.
  *
  * @internal
  */
@@ -45,7 +48,7 @@ class RefreshToken implements TokenProviderContract
         private readonly string $clientId,
         #[SensitiveParameter] string $refreshToken,
         private readonly string $credentialsFile,
-        string $baseUrl = 'https://api.anthropic.com',
+        #[SensitiveParameter] string $baseUrl = 'https://api.anthropic.com',
         ?ClientInterface $httpClient = null,
     ) {
         $this->refreshToken = new SensitiveParameterValue($refreshToken);
@@ -55,7 +58,7 @@ class RefreshToken implements TokenProviderContract
 
     public function fetchToken(): AccessToken
     {
-        $token = $this->stored(Profiles::readJson($this->credentialsFile));
+        $token = $this->stored(ProfileFile::secret($this->credentialsFile));
 
         if ($token === null) {
             // another process running this client may be refreshing: one at a time, and its token is taken
@@ -66,7 +69,7 @@ class RefreshToken implements TokenProviderContract
                     flock($lock, LOCK_EX);
                 }
 
-                $stored = Profiles::readJson($this->credentialsFile);
+                $stored = ProfileFile::secret($this->credentialsFile);
                 $token = $this->stored($stored) ?? $this->refresh($stored);
             } finally {
                 if ($lock !== false) {
@@ -110,6 +113,11 @@ class RefreshToken implements TokenProviderContract
      */
     private function refresh(#[SensitiveParameter] array $stored): AccessToken
     {
+        // `persist()` replaces the file through its directory, or writes over it
+        if (! is_writable($this->credentialsFile) && ! is_writable(dirname($this->credentialsFile))) {
+            throw new RuntimeException("The login in {$this->credentialsFile} needs a new access token, and neither the file nor its directory can be written: a refresh would lose the login. Let this process write there, or keep the file fresh from one that can.");
+        }
+
         /** @var string $refreshToken */
         $refreshToken = $this->refreshToken->getValue();
 

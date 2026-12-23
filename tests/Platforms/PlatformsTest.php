@@ -2,11 +2,15 @@
 
 declare(strict_types=1);
 
+use Anthropic\Client;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Platforms\Aws;
+use Anthropic\Platforms\Bedrock;
+use Anthropic\Platforms\BedrockMantle;
 use Anthropic\Platforms\Foundry;
 use Anthropic\Platforms\GoogleCloud;
 use Anthropic\Platforms\Platform;
+use Anthropic\Platforms\Vertex;
 use Google\Auth\FetchAuthTokenInterface;
 use Google\Auth\ProjectIdProviderInterface;
 use GuzzleHttp\Middleware;
@@ -141,7 +145,7 @@ test('Claude Platform on AWS refuses an action URL before sending it, without re
     $client = platformClient(new Aws(apiKey: 'aws-key', workspaceId: 'wrkspc_01AbCdEf23GhIj', region: 'us-west-2'), $history, platformAnswer());
 
     expect(fn () => $client->userProfiles()->createActionUrl('uprof_011CZkZCu8hGbp5mYRQgUmz9', ['action' => ['type' => 'enroll_end_user']]))
-        ->toThrow(InvalidArgumentException::class, 'Claude Platform on AWS serves no user profile action URLs')
+        ->toThrow(InvalidArgumentException::class, 'Claude Platform on AWS serves no user profile action URLs: `userProfiles()->createEnrollmentUrl()` gives the customer\'s link there.')
         ->and($history)->toBe([])
         ->and(fn () => new Aws(apiKey: 'aws-key', region: 'us-west-2'))->toThrow(InvalidArgumentException::class, 'ANTHROPIC_AWS_WORKSPACE_ID')
         ->and(fn () => new Aws(workspaceId: 'wrkspc_01AbCdEf23GhIj', region: 'us-west-2', awsAccessKey: 'AKIDEXAMPLE'))->toThrow(InvalidArgumentException::class, 'both an AWS access key ID and its secret access key')
@@ -394,6 +398,102 @@ test('each platform reads its own environment variables', function () {
         ->and($foundryUrl->baseUri())->toBe('https://foundry-proxy.example.com/anthropic/v1')
         ->and($awsUrl->baseUri())->toBe('https://aws-proxy.example.com/v1')
         ->and($googleUrl->baseUri())->toBe('https://google-proxy.example.com/v1');
+});
+
+test('Claude Platform on AWS makes the enrollment link the verification portal page has there', function () {
+    $history = [];
+    $client = platformClient(new Aws(apiKey: 'aws-key', workspaceId: 'wrkspc_01AbCdEf23GhIj', region: 'us-west-2'), $history, new Response(200, ['Content-Type' => 'application/json'], userProfilesDocsExamples()['enrollment URL']));
+
+    $client->userProfiles()->createEnrollmentUrl('uprof_011CZkZCu8hGbp5mYRQgUmz9');
+
+    expect((string) sentRequest($history)->getUri())->toBe('https://aws-external-anthropic.us-west-2.api.aws/v1/user_profiles/uprof_011CZkZCu8hGbp5mYRQgUmz9/enrollment_url')
+        ->and(sentRequest($history)->getHeaderLine('anthropic-beta'))->toBe('user-profiles-2026-08-18');
+});
+
+test('Google Cloud sends every organization route to the organization\'s URL', function (Closure $call, string $path) {
+    $history = [];
+    $client = platformClient(new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', tokenProvider: fn (): string => 'google-token'), $history, new Response(200, ['Content-Type' => 'application/json'], '{}'));
+
+    $call($client);
+
+    expect((string) sentRequest($history)->getUri())->toBe("https://claude.googleapis.com/v1/projects/my-project-id/locations/global/claudeOrganization/invoke/v1/{$path}");
+})->with([
+    'organizations' => [fn (Client $client) => $client->request('GET', '/v1/organizations/me'), 'organizations/me'],
+    'one user profile' => [fn (Client $client) => $client->request('GET', '/v1/user_profiles/uprof_011CZkZCu8hGbp5mYRQgUmz9'), 'user_profiles/uprof_011CZkZCu8hGbp5mYRQgUmz9'],
+    'the Compliance API' => [fn (Client $client) => $client->request('GET', '/v1/compliance/activities'), 'compliance/activities'],
+]);
+
+test('a project or location the URL has to encode still routes', function () {
+    $history = [];
+    // composed: a domain-scoped project ID
+    $client = platformClient(new GoogleCloud(project: 'example.com:my-project', location: 'us east5', workspaceId: 'wrkspc_01AbCdEf23GhIj', tokenProvider: fn (): string => 'google-token'), $history, platformAnswer(), platformProfileList());
+
+    $client->messages()->create(platformMessage());
+    $client->userProfiles()->list();
+
+    expect((string) sentRequest($history)->getUri())->toBe('https://claude.googleapis.com/v1/projects/example.com%3Amy-project/locations/us%20east5/workspaces/wrkspc_01AbCdEf23GhIj/invoke/v1/messages')
+        ->and((string) sentRequest($history, 1)->getUri())->toBe('https://claude.googleapis.com/v1/projects/example.com%3Amy-project/locations/us%20east5/claudeOrganization/invoke/v1/user_profiles');
+});
+
+test('a resource or a region that isn\'t a name, and a base URL that ends in more than a path, are refused without being shown', function (Closure $build, string $message) {
+    try {
+        $build();
+        $exception = null;
+    } catch (InvalidArgumentException $exception) {
+    }
+
+    expect($exception?->getMessage())->toContain($message)
+        ->and($exception?->getMessage())->not->toContain('example.com');
+})->with([
+    'a URL as Foundry\'s resource' => [fn () => new Foundry(apiKey: 'azure-key', resource: 'https://example.com'), 'Pass Foundry the name of its resource'],
+    'a host as AWS\'s region' => [fn () => new Aws(apiKey: 'aws-key', workspaceId: 'wrkspc_01AbCdEf23GhIj', region: 'example.com/'), 'Pass Claude Platform on AWS the name of its region'],
+    'a host as Claude in Amazon Bedrock\'s region' => [fn () => new BedrockMantle(apiKey: 'bedrock-token', region: 'example.com/'), 'Pass Claude in Amazon Bedrock the name of its region'],
+    'a host as Bedrock\'s region' => [fn () => new Bedrock(apiKey: 'bedrock-token', region: 'example.com/'), 'Pass Claude on Amazon Bedrock the name of its region'],
+    'a host as Vertex\'s region' => [fn () => new Vertex(region: 'example.com/', project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token'), 'Pass Claude Models on Google Cloud (Google managed) the name of its region'],
+    'Foundry\'s base URL' => [fn () => new Foundry(apiKey: 'azure-key', baseUrl: 'https://proxy.example.com/anthropic?code=secret'), 'Pass Foundry a base URL without a query or a fragment'],
+    'AWS\'s base URL' => [fn () => new Aws(apiKey: 'aws-key', workspaceId: 'wrkspc_01AbCdEf23GhIj', baseUrl: 'https://proxy.example.com?code=secret'), 'Pass Claude Platform on AWS a base URL without'],
+    'Claude in Amazon Bedrock\'s base URL' => [fn () => new BedrockMantle(apiKey: 'bedrock-token', baseUrl: 'https://proxy.example.com#top'), 'Pass Claude in Amazon Bedrock a base URL without'],
+    'Bedrock\'s base URL' => [fn () => new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2', baseUrl: 'https://proxy.example.com?code=secret'), 'Pass Claude on Amazon Bedrock a base URL without'],
+    'Google Cloud\'s base URL' => [fn () => new GoogleCloud(baseUrl: 'https://proxy.example.com?code=secret', tokenProvider: fn (): string => 'google-token'), 'Pass Claude Models on Google Cloud a base URL without'],
+    'Vertex\'s base URL' => [fn () => new Vertex(region: 'global', project: 'MY_PROJECT_ID', baseUrl: 'https://proxy.example.com/v1?code=secret', tokenProvider: fn (): string => 'google-token'), 'Pass Claude Models on Google Cloud (Google managed) a base URL without'],
+]);
+
+test('a blank argument reads as not given, so its environment variable is taken', function () {
+    $google = fn (): string => 'google-token';
+    [$foundry, $aws, $mantle, $bedrock, $cloud, $vertex] = withPlatformEnvironment([
+        'ANTHROPIC_FOUNDRY_API_KEY' => 'azure-key',
+        'ANTHROPIC_FOUNDRY_RESOURCE' => 'example-resource',
+        'ANTHROPIC_AWS_API_KEY' => 'aws-key',
+        'ANTHROPIC_AWS_WORKSPACE_ID' => 'wrkspc_01AbCdEf23GhIj',
+        'AWS_BEARER_TOKEN_BEDROCK' => 'bedrock-token',
+        'AWS_DEFAULT_REGION' => 'us-west-2',
+        'ANTHROPIC_GOOGLE_CLOUD_PROJECT' => 'my-project-id',
+        'ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID' => 'wrkspc_01AbCdEf23GhIj',
+        'ANTHROPIC_GOOGLE_CLOUD_LOCATION' => 'us-east5',
+        'CLOUD_ML_REGION' => 'us',
+        'GOOGLE_CLOUD_PROJECT' => 'MY_PROJECT_ID',
+    ], fn (): array => [
+        Foundry::fromEnvironment('', ' '),
+        Aws::fromEnvironment('', '', ''),
+        BedrockMantle::fromEnvironment('', ''),
+        Bedrock::fromEnvironment('', ''),
+        GoogleCloud::fromEnvironment('', ' ', '', '', $google),
+        Vertex::fromEnvironment('', '', '', $google),
+    ]);
+    // a base URL alone, and a resource given beside one in the environment
+    $proxied = withPlatformEnvironment(['ANTHROPIC_AWS_API_KEY' => 'aws-key', 'ANTHROPIC_AWS_WORKSPACE_ID' => 'wrkspc_01AbCdEf23GhIj', 'ANTHROPIC_AWS_BASE_URL' => 'https://aws-proxy.example.com'], fn (): Aws => Aws::fromEnvironment(baseUrl: ''));
+    $given = withPlatformEnvironment(['ANTHROPIC_FOUNDRY_API_KEY' => 'azure-key', 'ANTHROPIC_FOUNDRY_BASE_URL' => 'https://foundry-proxy.example.com'], fn (): Foundry => Foundry::fromEnvironment('example-resource'));
+
+    expect($foundry->baseUri())->toBe('https://example-resource.services.ai.azure.com/anthropic/v1')
+        // AWS_DEFAULT_REGION without AWS_REGION
+        ->and($aws->baseUri())->toBe('https://aws-external-anthropic.us-west-2.api.aws/v1')
+        ->and($aws->headers()['anthropic-workspace-id'])->toBe('wrkspc_01AbCdEf23GhIj')
+        ->and($mantle->baseUri())->toBe('https://bedrock-mantle.us-west-2.api.aws/anthropic/v1')
+        ->and($bedrock->baseUri())->toBe('https://bedrock-runtime.us-west-2.amazonaws.com')
+        ->and($cloud->baseUri())->toBe('https://claude.googleapis.com/v1/projects/my-project-id/locations/us-east5/workspaces/wrkspc_01AbCdEf23GhIj/invoke/v1')
+        ->and($vertex->baseUri())->toBe('https://aiplatform.us.rep.googleapis.com/v1')
+        ->and($proxied->baseUri())->toBe('https://aws-proxy.example.com/v1')
+        ->and($given->baseUri())->toBe('https://example-resource.services.ai.azure.com/anthropic/v1');
 });
 
 test('without google/auth installed, Google Cloud asks for it or a token provider', function () {

@@ -20,7 +20,7 @@ class CredentialsFileToken implements TokenProviderContract
 
     public function fetchToken(): AccessToken
     {
-        $data = Profiles::readJson($this->path);
+        $data = ProfileFile::secret($this->path);
         $token = $data['access_token'] ?? null;
 
         if (! is_string($token) || $token === '') {

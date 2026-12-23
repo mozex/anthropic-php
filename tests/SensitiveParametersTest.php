@@ -8,18 +8,6 @@ use Anthropic\Factory;
 use Anthropic\ValueObjects\Transporter\Headers;
 
 /**
- * Whether the value, or any array inside it, holds the text.
- */
-function traceHolds(mixed $value, string $text): bool
-{
-    if (is_string($value)) {
-        return str_contains($value, $text);
-    }
-
-    return is_array($value) && array_filter($value, fn (mixed $item): bool => traceHolds($item, $text)) !== [];
-}
-
-/**
  * The frames of what the call throws, from the named method in: the ones above it are the caller's, this test's
  * closure among them. Arguments are kept for the call, as error trackers keep them.
  *

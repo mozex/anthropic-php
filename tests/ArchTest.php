@@ -72,10 +72,12 @@ arch('platforms')->expect('Anthropic\Platforms')->toOnlyUse([
     'Anthropic\Responses\Concerns\ReadsReadyBytes',
     // GoogleAuth only: the suggested google/auth
     'Google\Auth',
-    // a 401 resent with a fresh Google token, and a token endpoint out of reach (GoogleAuth)
+    // a 401 resent with a fresh Google token, and Guzzle's failures at the token endpoint made this client's (GoogleAuth)
     'Anthropic\Credentials\Unauthorized',
     'Anthropic\Exceptions\ConnectionException',
+    'Anthropic\Exceptions\OAuthException',
     'GuzzleHttp\Exception\ConnectException',
+    'GuzzleHttp\Exception\RequestException',
     // AwsSigner only: the suggested aws/aws-sdk-php (class by class, since the whole namespace takes a minute to read), its
     // promise, and the trace headers it leaves unsigned
     'Aws\Configuration\ConfigurationResolver',
@@ -92,6 +94,7 @@ arch('credentials')->expect('Anthropic\Credentials')->toOnlyUse([
     'Anthropic\Environment',
     'Anthropic\Exceptions\InvalidArgumentException',
     'Anthropic\Exceptions\OAuthException',
+    'Anthropic\Exceptions\UnsafeFileException',
     'Anthropic\ValueObjects\AccessToken',
     'Http\Discovery\Psr17Factory',
     'Http\Discovery\Psr18ClientDiscovery',
@@ -107,8 +110,8 @@ arch('schemas')->expect('Anthropic\Schema')->toOnlyUse([
     'Anthropic\Exceptions\InvalidArgumentException',
 ]);
 
-test('the schemas need no mbstring, which the package doesn\'t require', function () {
-    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__).'/src/Schema', FilesystemIterator::SKIP_DOTS)) as $file) {
+test('nothing needs mbstring, which the package doesn\'t require', function () {
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__).'/src', FilesystemIterator::SKIP_DOTS)) as $file) {
         expect(preg_match('/\bmb_\w+\(/', (string) file_get_contents((string) $file)))->toBe(0, "{$file} calls an mb_ function");
     }
 });

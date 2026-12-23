@@ -73,6 +73,15 @@ test('one matching signature among several is enough, and others are skipped', f
         ->and(fn () => $webhook->verify(webhookSessionEvent(), [...$headers, 'webhook-signature' => 'v1,']))->toThrow(WebhookException::class, 'No webhook signature matches');
 });
 
+test('the first of a header sent several times is the one read', function () {
+    $webhook = new Webhook(WEBHOOK_KEY);
+    $headers = $webhook->headers(webhookSessionEvent());
+
+    $webhook->verify(webhookSessionEvent(), [...$headers, 'webhook-id' => [$headers['webhook-id'], 'whe_other']]);
+
+    expect(fn () => $webhook->verify(webhookSessionEvent(), [...$headers, 'webhook-id' => ['whe_other', $headers['webhook-id']]]))->toThrow(WebhookException::class, 'No webhook signature matches');
+});
+
 test('a delivery is refused when anything signed differs, a header is missing, or its time is out of the tolerance', function (Closure $tamper, string $message) {
     $webhook = new Webhook(WEBHOOK_KEY);
 
@@ -85,6 +94,7 @@ test('a delivery is refused when anything signed differs, a header is missing, o
     'no timestamp' => [fn (Webhook $webhook) => [webhookSessionEvent(), array_diff_key($webhook->headers(webhookSessionEvent()), ['webhook-timestamp' => true])], 'carries the webhook-id'],
     'no signature' => [fn (Webhook $webhook) => [webhookSessionEvent(), [...$webhook->headers(webhookSessionEvent()), 'webhook-signature' => ' ']], 'carries the webhook-id'],
     'a timestamp that isn\'t one' => [fn (Webhook $webhook) => [webhookSessionEvent(), [...$webhook->headers(webhookSessionEvent()), 'webhook-timestamp' => 'hello']], 'a Unix timestamp'],
+    'a timestamp with a leading zero' => [fn (Webhook $webhook) => [webhookSessionEvent(), [...$webhook->headers(webhookSessionEvent()), 'webhook-timestamp' => '0'.time()]], 'a Unix timestamp'],
     'a timestamp with more after it' => [fn (Webhook $webhook) => [webhookSessionEvent(), [...$webhook->headers(webhookSessionEvent()), 'webhook-timestamp' => time().'abc']], 'a Unix timestamp'],
     // ten seconds past the window, so a clock ticking between signing and verifying can't bring it back in
     'too old' => [fn (Webhook $webhook) => [webhookSessionEvent(), $webhook->headers(webhookSessionEvent(), timestamp: time() - 310)], 'too old'],

@@ -60,13 +60,14 @@ test('profiles are listed by enforcement status, walked past an empty page that 
     // composed: a filtered page the service cut short, then the docs' page as the last
     $empty = '{"data":[],"next_page":"page_MjAyNS0wNS0xNFQwMDowMDowMFo="}';
     $last = json_encode([...json_decode(userProfilesDocsExamples()['profile list'], true), 'next_page' => null]);
-    $client = historyClient($history, $empty, $last, userProfilesDocsExamples()['profile'], userProfilesDocsExamples()['profile'], userProfilesDocsExamples()['deleted profile']);
+    $client = historyClient($history, $empty, $last, userProfilesDocsExamples()['profile'], userProfilesDocsExamples()['profile'], userProfilesDocsExamples()['deleted profile'], userProfilesDocsExamples()['profile']);
 
     $walked = iterator_to_array($client->userProfiles()->iterate(['enforcement_status' => ['restricted', 'banned']]), false);
     $profile = $client->userProfiles()->retrieve('uprof_011CZkZCu8hGbp5mYRQgUmz9');
     // the guide's update, with a metadata key removed
     $client->userProfiles()->update('uprof_011CZkZCu8hGbp5mYRQgUmz9', ['external_user_details' => ['account_status' => 'suspended'], 'metadata' => ['plan' => '']]);
     $deleted = $client->userProfiles()->delete('uprof_011CZkZCu8hGbp5mYRQgUmz9');
+    $client->userProfiles()->update('uprof_011CZkZCu8hGbp5mYRQgUmz9', ['external_user_details' => []]);
 
     expect($walked)->toHaveCount(1)
         ->and(sentRequest($history)->getUri()->getQuery())->toBe('enforcement_status%5B%5D=restricted&enforcement_status%5B%5D=banned')
@@ -76,6 +77,7 @@ test('profiles are listed by enforcement status, walked past an empty page that 
         ->and(sentRequest($history, 3)->getMethod())->toBe('POST')
         ->and(sentRequest($history, 3)->getUri()->getPath())->toBe('/v1/user_profiles/uprof_011CZkZCu8hGbp5mYRQgUmz9')
         ->and((string) sentRequest($history, 3)->getBody())->toBe('{"external_user_details":{"account_status":"suspended"},"metadata":{"plan":""}}')
+        ->and((string) sentRequest($history, 5)->getBody())->toBe('{"external_user_details":{}}')
         ->and($deleted)->toBeInstanceOf(DeletedUserProfileResponse::class)
         ->type->toBe('user_profile_deleted')
         ->and(sentRequest($history, 4)->getMethod())->toBe('DELETE');

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Anthropic\Platforms;
 
 use Anthropic\Credentials\Unauthorized;
-use Anthropic\Environment;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Closure;
 use Psr\Http\Message\RequestInterface;
@@ -83,10 +82,10 @@ class Vertex extends Platform
             throw new InvalidArgumentException('Pass Claude Models on Google Cloud (Google managed) its project, or set GOOGLE_CLOUD_PROJECT.');
         }
 
-        $this->baseUri = self::filled($baseUrl) ? self::absoluteUrl($baseUrl) : match ($region) {
+        $this->baseUri = self::filled($baseUrl) ? self::absoluteUrl(self::root($baseUrl, 'Claude Models on Google Cloud (Google managed)')) : match ($region) {
             'global' => 'https://aiplatform.googleapis.com/v1',
             'us', 'eu' => "https://aiplatform.{$region}.rep.googleapis.com/v1",
-            default => "https://{$region}-aiplatform.googleapis.com/v1",
+            default => 'https://'.self::hostPart($region, 'Claude Models on Google Cloud (Google managed)', 'region').'-aiplatform.googleapis.com/v1',
         };
         $this->models = 'projects/'.rawurlencode($project).'/locations/'.rawurlencode($region).'/publishers/anthropic/models';
     }
@@ -105,9 +104,9 @@ class Vertex extends Platform
         ?object $credentials = null,
     ): self {
         return new self(
-            region: $region ?? Environment::get('CLOUD_ML_REGION'),
-            project: $project ?? Environment::get('GOOGLE_CLOUD_PROJECT') ?? Environment::get('GCLOUD_PROJECT') ?? Environment::get('GOOGLE_CLOUD_PROJECT_ID'),
-            baseUrl: $baseUrl ?? Environment::get('ANTHROPIC_VERTEX_BASE_URL'),
+            region: self::given($region, 'CLOUD_ML_REGION'),
+            project: self::given($project, 'GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT_ID'),
+            baseUrl: self::given($baseUrl, 'ANTHROPIC_VERTEX_BASE_URL'),
             tokenProvider: $tokenProvider,
             credentials: $credentials,
         );
@@ -175,15 +174,8 @@ class Vertex extends Platform
             // token counting names its model in the body, as the official SDK sends it
             $path = "{$models}/count-tokens:rawPredict";
         } else {
-            $model = $body->model ?? null;
-
-            if (! is_string($model) || trim($model) === '') {
-                throw new InvalidArgumentException('A request to Claude Models on Google Cloud (Google managed) needs its `model`.');
-            }
-
+            $model = self::modelSegment($body->model ?? null, 'Claude Models on Google Cloud (Google managed)');
             unset($body->model);
-            // `@` and `:` stay as they are in a model ID (`claude-opus-4-1@20250805`), as the official SDK sends them
-            $model = str_replace(['%40', '%3A'], ['@', ':'], rawurlencode(trim($model)));
             // any truthy `stream`, as Bedrock reads it
             $path = "{$models}/{$model}:".((bool) ($body->stream ?? false) ? 'streamRawPredict' : 'rawPredict');
         }

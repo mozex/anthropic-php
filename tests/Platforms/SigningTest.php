@@ -10,6 +10,12 @@ use Anthropic\Platforms\BedrockMantle;
 use Anthropic\Platforms\Platform;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use OpenTelemetry\API\Instrumentation\Configurator;
+use OpenTelemetry\Context\Context;
+use OpenTelemetry\Context\ContextInterface;
+use OpenTelemetry\Context\Propagation\PropagationGetterInterface;
+use OpenTelemetry\Context\Propagation\PropagationSetterInterface;
+use OpenTelemetry\Context\Propagation\TextMapPropagatorInterface;
 use Psr\Http\Message\RequestInterface;
 
 // AWS's Signature Version 4 test suite's post-vanilla case (credentials, time, region and service as it gives them)
@@ -106,6 +112,81 @@ test('without keys, a profile or the AWS SDK\'s default chain gives the credenti
 
     expect(sentRequest($history)->getHeaderLine('Authorization'))->toContain('Credential=AKIDPROFILE/')
         ->and(sentRequest($history, 1)->getHeaderLine('Authorization'))->toContain('Credential=AKIDENVIRONMENT/');
+});
+
+test('an SSO profile signs with the role AWS\'s portal gives it', function () {
+    $home = sys_get_temp_dir().'/anthropic-sso-'.bin2hex(random_bytes(4));
+    $startUrl = 'https://example.awsapps.com/start';
+    $token = "{$home}/.aws/sso/cache/".sha1($startUrl).'.json';
+    mkdir(dirname($token), recursive: true);
+    // composed: a profile and a cached login as `aws sso login` leaves them, and the portal's answer
+    file_put_contents("{$home}/.aws/config", "[profile sso]\nsso_start_url = {$startUrl}\nsso_region = us-east-1\nsso_account_id = 123456789012\nsso_role_name = Claude\nregion = us-east-1\n");
+    file_put_contents($token, json_encode(['accessToken' => 'sso-token', 'expiresAt' => gmdate('Y-m-d\TH:i:s\Z', time() + 3600)]));
+    file_put_contents("{$home}/portal.php", <<<'PHP'
+        <?php
+        $server = stream_socket_server('tcp://127.0.0.1:0');
+        echo stream_socket_get_name($server, false), "\n";
+        $connection = stream_socket_accept($server, 20);
+        while (! in_array(fgets($connection), ["\r\n", false], true));
+        $body = json_encode(['roleCredentials' => ['accessKeyId' => 'AKIDSSO', 'secretAccessKey' => 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY', 'sessionToken' => 'sso-session', 'expiration' => (time() + 3600) * 1000]]);
+        fwrite($connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ".strlen($body)."\r\nConnection: close\r\n\r\n".$body);
+        fclose($connection);
+        PHP);
+    $portal = proc_open([PHP_BINARY, "{$home}/portal.php"], [1 => ['pipe', 'w']], $pipes);
+    $history = [];
+
+    try {
+        $address = trim((string) fgets($pipes[1]));
+        withPlatformEnvironment(['HOME' => $home, 'AWS_CONFIG_FILE' => "{$home}/.aws/config", 'AWS_ENDPOINT_URL_SSO' => "http://{$address}"], function () use (&$history) {
+            platformClient(new BedrockMantle(region: 'us-east-1', awsProfile: 'sso'), $history, platformAnswer())->messages()->create(platformMessage('anthropic.claude-opus-5-5'));
+        });
+    } finally {
+        fclose($pipes[1]);
+        proc_terminate($portal);
+        proc_close($portal);
+        array_map(unlink(...), [$token, "{$home}/.aws/config", "{$home}/portal.php"]);
+        array_map(rmdir(...), ["{$home}/.aws/sso/cache", "{$home}/.aws/sso", "{$home}/.aws", $home]);
+    }
+
+    expect(sentRequest($history)->getHeaderLine('Authorization'))->toContain('Credential=AKIDSSO/')
+        ->and(sentRequest($history)->getHeaderLine('X-Amz-Security-Token'))->toBe('sso-session');
+});
+
+test('the headers of the propagator the app registered are left unsigned too', function () {
+    $history = [];
+    // composed: a B3 propagator's single header
+    $propagator = new class implements TextMapPropagatorInterface
+    {
+        public function fields(): array
+        {
+            return ['b3'];
+        }
+
+        public function inject(mixed &$carrier, ?PropagationSetterInterface $setter = null, ?ContextInterface $context = null): void {}
+
+        public function extract($carrier, ?PropagationGetterInterface $getter = null, ?ContextInterface $context = null): ContextInterface
+        {
+            return $context ?? Context::getCurrent();
+        }
+    };
+    $client = Anthropic::factory()
+        ->withPlatform(new BedrockMantle(region: 'us-east-1', awsAccessKey: 'AKIDEXAMPLE', awsSecretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY'))
+        ->withHttpHeader('b3', '80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1')
+        ->withHttpHeader('x-kept', 'signed')
+        ->withHttpClient(platformHttp($history, platformAnswer()))
+        ->make();
+    $scope = Configurator::create()->withPropagator($propagator)->activate();
+
+    try {
+        $client->messages()->create(platformMessage('anthropic.claude-opus-5-5'));
+    } finally {
+        $scope->detach();
+    }
+
+    preg_match('/SignedHeaders=([^,]+)/', sentRequest($history)->getHeaderLine('Authorization'), $signed);
+
+    expect(explode(';', $signed[1] ?? ''))->toContain('x-kept')->not->toContain('b3')
+        ->and(sentRequest($history)->getHeaderLine('b3'))->toBe('80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1');
 });
 
 test('without aws/aws-sdk-php installed, a key still goes and a stream still decodes, and signing asks for the package', function () {

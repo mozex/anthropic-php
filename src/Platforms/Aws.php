@@ -17,7 +17,7 @@ use SensitiveParameter;
  * service `aws-external-anthropic`, through the suggested `aws/aws-sdk-php`: the given keys, a profile, or the SDK's
  * default chain), and the workspace every request names (`anthropic-workspace-id`; a request's own, from
  * `withOptions()`, wins). Responses carry AWS's `x-amzn-requestid` beside Anthropic's `request-id`. The gateway serves
- * no user profile action URLs, so a request for one is refused before it's sent.
+ * no user profile action URLs, so a request for one is refused before it's sent: `createEnrollmentUrl()` gives the link.
  */
 class Aws extends Platform
 {
@@ -40,9 +40,9 @@ class Aws extends Platform
         }
 
         if (self::filled($baseUrl)) {
-            $this->baseUri = rtrim(trim($baseUrl), '/').'/v1';
+            $this->baseUri = self::root($baseUrl, 'Claude Platform on AWS').'/v1';
         } elseif (self::filled($region)) {
-            $this->baseUri = 'https://aws-external-anthropic.'.trim($region).'.api.aws/v1';
+            $this->baseUri = 'https://aws-external-anthropic.'.self::hostPart($region, 'Claude Platform on AWS', 'region').'.api.aws/v1';
         } else {
             throw new InvalidArgumentException('Pass Claude Platform on AWS its region or a base URL, or set AWS_REGION.');
         }
@@ -59,9 +59,9 @@ class Aws extends Platform
     {
         return new self(
             apiKey: Environment::get('ANTHROPIC_AWS_API_KEY'),
-            workspaceId: $workspaceId ?? Environment::get('ANTHROPIC_AWS_WORKSPACE_ID'),
-            region: $region ?? Environment::get('AWS_REGION') ?? Environment::get('AWS_DEFAULT_REGION'),
-            baseUrl: $baseUrl ?? Environment::get('ANTHROPIC_AWS_BASE_URL'),
+            workspaceId: self::given($workspaceId, 'ANTHROPIC_AWS_WORKSPACE_ID'),
+            region: self::given($region, 'AWS_REGION', 'AWS_DEFAULT_REGION'),
+            baseUrl: self::given($baseUrl, 'ANTHROPIC_AWS_BASE_URL'),
         );
     }
 
@@ -87,7 +87,7 @@ class Aws extends Platform
 
         return function (RequestInterface $request, Closure $next) use ($signer): ResponseInterface {
             if (preg_match('#/v1/user_profiles/[^/]+/action_urls$#', $request->getUri()->getPath()) === 1) {
-                throw new InvalidArgumentException('Claude Platform on AWS serves no user profile action URLs: create them with a client of the Claude API.');
+                throw new InvalidArgumentException('Claude Platform on AWS serves no user profile action URLs: `userProfiles()->createEnrollmentUrl()` gives the customer\'s link there.');
             }
 
             // the key goes as a bearer token, or the signature takes `Authorization`, so a request's own `x-api-key`

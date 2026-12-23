@@ -6,18 +6,24 @@ namespace Anthropic\Platforms;
 
 use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Exceptions\OAuthException;
+use Closure;
 use Google\Auth\ApplicationDefaultCredentials;
 use Google\Auth\FetchAuthTokenInterface;
 use Google\Auth\ProjectIdProviderInterface;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
+use Http\Discovery\Psr17Factory;
 use RuntimeException;
 use SensitiveParameter;
 use Throwable;
 
 /**
  * The suggested `google/auth` package's part: the given credentials or the application default ones (scope
- * `cloud-platform`), each token kept until five minutes before it expires. Every reference to the package is here, so
- * `GoogleCloud` loads without it when a token provider is given.
+ * `cloud-platform`), each token kept until five minutes before it expires, and until its last 30 seconds while another
+ * can't be had, asked for again every 10 seconds, as `TokenCache` does. Guzzle's exceptions never leave here: the request
+ * they hold carries a refresh token or a signed assertion. Every reference to the package is here, so `GoogleCloud` loads
+ * without it when a token provider is given.
  *
  * @internal
  */
@@ -27,11 +33,20 @@ class GoogleAuth
 
     private const REFRESH_SECONDS = 300;
 
+    private const MANDATORY_SECONDS = 30;
+
+    private const RETRY_SECONDS = 10;
+
     private ?FetchAuthTokenInterface $credentials;
 
     private ?string $token = null;
 
     private ?int $expiresAt = null;
+
+    /**
+     * No fetch before this time while the kept token still works, after one failed.
+     */
+    private int $retryAt = 0;
 
     public function __construct(?object $credentials = null)
     {
@@ -47,21 +62,71 @@ class GoogleAuth
     }
 
     /**
-     * An access token, fetched again when none is kept or it expires within five minutes.
+     * An access token, fetched again when none is kept or it expires within five minutes; the kept one while that fails,
+     * until its last 30 seconds.
      */
     public function token(): string
     {
-        if ($this->token !== null && ($this->expiresAt === null || $this->expiresAt > time() + self::REFRESH_SECONDS)) {
-            return $this->token;
+        $kept = $this->token;
+        $left = $this->expiresAt === null ? PHP_INT_MAX : $this->expiresAt - time();
+
+        if ($kept !== null && ($left > self::REFRESH_SECONDS || ($left > self::MANDATORY_SECONDS && time() < $this->retryAt))) {
+            return $kept;
         }
 
         try {
-            $fetched = $this->credentials()->fetchAuthToken();
-        } catch (ConnectException $exception) {
-            // unreachable token endpoint or metadata server: the client's retries take it up
-            throw new ConnectionException($exception);
+            return $this->fetch();
+        } catch (Throwable $exception) {
+            if ($kept === null || $left <= self::MANDATORY_SECONDS) {
+                throw $exception;
+            }
+
+            $this->retryAt = time() + self::RETRY_SECONDS;
+
+            return $kept;
+        }
+    }
+
+    /**
+     * Fetches another token after the API refused the one given, and says whether there's one; the refused one stays
+     * when the fetch fails, since a 401 isn't always about the token.
+     *
+     * @throws ConnectionException when the token endpoint is out of reach, which the client's retries take up
+     * @throws OAuthException when it says to try later
+     */
+    public function renew(#[SensitiveParameter] string $refused): bool
+    {
+        if ($this->token !== null && $this->token !== $refused) {
+            return true;
         }
 
+        try {
+            return $this->fetch() !== $refused;
+        } catch (Throwable $exception) {
+            $later = $exception instanceof ConnectionException
+                || ($exception instanceof OAuthException && ($exception->statusCode === 429 || $exception->statusCode >= 500));
+
+            return $later ? throw $exception : false;
+        }
+    }
+
+    /**
+     * The credentials' project, when they name one.
+     */
+    public function projectId(): ?string
+    {
+        $credentials = $this->credentials();
+        $project = $credentials instanceof ProjectIdProviderInterface ? self::guarded(fn (): mixed => $credentials->getProjectId()) : null;
+
+        return is_string($project) && $project !== '' ? $project : null;
+    }
+
+    /**
+     * Another access token, kept.
+     */
+    private function fetch(): string
+    {
+        $fetched = self::guarded(fn (): array => $this->credentials()->fetchAuthToken());
         $token = $fetched['access_token'] ?? null;
 
         if (! is_string($token) || $token === '') {
@@ -82,43 +147,35 @@ class GoogleAuth
         return $token;
     }
 
-    /**
-     * Fetches another token after the API refused the one given, and says whether there's one; the refused one stays
-     * when the fetch fails, since a 401 isn't always about the token.
-     *
-     * @throws ConnectionException when the token endpoint is out of reach, which the client's retries take up
-     */
-    public function renew(#[SensitiveParameter] string $refused): bool
-    {
-        if ($this->token !== null && $this->token !== $refused) {
-            return true;
-        }
-
-        $kept = [$this->token, $this->expiresAt];
-        [$this->token, $this->expiresAt] = [null, null];
-
-        try {
-            return $this->token() !== $refused;
-        } catch (Throwable $exception) {
-            [$this->token, $this->expiresAt] = $kept;
-
-            return $exception instanceof ConnectionException ? throw $exception : false;
-        }
-    }
-
-    /**
-     * The credentials' project, when they name one.
-     */
-    public function projectId(): ?string
-    {
-        $credentials = $this->credentials();
-        $project = $credentials instanceof ProjectIdProviderInterface ? $credentials->getProjectId() : null;
-
-        return is_string($project) && $project !== '' ? $project : null;
-    }
-
     private function credentials(): FetchAuthTokenInterface
     {
         return $this->credentials ??= ApplicationDefaultCredentials::getCredentials(self::SCOPE);
+    }
+
+    /**
+     * What the package answers, Guzzle's exceptions turned into this client's, neither chained: a refusal is an
+     * `OAuthException` with its status, and no answer a `ConnectionException`, which the client's retries take up, its
+     * request without its headers and body.
+     *
+     * @template TResult
+     *
+     * @param  Closure(): TResult  $call
+     * @return TResult
+     */
+    private static function guarded(Closure $call): mixed
+    {
+        try {
+            return $call();
+        } catch (ConnectException|RequestException $exception) {
+            $response = $exception instanceof RequestException ? $exception->getResponse() : null;
+
+            if ($response !== null) {
+                throw new OAuthException($response->getStatusCode(), 'Google gave no access token: '.$exception->getMessage());
+            }
+
+            $request = $exception->getRequest();
+
+            throw new ConnectionException(new ConnectException($exception->getMessage(), (new Psr17Factory)->createRequest($request->getMethod(), $request->getUri()->withUserInfo(''))));
+        }
     }
 }

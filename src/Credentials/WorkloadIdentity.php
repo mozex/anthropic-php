@@ -26,7 +26,7 @@ class WorkloadIdentity implements TokenProviderContract
     private const BETA = 'oauth-2025-04-20,oidc-federation-2026-04-01';
 
     /**
-     * @var Closure(): string
+     * @var Closure(): mixed
      */
     private readonly Closure $identityToken;
 
@@ -43,10 +43,10 @@ class WorkloadIdentity implements TokenProviderContract
         #[SensitiveParameter] ?string $identityToken = null,
         ?Closure $identityTokenProvider = null,
         private readonly ?string $workspaceId = null,
-        string $baseUrl = 'https://api.anthropic.com',
+        #[SensitiveParameter] string $baseUrl = 'https://api.anthropic.com',
         ?ClientInterface $httpClient = null,
     ) {
-        $sources = array_filter([$identityTokenFile, $identityToken, $identityTokenProvider], fn (mixed $source): bool => $source !== null && $source !== '');
+        $sources = array_filter([$identityTokenFile, $identityToken, $identityTokenProvider], fn (Closure|string|null $source): bool => is_string($source) ? trim($source) !== '' : $source !== null);
 
         if (count($sources) !== 1) {
             throw new InvalidArgumentException('Pass workload identity federation one identity token: a file, the token, or a provider.');
@@ -58,7 +58,7 @@ class WorkloadIdentity implements TokenProviderContract
 
         $this->identityToken = match (true) {
             $identityTokenProvider !== null => $identityTokenProvider,
-            $identityTokenFile !== null && $identityTokenFile !== '' => self::fromFile($identityTokenFile),
+            $identityTokenFile !== null && trim($identityTokenFile) !== '' => self::fromFile($identityTokenFile),
             default => self::literal((string) $identityToken),
         };
         $this->endpoint = new TokenEndpoint($baseUrl, $httpClient);
@@ -66,9 +66,16 @@ class WorkloadIdentity implements TokenProviderContract
 
     public function fetchToken(): AccessToken
     {
+        $identityToken = ($this->identityToken)();
+
+        // sent, it would only be refused, the federation rule taking the blame
+        if (! is_string($identityToken) || trim($identityToken) === '') {
+            throw new InvalidArgumentException('The identity token provider gave no token.');
+        }
+
         $body = [
             'grant_type' => self::GRANT_TYPE,
-            'assertion' => ($this->identityToken)(),
+            'assertion' => trim($identityToken),
             'federation_rule_id' => $this->federationRuleId,
             'organization_id' => $this->organizationId,
         ];
@@ -119,7 +126,11 @@ class WorkloadIdentity implements TokenProviderContract
                 throw new RuntimeException("Failed to read the identity token from {$path}.");
             }
 
-            return trim($token);
+            if (trim($token) === '') {
+                throw new RuntimeException("The identity token file {$path} is empty.");
+            }
+
+            return $token;
         };
     }
 

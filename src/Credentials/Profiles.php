@@ -45,7 +45,7 @@ class Profiles
             throw new InvalidArgumentException("The profile name {$profile} isn't one: it can't hold a path.");
         }
 
-        $config = self::readJson($directory.DIRECTORY_SEPARATOR.'configs'.DIRECTORY_SEPARATOR."{$profile}.json");
+        $config = ProfileFile::config($directory.DIRECTORY_SEPARATOR.'configs'.DIRECTORY_SEPARATOR."{$profile}.json");
         $authentication = $config['authentication'] ?? null;
 
         if (! is_array($authentication)) {
@@ -76,20 +76,6 @@ class Profiles
     }
 
     /**
-     * The JSON object in a file, or an empty array when it's missing or isn't one.
-     *
-     * @return array<array-key, mixed>
-     */
-    public static function readJson(string $path): array
-    {
-        // a missing file is the usual case (no profile), so it's looked for rather than read and warned about
-        $contents = is_file($path) ? @file_get_contents($path) : false;
-        $data = $contents === false ? null : json_decode($contents, true);
-
-        return is_array($data) ? $data : [];
-    }
-
-    /**
      * A credentials file's `expires_at`, when it's a positive Unix time.
      *
      * @param  array<array-key, mixed>  $data
@@ -105,7 +91,7 @@ class Profiles
      * @param  array<array-key, mixed>  $authentication
      * @param  Closure(string): ?string  $field
      */
-    private static function federation(#[SensitiveParameter] array $authentication, Closure $field, string $endpoint, ?ClientInterface $httpClient): ?TokenProviderContract
+    private static function federation(#[SensitiveParameter] array $authentication, Closure $field, #[SensitiveParameter] string $endpoint, ?ClientInterface $httpClient): ?TokenProviderContract
     {
         $rule = $field('federation_rule_id');
         $organization = $field('organization_id');
@@ -140,9 +126,9 @@ class Profiles
     /**
      * @param  array<array-key, mixed>  $authentication
      */
-    private static function userOAuth(array $authentication, string $credentialsFile, string $endpoint, ?ClientInterface $httpClient): ?TokenProviderContract
+    private static function userOAuth(array $authentication, string $credentialsFile, #[SensitiveParameter] string $endpoint, ?ClientInterface $httpClient): ?TokenProviderContract
     {
-        $stored = self::readJson($credentialsFile);
+        $stored = ProfileFile::secret($credentialsFile);
 
         if ($stored === []) {
             return null;
@@ -182,8 +168,7 @@ class Profiles
 
     private static function activeProfile(string $directory): string
     {
-        $path = $directory.DIRECTORY_SEPARATOR.'active_config';
-        $active = is_file($path) ? trim((string) @file_get_contents($path)) : '';
+        $active = trim(ProfileFile::configText($directory.DIRECTORY_SEPARATOR.'active_config'));
 
         return $active === '' ? 'default' : $active;
     }

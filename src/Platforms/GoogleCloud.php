@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Anthropic\Platforms;
 
 use Anthropic\Credentials\Unauthorized;
-use Anthropic\Environment;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Closure;
 use Psr\Http\Message\RequestInterface;
@@ -14,8 +13,8 @@ use Psr\Http\Message\ResponseInterface;
 /**
  * Claude Models on Google Cloud (Anthropic managed): a workspace's requests go to
  * `https://claude.googleapis.com/v1/projects/{project}/locations/{location}/workspaces/{workspace}/invoke/v1`, the
- * organization's (`organizations/...`, `user_profiles`) to `.../claudeOrganization/invoke/v1`, and a base URL of your
- * own takes every route. Each request carries a Google access token (`Authorization: Bearer`), from the token
+ * organization's (`organizations/...`, `compliance/...`, `user_profiles`) to `.../claudeOrganization/invoke/v1`, and a
+ * base URL of your own takes every route. Each request carries a Google access token (`Authorization: Bearer`), from the token
  * provider or, through the suggested `google/auth`, the given credentials or the application default ones; never an
  * API key, nor the `anthropic-workspace-id` header, since the workspace is in the URL (a request's own workspace, from
  * `withOptions()`, picks its route).
@@ -25,7 +24,7 @@ class GoogleCloud extends Platform
     /**
      * The organization's routes, below the API root.
      */
-    private const ORGANIZATION_ROUTES = '#^(?:organizations/|user_profiles(?:/|$))#';
+    private const ORGANIZATION_ROUTES = '#^(?:organizations/|compliance/|user_profiles(?:/|$))#';
 
     private readonly string $baseUri;
 
@@ -71,7 +70,7 @@ class GoogleCloud extends Platform
         $this->auth = $auth;
 
         if (self::filled($baseUrl)) {
-            $this->baseUri = rtrim(trim($baseUrl), '/').'/v1';
+            $this->baseUri = self::root($baseUrl, 'Claude Models on Google Cloud').'/v1';
             $this->locationUri = null;
 
             return;
@@ -83,7 +82,7 @@ class GoogleCloud extends Platform
             throw new InvalidArgumentException('Pass Claude Models on Google Cloud its project, or set ANTHROPIC_GOOGLE_CLOUD_PROJECT.');
         }
 
-        $this->locationUri = "https://claude.googleapis.com/v1/projects/{$project}/locations/".(self::filled($location) ? trim($location) : 'global');
+        $this->locationUri = 'https://claude.googleapis.com/v1/projects/'.rawurlencode($project).'/locations/'.rawurlencode(self::filled($location) ? trim($location) : 'global');
         $this->baseUri = self::routeUri($this->locationUri, self::filled($workspaceId) ? trim($workspaceId) : null);
     }
 
@@ -102,10 +101,10 @@ class GoogleCloud extends Platform
         ?object $credentials = null,
     ): self {
         return new self(
-            project: $project ?? Environment::get('ANTHROPIC_GOOGLE_CLOUD_PROJECT') ?? Environment::get('GOOGLE_CLOUD_PROJECT'),
-            location: $location ?? Environment::get('ANTHROPIC_GOOGLE_CLOUD_LOCATION'),
-            workspaceId: $workspaceId ?? Environment::get('ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID'),
-            baseUrl: $baseUrl ?? Environment::get('ANTHROPIC_GOOGLE_CLOUD_BASE_URL'),
+            project: self::given($project, 'ANTHROPIC_GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT'),
+            location: self::given($location, 'ANTHROPIC_GOOGLE_CLOUD_LOCATION'),
+            workspaceId: self::given($workspaceId, 'ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID'),
+            baseUrl: self::given($baseUrl, 'ANTHROPIC_GOOGLE_CLOUD_BASE_URL'),
             tokenProvider: $tokenProvider,
             credentials: $credentials,
         );

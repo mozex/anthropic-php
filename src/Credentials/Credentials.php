@@ -7,6 +7,7 @@ namespace Anthropic\Credentials;
 use Anthropic\Contracts\TokenProviderContract;
 use Anthropic\Environment;
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Exceptions\UnsafeFileException;
 use Anthropic\ValueObjects\AccessToken;
 use Closure;
 use Psr\Http\Client\ClientInterface;
@@ -57,7 +58,7 @@ class Credentials
         #[SensitiveParameter] ?string $identityToken = null,
         ?Closure $identityTokenProvider = null,
         ?string $workspaceId = null,
-        string $baseUrl = 'https://api.anthropic.com',
+        #[SensitiveParameter] string $baseUrl = 'https://api.anthropic.com',
         ?ClientInterface $httpClient = null,
     ): self {
         return self::token(new WorkloadIdentity($federationRuleId, $organizationId, $serviceAccountId, $identityTokenFile, $identityToken, $identityTokenProvider, $workspaceId, $baseUrl, $httpClient));
@@ -102,6 +103,9 @@ class Credentials
 
         try {
             return Profiles::resolve(null, null, $httpClient);
+        } catch (UnsafeFileException $exception) {
+            // a profile that's there and can't be trusted is never passed over quietly
+            throw $exception;
         } catch (Throwable $exception) {
             // the active profile is a convenience: its absence is no error unless a config directory was named
             if (Environment::get('ANTHROPIC_CONFIG_DIR') !== null) {

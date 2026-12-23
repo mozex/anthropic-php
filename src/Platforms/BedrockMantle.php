@@ -36,9 +36,9 @@ class BedrockMantle extends Platform
         ?string $awsProfile = null,
     ) {
         if (self::filled($baseUrl)) {
-            $this->baseUri = rtrim(trim($baseUrl), '/').'/v1';
+            $this->baseUri = self::root($baseUrl, 'Claude in Amazon Bedrock').'/v1';
         } elseif (self::filled($region)) {
-            $this->baseUri = 'https://bedrock-mantle.'.trim($region).'.api.aws/anthropic/v1';
+            $this->baseUri = 'https://bedrock-mantle.'.self::hostPart($region, 'Claude in Amazon Bedrock', 'region').'.api.aws/anthropic/v1';
         } else {
             throw new InvalidArgumentException('Pass Claude in Amazon Bedrock its region or a base URL, or set AWS_REGION.');
         }
@@ -54,8 +54,8 @@ class BedrockMantle extends Platform
     {
         return new self(
             apiKey: Environment::get('AWS_BEARER_TOKEN_BEDROCK') ?? Environment::get('ANTHROPIC_AWS_API_KEY'),
-            region: $region ?? Environment::get('AWS_REGION') ?? Environment::get('AWS_DEFAULT_REGION'),
-            baseUrl: $baseUrl ?? Environment::get('ANTHROPIC_BEDROCK_MANTLE_BASE_URL'),
+            region: self::given($region, 'AWS_REGION', 'AWS_DEFAULT_REGION'),
+            baseUrl: self::given($baseUrl, 'ANTHROPIC_BEDROCK_MANTLE_BASE_URL'),
         );
     }
 

@@ -104,6 +104,35 @@ test('a directory becomes its files, each named with the directory and its path 
     }
 });
 
+test('a directory\'s dot files go too, and one that can\'t be read throws rather than being left out', function () {
+    $base = sys_get_temp_dir().DIRECTORY_SEPARATOR.'anthropic-'.bin2hex(random_bytes(4));
+    $closed = $base.DIRECTORY_SEPARATOR.'closed';
+    mkdir($closed, recursive: true);
+    file_put_contents($base.DIRECTORY_SEPARATOR.'.env.example', 'KEY=');
+    file_put_contents($base.DIRECTORY_SEPARATOR.'SKILL.md', skillsGuideFiles()['financial_skill/SKILL.md']);
+
+    try {
+        $names = array_map(fn (Upload $upload): string => $upload->filename, Upload::fromDirectory($base));
+        // Windows has no mode for it: an entry in its access list
+        PHP_OS_FAMILY === 'Windows' ? exec('icacls '.escapeshellarg($closed).' /deny *S-1-1-0:(RD) 2>&1') : chmod($closed, 0000);
+        // scandir() warns, which PHPUnit reports even under @
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            expect($names)->toBe([basename($base).'/.env.example', basename($base).'/SKILL.md'])
+                ->and(fn () => Upload::fromDirectory($base))->toThrow(InvalidArgumentException::class, basename($base)."/closed] can't be read");
+        } finally {
+            restore_error_handler();
+        }
+    } finally {
+        PHP_OS_FAMILY === 'Windows' ? exec('icacls '.escapeshellarg($closed).' /remove:d *S-1-1-0 2>&1') : chmod($closed, 0700);
+        rmdir($closed);
+        unlink($base.DIRECTORY_SEPARATOR.'.env.example');
+        unlink($base.DIRECTORY_SEPARATOR.'SKILL.md');
+        rmdir($base);
+    }
+})->skip(fn (): bool => function_exists('posix_geteuid') && posix_geteuid() === 0, 'root reads anything');
+
 test('a name a user chose can\'t add a header or close its quotes', function () {
     // composed: a client-chosen name with a quote, a line break and a header after it
     $body = multipartBody(['file' => Upload::fromString('%PDF-1.4', "report\".pdf\r\nX-Injected: yes")]);

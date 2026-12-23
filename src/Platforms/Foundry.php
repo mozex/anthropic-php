@@ -109,14 +109,14 @@ class Foundry extends Platform
         }
 
         if (self::filled($resource)) {
-            return 'https://'.trim($resource).'.services.ai.azure.com/anthropic/v1';
+            return 'https://'.self::hostPart($resource, 'Foundry', 'resource').'.services.ai.azure.com/anthropic/v1';
         }
 
         if (! self::filled($baseUrl)) {
             throw new InvalidArgumentException('Pass Foundry a resource or a base URL, or set ANTHROPIC_FOUNDRY_RESOURCE.');
         }
 
-        $baseUrl = rtrim(trim($baseUrl), '/');
+        $baseUrl = self::root($baseUrl, 'Foundry');
 
         foreach (['/v1/messages', '/v1'] as $suffix) {
             if (str_ends_with($baseUrl, $suffix)) {

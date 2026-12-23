@@ -111,6 +111,38 @@ test('Bedrock counts tokens with a max_tokens above the thinking budget, as Invo
     'no budget' => [['type' => 'adaptive'], 1024],
 ]);
 
+test('a token count on Bedrock keeps its own max_tokens when it\'s above the thinking budget', function (int $given, array $thinking, int $sent) {
+    $history = [];
+    $client = platformClient(new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'), $history, new Response(200, ['Content-Type' => 'application/json'], '{"inputTokens":14}'));
+
+    $client->messages()->countTokens(['model' => 'global.anthropic.claude-opus-4-6-v1', 'max_tokens' => $given, ...$thinking, 'messages' => [['role' => 'user', 'content' => 'Hello, world']]]);
+
+    expect(json_decode(base64_decode(sentBody($history)->input->invokeModel->body), true)['max_tokens'])->toBe($sent);
+})->with([
+    'above the budget' => [32000, ['thinking' => ['type' => 'enabled', 'budget_tokens' => 16000]], 32000],
+    'the budget itself' => [16000, ['thinking' => ['type' => 'enabled', 'budget_tokens' => 16000]], 16001],
+    'without a budget' => [200, [], 200],
+    'none that counts' => [0, [], 1024],
+]);
+
+test('a model that would lead to another path is refused on Bedrock and Vertex, and an ARN goes as one segment', function (Closure $platform, string $arn) {
+    $history = [];
+    $client = platformClient($platform(), $history, platformAnswer());
+
+    foreach (['.', ' .. ', ';x', '..;x'] as $model) {
+        expect(fn () => $client->messages()->create(platformMessage($model)))->toThrow(InvalidArgumentException::class, 'to another path');
+    }
+
+    // composed: an application inference profile
+    $client->messages()->create(platformMessage('arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3'));
+
+    expect($history)->toHaveCount(1)
+        ->and((string) sentRequest($history)->getUri())->toBe($arn);
+})->with([
+    'Bedrock' => [fn () => new Bedrock(apiKey: 'bedrock-token', region: 'us-west-2'), 'https://bedrock-runtime.us-west-2.amazonaws.com/model/arn:aws:bedrock:us-east-1:123456789012:application-inference-profile%2Fa1b2c3/invoke'],
+    'Vertex' => [fn () => new Vertex(region: 'global', project: 'MY_PROJECT_ID', tokenProvider: fn (): string => 'google-token'), 'https://aiplatform.googleapis.com/v1/projects/MY_PROJECT_ID/locations/global/publishers/anthropic/models/arn:aws:bedrock:us-east-1:123456789012:application-inference-profile%2Fa1b2c3:rawPredict'],
+]);
+
 test('Bedrock sends another API version when one is set, and keeps a version or betas the body names', function () {
     $history = [];
     $client = Anthropic::factory()
@@ -275,6 +307,7 @@ test('Vertex takes the model in its rawPredict path and the version in its body,
 })->with([
     'global' => ['global', 'https://aiplatform.googleapis.com/v1/projects/MY_PROJECT_ID/locations/global/publishers/anthropic/models/claude-opus-5-5:rawPredict'],
     'multi-region' => ['us', 'https://aiplatform.us.rep.googleapis.com/v1/projects/MY_PROJECT_ID/locations/us/publishers/anthropic/models/claude-opus-5-5:rawPredict'],
+    'the European multi-region' => ['eu', 'https://aiplatform.eu.rep.googleapis.com/v1/projects/MY_PROJECT_ID/locations/eu/publishers/anthropic/models/claude-opus-5-5:rawPredict'],
     'regional' => ['us-east5', 'https://us-east5-aiplatform.googleapis.com/v1/projects/MY_PROJECT_ID/locations/us-east5/publishers/anthropic/models/claude-opus-5-5:rawPredict'],
 ]);
 

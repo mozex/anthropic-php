@@ -5,17 +5,24 @@ declare(strict_types=1);
 use Anthropic\Client;
 use Anthropic\Contracts\TokenProviderContract;
 use Anthropic\Credentials\Credentials;
+use Anthropic\Credentials\ProfileFile;
 use Anthropic\Credentials\TokenCache;
 use Anthropic\Credentials\Unauthorized;
 use Anthropic\Credentials\WorkloadIdentity;
 use Anthropic\Exceptions\AuthenticationException;
+use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\OAuthException;
+use Anthropic\Exceptions\PermissionDeniedException;
+use Anthropic\Exceptions\UnsafeFileException;
 use Anthropic\Platforms\GoogleCloud;
 use Anthropic\Platforms\Vertex;
 use Anthropic\ValueObjects\AccessToken;
 use Google\Auth\FetchAuthTokenInterface;
+use GuzzleHttp\Exception\ClientException;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Exception\ServerException;
 use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
@@ -54,11 +61,31 @@ function configDirectory(array $files): string
     foreach ($files as $path => $contents) {
         is_dir(dirname("{$directory}/{$path}")) || mkdir(dirname("{$directory}/{$path}"), 0777, true);
         file_put_contents("{$directory}/{$path}", $contents);
+        // the modes the client asks for, whatever this machine's umask gives a new file
+        chmod("{$directory}/{$path}", str_contains($path, 'credentials/') ? 0600 : 0644);
     }
 
     $GLOBALS['anthropicConfigDirectories'][] = $directory;
 
     return $directory;
+}
+
+/**
+ * Runs the callback without the suite's ANTHROPIC_CONFIG_DIR, the profiles read from the platform's own place under the
+ * home directory given.
+ */
+function withHomeProfiles(string $home, Closure $callback): mixed
+{
+    $saved = [$_ENV['ANTHROPIC_CONFIG_DIR'] ?? null, $_SERVER['ANTHROPIC_CONFIG_DIR'] ?? null, getenv('ANTHROPIC_CONFIG_DIR')];
+    unset($_ENV['ANTHROPIC_CONFIG_DIR'], $_SERVER['ANTHROPIC_CONFIG_DIR']);
+    putenv('ANTHROPIC_CONFIG_DIR');
+
+    try {
+        return withPlatformEnvironment([DIRECTORY_SEPARATOR === '\\' ? 'APPDATA' : 'HOME' => $home], $callback);
+    } finally {
+        [$_ENV['ANTHROPIC_CONFIG_DIR'], $_SERVER['ANTHROPIC_CONFIG_DIR']] = [$saved[0], $saved[1]];
+        putenv('ANTHROPIC_CONFIG_DIR='.$saved[2]);
+    }
 }
 
 afterEach(function () {
@@ -165,8 +192,9 @@ test('an exchange without an answer is an OAuth failure the client doesn\'t retr
     $client = Anthropic::factory()->withCredentials(Credentials::token($provider))->withHttpClient(platformHttp($history, platformAnswer()))->withMaxRetries(2)->withRetrySleep(fn () => null)->make();
 
     expect($failure?->statusCode)->toBe(0)
-        ->and($failure?->getMessage())->toBe('Token exchange got no answer from the token endpoint')
-        ->and($failure?->getPrevious())->toBeInstanceOf(ConnectException::class)
+        ->and($failure?->getMessage())->toBe('Token exchange got no answer from the token endpoint: Connection refused')
+        // the HTTP client's exception holds the request, the identity token in its body
+        ->and($failure?->getPrevious())->toBeNull()
         ->and(fn () => $client->messages()->create(platformMessage()))->toThrow(OAuthException::class)
         ->and($exchanges)->toHaveCount(2)
         ->and($history)->toBe([])
@@ -174,6 +202,93 @@ test('an exchange without an answer is an OAuth failure the client doesn\'t retr
         ->and(new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityToken: IDENTITY_TOKEN, baseUrl: 'http://localhost:8080'))->toBeInstanceOf(WorkloadIdentity::class)
         ->and(fn () => new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION))->toThrow(InvalidArgumentException::class, 'one identity token')
         ->and(fn () => new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityToken: IDENTITY_TOKEN, identityTokenFile: '/var/run/secrets/anthropic.com/token'))->toThrow(InvalidArgumentException::class, 'one identity token');
+});
+
+test('a failed exchange never shows what was sent, though the endpoint or a proxy echoes it', function (Response|Throwable $answer, string $message) {
+    $exchanges = [];
+    $provider = new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, workspaceId: WORKSPACE, identityToken: IDENTITY_TOKEN, httpClient: platformHttp($exchanges, $answer));
+
+    try {
+        $provider->fetchToken();
+        $exception = null;
+    } catch (OAuthException $exception) {
+    }
+
+    expect($exception?->getMessage())->toStartWith($message)
+        ->and($exception?->getMessage())->not->toContain(substr(IDENTITY_TOKEN, 0, 16))
+        ->and($exception?->getPrevious())->toBeNull();
+})->with([
+    // composed: echoes of the request
+    'the whole body echoed' => [new Response(502, [], 'Bad gateway: {"grant_type":"urn:ietf:params:oauth:grant-type:jwt-bearer","assertion":"'.IDENTITY_TOKEN.'"}'), 'Token exchange failed with status 502: Bad gateway: {"grant_type":"urn:ietf:params:oauth:grant-type:jwt-bearer","assertion":"********"}'],
+    'a piece of it, cut short' => [new Response(400, [], 'cannot parse assertion='.substr(IDENTITY_TOKEN, 0, 18).'...'), 'Token exchange failed with status 400: cannot parse assertion=********'],
+    'in the error fields' => [new Response(400, [], json_encode(['error' => 'invalid_grant', 'error_description' => 'bad assertion '.IDENTITY_TOKEN])), 'Token exchange failed with status 400: {"error":"invalid_grant","error_description":"bad assertion ********"}'],
+    'cut by this client' => [new Response(400, [], str_repeat('x', 250).' '.IDENTITY_TOKEN), 'Token exchange failed with status 400: '.str_repeat('x', 250).' *****...'],
+    'in the HTTP client\'s message' => [new ConnectException('Refused: '.IDENTITY_TOKEN, new Request('POST', 'https://api.anthropic.com/v1/oauth/token')), 'Token exchange got no answer from the token endpoint: Refused: ********'],
+    'a URL that holds a password' => [new ConnectException('Refused for https://user:secret@proxy.example.com', new Request('POST', 'https://api.anthropic.com/v1/oauth/token')), 'Token exchange got no answer from the token endpoint: the reason is left out'],
+]);
+
+test('a refusal\'s text is cut at 256 characters, not bytes, and at bytes when it isn\'t UTF-8', function (string $body, string $shown) {
+    $exchanges = [];
+    $provider = new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityToken: IDENTITY_TOKEN, httpClient: platformHttp($exchanges, new Response(502, [], $body)));
+
+    expect(fn () => $provider->fetchToken())->toThrow(OAuthException::class, "Token exchange failed with status 502: {$shown}");
+})->with([
+    'UTF-8' => [str_repeat('é', 300), str_repeat('é', 256).'...'],
+    'not UTF-8' => [str_repeat("\xE9", 300), str_repeat("\xE9", 256).'...'],
+    'short' => ['Bad gateway', 'Bad gateway'],
+]);
+
+test('no trace or message of a failed exchange holds a token, a body or a URL\'s password', function (Closure $build, string $message, string $secret) {
+    // Flare turns this off to collect the arguments
+    $ignoreArgs = (string) ini_get('zend.exception_ignore_args');
+    ini_set('zend.exception_ignore_args', '0');
+
+    try {
+        $build();
+        $exception = null;
+    } catch (Throwable $exception) {
+    } finally {
+        ini_set('zend.exception_ignore_args', $ignoreArgs);
+    }
+
+    $held = false;
+
+    for ($each = $exception; $each !== null; $each = $each->getPrevious()) {
+        // the frames in this package and what it calls, not this test's own
+        $frames = array_filter($each->getTrace(), fn (array $frame): bool => str_starts_with($frame['class'] ?? '', 'Anthropic\\') || str_starts_with($frame['function'], 'json_'));
+        $held = $held || traceHolds(array_column($frames, 'args'), $secret) || str_contains($each->getMessage(), $secret);
+    }
+
+    expect($exception)->not->toBeNull()
+        ->and($exception?->getMessage())->toContain($message)
+        ->and($held)->toBeFalse();
+})->with([
+    'an answer that isn\'t JSON' => [function (): void {
+        $exchanges = [];
+        (new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityToken: IDENTITY_TOKEN, httpClient: platformHttp($exchanges, new Response(200, [], '{"access_token":"sk-ant-oat01-minted"'))))->fetchToken();
+    }, 'Invalid JSON in the Token exchange response', 'sk-ant-oat01-minted'],
+    'an identity token that isn\'t UTF-8' => [function (): void {
+        $exchanges = [];
+        (new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityToken: IDENTITY_TOKEN."\xE9", httpClient: platformHttp($exchanges, tokenAnswer())))->fetchToken();
+    }, 'isn\'t UTF-8 text', IDENTITY_TOKEN],
+    'an endpoint without HTTPS' => [fn () => Credentials::workloadIdentity(FEDERATION_RULE, ORGANIZATION, identityToken: IDENTITY_TOKEN, baseUrl: 'http://user:url-password@api.example.com'), 'must use HTTPS (the URL given is left out', 'url-password'],
+]);
+
+test('an identity token goes out trimmed, and an empty one is never sent', function () {
+    $exchanges = [];
+    $directory = configDirectory(['token' => "\n"]);
+    $http = platformHttp($exchanges, tokenAnswer(), tokenAnswer());
+    $file = "{$directory}/token";
+
+    (new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityToken: ' '.IDENTITY_TOKEN."\n", httpClient: $http))->fetchToken();
+    (new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityTokenProvider: fn (): string => IDENTITY_TOKEN."\n", httpClient: $http))->fetchToken();
+
+    expect(sentJson($exchanges)['assertion'])->toBe(IDENTITY_TOKEN)
+        ->and(sentJson($exchanges, 1)['assertion'])->toBe(IDENTITY_TOKEN)
+        ->and(fn () => (new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityTokenFile: $file, httpClient: $http))->fetchToken())->toThrow(RuntimeException::class, "The identity token file {$file} is empty.")
+        ->and(fn () => (new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityTokenProvider: fn (): string => ' ', httpClient: $http))->fetchToken())->toThrow(InvalidArgumentException::class, 'The identity token provider gave no token.')
+        ->and(fn () => new WorkloadIdentity(FEDERATION_RULE, ORGANIZATION, identityToken: ' '))->toThrow(InvalidArgumentException::class, 'one identity token')
+        ->and($exchanges)->toHaveCount(2);
 });
 
 test('a client with credentials sends a token fetched once, as a bearer with the OAuth beta, never an API key', function () {
@@ -285,6 +400,33 @@ test('after a 401 an exchange to try later is thrown as such, and the token stay
     'a 503' => [fn () => new Response(503), 503],
     'a 429' => [fn () => new Response(429), 429],
 ]);
+
+test('a 401 resends the whole body, and a 403 isn\'t about the token', function () {
+    $exchanges = [];
+    $history = [];
+    $bodies = [];
+    $error = fn (int $status): Response => new Response($status, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"permission_error","message":"not allowed"}}');
+    // the body read to its end, as an HTTP client leaves it
+    $read = function (int $status) use (&$bodies, $error): Closure {
+        return function (RequestInterface $request) use (&$bodies, $status, $error): Response {
+            $bodies[] = $request->getBody()->getContents();
+
+            return $status === 200 ? platformAnswer() : $error($status);
+        };
+    };
+    $client = Anthropic::factory()
+        ->withCredentials(Credentials::workloadIdentity(FEDERATION_RULE, ORGANIZATION, identityToken: IDENTITY_TOKEN, httpClient: platformHttp($exchanges, tokenAnswer(), tokenAnswer('sk-ant-oat01-second'))))
+        ->withHttpClient(platformHttp($history, $read(401), $read(200), $read(403)))
+        ->make();
+
+    $client->messages()->create(platformMessage());
+
+    expect($bodies[0])->toContain('Hello, Claude')
+        ->and($bodies[1])->toBe($bodies[0])
+        ->and(fn () => $client->messages()->create(platformMessage()))->toThrow(PermissionDeniedException::class, 'not allowed')
+        ->and($history)->toHaveCount(3)
+        ->and($exchanges)->toHaveCount(2);
+});
 
 test('a 401 isn\'t sent again with the token it refused', function () {
     $history = [];
@@ -533,6 +675,7 @@ test('a refresh token is never taken up again from a file whose writes failed', 
     $restore = function () use ($file, $stale): void {
         rmdir($file);
         file_put_contents($file, $stale);
+        chmod($file, 0600);
     };
     $provider = Credentials::fromProfile(null, $directory, platformHttp($exchanges, $unwritable('sk-ant-oat01-second', 'refresh-2'), $unwritable('sk-ant-oat01-third', 'refresh-3'), tokenAnswer('sk-ant-oat01-fourth')))->provider();
     expect($provider)->toBeInstanceOf(TokenCache::class);
@@ -546,6 +689,66 @@ test('a refresh token is never taken up again from a file whose writes failed', 
 
     // each refresh spends the newest refresh token, never refresh-1 again
     expect(array_map(fn (int $index): string => sentJson($exchanges, $index)['refresh_token'], [0, 1, 2]))->toBe(['refresh-1', 'refresh-2', 'refresh-3']);
+});
+
+test('a login whose file can\'t be written isn\'t refreshed, so its refresh token isn\'t spent for nothing', function () {
+    $exchanges = [];
+    $directory = configDirectory([
+        'configs/default.json' => json_encode(['authentication' => ['type' => 'user_oauth', 'client_id' => 'client-id']]),
+        'credentials/default.json' => json_encode(['access_token' => ACCESS_TOKEN, 'refresh_token' => 'refresh-1', 'expires_at' => time() + 3600]),
+    ]);
+    $provider = Credentials::fromProfile(null, $directory, platformHttp($exchanges, tokenAnswer('sk-ant-oat01-refreshed')))->provider();
+    // Windows keeps a directory's mode out of it, so there the directory goes; elsewhere both turn read-only
+    $file = "{$directory}/credentials/default.json";
+    $stored = $provider->fetchToken()->token();
+    DIRECTORY_SEPARATOR === '\\' ? unlink($file) && rmdir(dirname($file)) : chmod($file, 0400) && chmod(dirname($file), 0500);
+    $provider->invalidate();
+    // the lock file can't be made there either: PHPUnit reports its warning even under @
+    set_error_handler(static fn (): bool => true);
+
+    try {
+        expect($stored)->toBe(ACCESS_TOKEN)
+            ->and(fn () => $provider->fetchToken())->toThrow(RuntimeException::class, 'neither the file nor its directory can be written')
+            ->and($exchanges)->toBe([]);
+    } finally {
+        restore_error_handler();
+        is_dir(dirname($file)) && chmod(dirname($file), 0700);
+    }
+})->skip(fn (): bool => function_exists('posix_geteuid') && posix_geteuid() === 0, 'root writes anywhere');
+
+test('one process refreshes a login at a time, and takes the token another one wrote while it waited', function () {
+    $exchanges = [];
+    $directory = configDirectory([
+        'configs/default.json' => json_encode(['authentication' => ['type' => 'user_oauth', 'client_id' => 'client-id']]),
+        'credentials/default.json' => json_encode(['access_token' => ACCESS_TOKEN, 'refresh_token' => 'refresh-1', 'expires_at' => time() + 60]),
+    ]);
+    $file = "{$directory}/credentials/default.json";
+    $free = null;
+    // another process's try at the lock while the endpoint answers this one
+    $answer = function () use ($file, &$free): Response {
+        $lock = fopen("{$file}.lock", 'c');
+        $free = flock($lock, LOCK_EX | LOCK_NB);
+        fclose($lock);
+
+        return tokenAnswer('sk-ant-oat01-refreshed');
+    };
+
+    Credentials::fromProfile(null, $directory, platformHttp($exchanges, $answer))->provider()->fetchToken();
+
+    // a process of its own holds the lock, writes its token and lets go
+    file_put_contents($file, json_encode(['access_token' => ACCESS_TOKEN, 'refresh_token' => 'refresh-1', 'expires_at' => time() + 60]));
+    $script = $directory.'/other.php';
+    file_put_contents($script, '<?php $lock = fopen($argv[1].".lock", "c"); flock($lock, LOCK_EX); echo "locked\n"; usleep(300000); file_put_contents($argv[1], json_encode(["access_token" => "sk-ant-oat01-other", "refresh_token" => "refresh-2", "expires_at" => time() + 3600])); flock($lock, LOCK_UN);');
+    $other = proc_open([PHP_BINARY, $script, $file], [1 => ['pipe', 'w']], $pipes);
+    fgets($pipes[1]);
+    $waited = Credentials::fromProfile(null, $directory, platformHttp($exchanges, tokenAnswer('sk-ant-oat01-second')))->provider()->fetchToken();
+    fclose($pipes[1]);
+    proc_close($other);
+
+    expect($free)->toBeFalse()
+        ->and($waited->token())->toBe('sk-ant-oat01-other')
+        // the second client asked the endpoint for nothing
+        ->and($exchanges)->toHaveCount(1);
 });
 
 test('a refresh token another process wrote is the one spent', function () {
@@ -624,6 +827,81 @@ test('a profile\'s workspace and base URL give way to the factory\'s own', funct
         ->and(sentRequest($profiled)->getHeaderLine('anthropic-workspace-id'))->toBe(WORKSPACE)
         ->and((string) sentRequest($own)->getUri())->toBe('https://api.anthropic.com/v1/messages')
         ->and(sentRequest($own)->getHeaderLine('anthropic-workspace-id'))->toBe('wrkspc_own');
+});
+
+test('a profile file others could change, or a credentials file they could read, says how to fix it', function (int $owner, int $mode, int $forbidden, ?int $user, ?string $refusal) {
+    expect(ProfileFile::refusal($owner, $mode, $forbidden, $user, 'chmod go-w'))->toBe($refusal);
+})->with([
+    'this user\'s config' => [1000, 0100644, 0022, 1000, null],
+    'root\'s, as an image or a mounted config has it' => [0, 0100644, 0022, 1000, null],
+    'anyone\'s, read by root' => [1000, 0100600, 0077, 0, null],
+    'a user there\'s no telling' => [1000, 0100644, 0022, null, null],
+    'written by its group' => [1000, 0100664, 0022, 1000, "it belongs to user 1000 with mode 0664, where it has to belong to this process's user (1000) or to root, with none of the bits 0022. Fix: chmod go-w"],
+    'credentials the group reads' => [0, 0100640, 0077, 1000, "it belongs to user 0 with mode 0640, where it has to belong to this process's user (1000) or to root, with none of the bits 0077. Fix: chmod go-w"],
+    'read by root with the wrong bits' => [1000, 0100666, 0022, 0, "it belongs to user 1000 with mode 0666, where it has to belong to this process's user (0) or to root, with none of the bits 0022. Fix: chmod go-w"],
+    'another user\'s' => [1001, 0100644, 0022, 1000, "it belongs to user 1001 with mode 0644, where it has to belong to this process's user (1000) or to root, with none of the bits 0022. Fix: chown 1000"],
+]);
+
+test('an unsafe profile is refused wherever it\'s read, the active one too', function () {
+    $exchanges = [];
+    $login = [
+        'active_config' => 'ci',
+        'configs/ci.json' => json_encode(['authentication' => ['type' => 'user_oauth', 'client_id' => 'client-id']]),
+        'credentials/ci.json' => json_encode(['access_token' => ACCESS_TOKEN, 'refresh_token' => 'refresh-1', 'expires_at' => time() + 3600]),
+    ];
+    $refused = function (string $path, int $mode) use ($login, &$exchanges): Closure {
+        $directory = configDirectory($login);
+        chmod("{$directory}/{$path}", $mode);
+
+        return fn () => Credentials::fromProfile(null, $directory, platformHttp($exchanges));
+    };
+    // changed after the client was built: read again on every call
+    $directory = configDirectory($login);
+    $provider = Credentials::fromProfile(null, $directory, platformHttp($exchanges))->provider();
+    chmod("{$directory}/credentials/ci.json", 0644);
+    // no config directory named, where any other failure of the active profile is passed over
+    $home = configDirectory(['.config/anthropic/configs/default.json' => $login['configs/ci.json']]);
+    chmod("{$home}/.config/anthropic/configs/default.json", 0666);
+    $active = fn () => withHomeProfiles($home, fn (): ?Credentials => Credentials::fromEnvironment());
+
+    expect($refused('active_config', 0666))->toThrow(UnsafeFileException::class, 'active_config is refused')
+        ->and($refused('configs/ci.json', 0664))->toThrow(UnsafeFileException::class, 'Fix: chmod go-w')
+        ->and($refused('credentials/ci.json', 0640))->toThrow(UnsafeFileException::class, 'Fix: chmod 600')
+        ->and(fn () => $provider->fetchToken())->toThrow(UnsafeFileException::class, 'credentials/ci.json is refused')
+        ->and($active)->toThrow(UnsafeFileException::class, 'configs/default.json is refused');
+})->skipOnWindows();
+
+test('the active profile is the one active_config names, and an identity token comes from the variable a profile names', function () {
+    $exchanges = [];
+    $federated = fn (string $rule, array $identity): string => json_encode(['authentication' => ['type' => 'oidc_federation', 'federation_rule_id' => $rule, 'identity_token' => $identity], 'organization_id' => ORGANIZATION]);
+    $directory = configDirectory([
+        'active_config' => "ci\n",
+        // composed: a variable of the pipeline's own
+        'configs/ci.json' => $federated('fdrl_ci', ['source' => 'env', 'env_var' => 'CI_JOB_JWT']),
+        'configs/default.json' => $federated('fdrl_default', ['source' => 'literal', 'token' => IDENTITY_TOKEN]),
+    ]);
+
+    $http = platformHttp($exchanges, tokenAnswer());
+
+    withPlatformEnvironment(['CI_JOB_JWT' => 'ci-identity-token', 'ANTHROPIC_IDENTITY_TOKEN' => 'other-identity-token'], fn (): AccessToken => Credentials::fromProfile(null, $directory, $http)->provider()->fetchToken());
+
+    expect(sentJson($exchanges))->toMatchArray(['federation_rule_id' => 'fdrl_ci', 'assertion' => 'ci-identity-token']);
+});
+
+test('the federation variables\' exchange names the workspace, and takes the file before the token itself', function () {
+    $exchanges = [];
+    $http = platformHttp($exchanges, tokenAnswer());
+    $directory = configDirectory(['token' => 'identity-token-in-a-file']);
+
+    withPlatformEnvironment([
+        'ANTHROPIC_FEDERATION_RULE_ID' => FEDERATION_RULE,
+        'ANTHROPIC_ORGANIZATION_ID' => ORGANIZATION,
+        'ANTHROPIC_IDENTITY_TOKEN_FILE' => "{$directory}/token",
+        'ANTHROPIC_IDENTITY_TOKEN' => IDENTITY_TOKEN,
+        'ANTHROPIC_WORKSPACE_ID' => WORKSPACE,
+    ], fn (): AccessToken => Credentials::fromEnvironment($http)->provider()->fetchToken());
+
+    expect(sentJson($exchanges))->toMatchArray(['assertion' => 'identity-token-in-a-file', 'workspace_id' => WORKSPACE]);
 });
 
 test('a user login profile without a client ID reads the token another process keeps current', function () {
@@ -728,26 +1006,13 @@ test('fromEnvironment() says what to set without any credential', function (arra
 ]);
 
 test('the profiles live in APPDATA on Windows and under the home directory elsewhere', function () {
-    $home = configDirectory([]);
-    $location = DIRECTORY_SEPARATOR === '\\' ? "{$home}/Anthropic" : "{$home}/.config/anthropic";
-    mkdir("{$location}/configs", 0777, true);
-    mkdir("{$location}/credentials", 0777, true);
-    file_put_contents("{$location}/configs/default.json", json_encode(['authentication' => ['type' => 'user_oauth']]));
-    file_put_contents("{$location}/credentials/default.json", json_encode(['access_token' => ACCESS_TOKEN]));
+    $location = DIRECTORY_SEPARATOR === '\\' ? 'Anthropic' : '.config/anthropic';
+    $home = configDirectory([
+        "{$location}/configs/default.json" => json_encode(['authentication' => ['type' => 'user_oauth']]),
+        "{$location}/credentials/default.json" => json_encode(['access_token' => ACCESS_TOKEN]),
+    ]);
 
-    // no ANTHROPIC_CONFIG_DIR: the platform's own place
-    $saved = [$_ENV['ANTHROPIC_CONFIG_DIR'] ?? null, $_SERVER['ANTHROPIC_CONFIG_DIR'] ?? null, getenv('ANTHROPIC_CONFIG_DIR')];
-    unset($_ENV['ANTHROPIC_CONFIG_DIR'], $_SERVER['ANTHROPIC_CONFIG_DIR']);
-    putenv('ANTHROPIC_CONFIG_DIR');
-
-    try {
-        $token = withPlatformEnvironment([DIRECTORY_SEPARATOR === '\\' ? 'APPDATA' : 'HOME' => $home], fn () => Credentials::fromProfile()?->provider()->fetchToken()->token());
-    } finally {
-        [$_ENV['ANTHROPIC_CONFIG_DIR'], $_SERVER['ANTHROPIC_CONFIG_DIR']] = [$saved[0], $saved[1]];
-        putenv('ANTHROPIC_CONFIG_DIR='.$saved[2]);
-    }
-
-    expect($token)->toBe(ACCESS_TOKEN);
+    expect(withHomeProfiles($home, fn (): ?string => Credentials::fromProfile()?->provider()->fetchToken()->token()))->toBe(ACCESS_TOKEN);
 });
 
 test('Vertex sends once more with another token after a 401, and keeps its own when there\'s none', function () {
@@ -833,3 +1098,112 @@ test('Google Cloud sends once more with another token after a 401, and a token e
         ->toBe(['Bearer adc-token-2', 'Bearer adc-token-2', 'Bearer adc-token-4'])
         ->and($history)->toHaveCount(3);
 });
+
+/**
+ * Google credentials that answer each fetch in turn: a token's seconds to live, or an exception.
+ */
+function googleAnswers(int|Throwable ...$answers): FetchAuthTokenInterface
+{
+    return new class($answers) implements FetchAuthTokenInterface
+    {
+        public int $fetched = 0;
+
+        /**
+         * @param  list<int|Throwable>  $answers
+         */
+        public function __construct(private readonly array $answers) {}
+
+        public function fetchAuthToken(?callable $httpHandler = null): array
+        {
+            $answer = $this->answers[$this->fetched++];
+
+            return $answer instanceof Throwable ? throw $answer : ['access_token' => "adc-token-{$this->fetched}", 'expires_in' => $answer];
+        }
+
+        public function getCacheKey(): ?string
+        {
+            return null;
+        }
+
+        public function getLastReceivedToken(): ?array
+        {
+            return null;
+        }
+    };
+}
+
+/**
+ * Guzzle's exception for a refused token request, a user's refresh token and client secret in the request.
+ */
+function googleRefusal(int $status): Throwable
+{
+    $request = new Request('POST', 'https://oauth2.googleapis.com/token', ['Authorization' => 'Basic client-secret'], 'refresh_token=google-refresh-token&client_secret=client-secret');
+    // composed: Google's token errors
+    $response = new Response($status, ['Content-Type' => 'application/json'], '{"error":"invalid_grant","error_description":"Token has been expired or revoked."}');
+
+    return $status >= 500 ? new ServerException("Server error: {$status}", $request, $response) : new ClientException("Client error: {$status} invalid_grant", $request, $response);
+}
+
+test('a Google token goes on until its last 30 seconds while another can\'t be had, asked for once in 10 seconds', function () {
+    $credentials = googleAnswers(200, googleRefusal(503), 3600);
+    $history = [];
+    $client = platformClient(new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', credentials: $credentials), $history, ...array_map(fn (): Response => platformAnswer(), range(1, 4)));
+
+    // within the five minutes, the second call asks for another, which fails; the third doesn't ask again
+    foreach (range(1, 3) as $call) {
+        $client->messages()->create(platformMessage());
+    }
+
+    expect(array_map(fn (int $index): string => sentRequest($history, $index)->getHeaderLine('Authorization'), [0, 1, 2]))->toBe(['Bearer adc-token-1', 'Bearer adc-token-1', 'Bearer adc-token-1'])
+        ->and($credentials->fetched)->toBe(2);
+
+    // in the last 30 seconds the failure is thrown
+    $spent = googleAnswers(20, googleRefusal(503));
+    $client = platformClient(new GoogleCloud(project: 'my-project-id', workspaceId: 'wrkspc_01AbCdEf23GhIj', credentials: $spent), $history, platformAnswer());
+    $client->messages()->create(platformMessage());
+
+    expect(fn () => $client->messages()->create(platformMessage()))->toThrow(OAuthException::class, 'Google gave no access token: Server error: 503');
+});
+
+test('Google\'s refusal has its status, and nothing of what was sent', function (Throwable $failure, string $class, ?int $status) {
+    $history = [];
+    $client = platformClient(new Vertex(region: 'global', project: 'MY_PROJECT_ID', credentials: googleAnswers(...array_fill(0, 3, $failure))), $history);
+
+    try {
+        $client->messages()->create(platformMessage());
+        $exception = null;
+    } catch (OAuthException|ConnectionException $exception) {
+    }
+
+    $cause = $exception?->getPrevious();
+    $sent = $cause instanceof ConnectException ? $cause->getRequest() : null;
+
+    expect($exception)->toBeInstanceOf($class)
+        ->and($exception->statusCode ?? null)->toBe($status)
+        ->and($cause === null || $sent !== null)->toBeTrue()
+        ->and((string) $sent?->getBody())->toBe('')
+        ->and($sent?->hasHeader('Authorization') ?? false)->toBeFalse()
+        ->and($history)->toBe([]);
+})->with([
+    'refused' => [fn () => googleRefusal(400), OAuthException::class, 400],
+    'an error of its own' => [fn () => googleRefusal(503), OAuthException::class, 503],
+    'out of reach' => [fn () => new ConnectException('Connection refused', new Request('POST', 'https://oauth2.googleapis.com/token', ['Authorization' => 'Basic client-secret'], 'refresh_token=google-refresh-token')), ConnectionException::class, null],
+    'cut off' => [fn () => new RequestException('Connection reset', new Request('POST', 'https://oauth2.googleapis.com/token', ['Authorization' => 'Basic client-secret'], 'refresh_token=google-refresh-token')), ConnectionException::class, null],
+]);
+
+test('after a 401, a refused Google token request gives the API\'s error, and one to try later is thrown', function (int $status, string $class, string $message) {
+    $history = [];
+    $refused = new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}');
+    $client = platformClient(new Vertex(region: 'global', project: 'MY_PROJECT_ID', credentials: googleAnswers(3600, googleRefusal($status), googleRefusal($status))), $history, $refused, platformAnswer());
+
+    expect(fn () => $client->messages()->create(platformMessage()))->toThrow($class, $message);
+
+    // the token stays
+    $client->messages()->create(platformMessage());
+
+    expect(sentRequest($history, 1)->getHeaderLine('Authorization'))->toBe('Bearer adc-token-1');
+})->with([
+    [400, AuthenticationException::class, 'invalid token'],
+    [429, OAuthException::class, 'Google gave no access token'],
+    [503, OAuthException::class, 'Google gave no access token'],
+]);

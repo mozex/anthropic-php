@@ -14,8 +14,8 @@ use SensitiveParameter;
 use stdClass;
 
 /**
- * Claude on Amazon Bedrock through `InvokeModel` (the legacy integration, with ARN-versioned model IDs such as
- * `global.anthropic.claude-opus-4-6-v1`): `https://bedrock-runtime.{region}.amazonaws.com`, or a base URL of your own,
+ * Claude on Amazon Bedrock through `InvokeModel` (the `bedrock-runtime` endpoint, which takes inference profile IDs such
+ * as `global.anthropic.claude-opus-5-6`): `https://bedrock-runtime.{region}.amazonaws.com`, or a base URL of your own,
  * with a Bedrock bearer token (`Authorization: Bearer`) or, without one, AWS credentials signing each request (SigV4,
  * service `bedrock`, through the suggested `aws/aws-sdk-php`). Only Messages and token counting go: the model moves
  * into the path (`model/{model}/invoke`, `invoke-with-response-stream`, `count-tokens`), `anthropic_version` and
@@ -45,7 +45,9 @@ class Bedrock extends Platform
         // AWS's own configuration (AWS_REGION, then the config file's region for the signing profile, or the active
         // one) when the SDK is installed, else the official SDK's default region
         $region = self::filled($region) ? trim($region) : (AwsSigner::configuredRegion($awsProfile) ?? 'us-east-1');
-        $this->baseUri = self::filled($baseUrl) ? self::absoluteUrl($baseUrl) : "https://bedrock-runtime.{$region}.amazonaws.com";
+        $this->baseUri = self::filled($baseUrl)
+            ? self::absoluteUrl(self::root($baseUrl, 'Claude on Amazon Bedrock'))
+            : 'https://bedrock-runtime.'.self::hostPart($region, 'Claude on Amazon Bedrock', 'region').'.amazonaws.com';
         $this->signer = self::filled($apiKey) ? null : AwsSigner::make('Claude on Amazon Bedrock', 'bedrock', $region, $awsAccessKey, $awsSecretAccessKey, $awsSessionToken, $awsProfile);
     }
 
@@ -58,8 +60,8 @@ class Bedrock extends Platform
     {
         return new self(
             apiKey: Environment::get('AWS_BEARER_TOKEN_BEDROCK'),
-            region: $region ?? Environment::get('AWS_REGION') ?? Environment::get('AWS_DEFAULT_REGION'),
-            baseUrl: $baseUrl ?? Environment::get('ANTHROPIC_BEDROCK_BASE_URL'),
+            region: self::given($region, 'AWS_REGION', 'AWS_DEFAULT_REGION'),
+            baseUrl: self::given($baseUrl, 'ANTHROPIC_BEDROCK_BASE_URL'),
         );
     }
 
@@ -114,12 +116,7 @@ class Bedrock extends Platform
      */
     private static function invokeModel(RequestInterface $request, stdClass $body, string $basePath, bool $countTokens): RequestInterface
     {
-        $model = $body->model ?? null;
-
-        if (! is_string($model) || trim($model) === '') {
-            throw new InvalidArgumentException('A request to Claude on Amazon Bedrock needs its `model`.');
-        }
-
+        $model = self::modelSegment($body->model ?? null, 'Claude on Amazon Bedrock');
         unset($body->model);
         $body->anthropic_version ??= self::bodyVersion($request, self::VERSION);
         $betas = array_values(array_filter(array_map(trim(...), explode(',', $request->getHeaderLine('anthropic-beta'))), fn (string $beta): bool => $beta !== ''));
@@ -135,15 +132,14 @@ class Bedrock extends Platform
             $body->user_profile_id ??= $profile;
         }
 
-        // `@` and `:` stay as they are in a model ID, as the official SDK sends them
-        $model = str_replace(['%40', '%3A'], ['@', ':'], rawurlencode(trim($model)));
-
         if ($countTokens) {
             // token counting takes the Messages body wrapped, base64 encoded, with the max_tokens InvokeModel requires,
-            // above the thinking budget
+            // above the thinking budget: the request's own when it is
             $thinking = $body->thinking ?? null;
             $budget = $thinking instanceof stdClass ? $thinking->budget_tokens ?? null : null;
-            $body->max_tokens = is_int($budget) ? max(1024, $budget + 1) : 1024;
+            $budget = is_int($budget) ? $budget : 0;
+            $maxTokens = $body->max_tokens ?? null;
+            $body->max_tokens = is_int($maxTokens) && $maxTokens > $budget ? $maxTokens : max(1024, $budget + 1);
             $body = (object) ['input' => ['invokeModel' => ['body' => base64_encode(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE))]]];
             $path = "{$basePath}/model/{$model}/count-tokens";
         } else {
