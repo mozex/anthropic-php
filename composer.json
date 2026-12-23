@@ -40,6 +40,9 @@
         "psr/log": "^3.0.2",
         "symfony/var-dumper": "^7.3.5"
     },
+    "conflict": {
+        "mozex/anthropic-laravel": "<1.17.0"
+    },
     "suggest": {
         "aws/aws-sdk-php": "To sign requests to Claude Platform on AWS and Amazon Bedrock with AWS credentials",
         "google/auth": "To authenticate Claude Models on Google Cloud with application default credentials",

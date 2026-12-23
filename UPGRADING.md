@@ -1,51 +1,94 @@
 # Upgrading
 
-## To 1.22.0
+## To 1.17.0
 
-### The Organization Contracts Gain serviceAccounts(), federation(), externalKeys() And complianceSettings()
+### Nullable Properties Of A Structured Output Class Are Asked For
 
-**Likelihood Of Impact: Low**
+**Likelihood Of Impact: Medium**
 
-For implementers of the contracts: `OrganizationContract` has four new methods, for service accounts, workload identity federation, external keys and the compliance settings, and `WorkspacesContract` one, for a workspace's service accounts. A class of your own that implements either needs them:
+`Schema::format(Lead::class)` sends a nullable property (`?int $seats`, with no default or a `null` one) as required, with `null` as a value Claude can give, where it used to be optional. Claude can skip an optional property whose value your input has, and `parse()` then gave `null` without an error. Nothing changes in your class or in `parse()`, which still takes a reply without the property. A class with more than 16 of them, the classes it holds counted, goes out as before, since the API takes no more on Claude 5.5 and earlier.
 
-```php
-// OrganizationContract
-public function serviceAccounts(): ServiceAccountsContract;
-public function federation(): FederationContract;
-public function externalKeys(): ExternalKeysContract;
-public function complianceSettings(): ComplianceSettingsContract;
+`Schema::of(Lead::class)` now allows `null` for such a property (`'type' => ['integer', 'null']`), so a test that compares it, or the format, needs the new shape. If you send 16 of them beside strict tools whose own schemas have type lists or an `anyOf`, the request can pass the API's limit: give one a default, or split the class.
 
-// WorkspacesContract
-public function serviceAccounts(): WorkspaceServiceAccountsContract;
-```
-
-`Organization`, `Workspaces` and their test resources implement them. No class is final, so a subclass of one of them that already declares one of these methods needs its signature, or a new name for its method.
-
-## To 1.21.0
-
-### The Client Contract Gains organization()
+### Schema::sanitize() Moves Every Keyword That Isn't JSON Schema's
 
 **Likelihood Of Impact: Low**
 
-For implementers of the contracts: `ClientContract` has a new `organization()` method, for the Admin API. A class of your own that implements it needs it:
+A keyword such as OpenAPI's `nullable` or an `x-order` goes into the property's description, as `minimum` does, since models later than Claude 5.5 refuse it. A list of types beside an `enum` or a `const` is dropped, which the API refuses on every model. The schema of a tool with `strict: true` changes the same way.
 
-```php
-public function organization(): OrganizationContract;
-```
-
-`Client` and `ClientFake` implement it. No class is final, so a subclass of either that already declares an `organization()` method of its own needs this signature, or a new name for its method.
-
-### Booleans In The Query String Go As true Or false
+### parse() Throws On Replies That Aren't Finished
 
 **Likelihood Of Impact: Low**
 
-A boolean query parameter, at any depth, goes out as `true` or `false`, as the official SDKs send it, where earlier releases sent `1` or `0`. The API reads both. A test of your own that asserts the query string, such as `include_archived=1`, needs the new form.
+`parse()` throws a `StructuredOutputException` before it reads the reply when `stop_reason` is `schema_enforcement_failed` (new on models later than Claude 5.5: the output never matched the schema), `pause_turn`, or `model_context_window_exceeded`, whose `reason` is `max_tokens`. The last two used to be parsed, and mostly ended as `no_json`. Code that matches on `reason` may want an arm for the two new values, `schema_enforcement_failed` and `pause_turn`.
+
+### An Empty Object Inside A Tool Input Stays One
+
+**Likelihood Of Impact: Low**
+
+`toArray()` on a reply gives an empty object inside a `tool_use`, `server_tool_use` or `mcp_tool_use` block's `input` as an `ArrayObject`, which encodes as `{}`, as it already did for an input that is empty itself. It used to be `[]`, and Claude Opus 5.6, Sonnet 5.6 and Fable 5.2 refuse the thinking that follows a call sent back with it. An object whose keys count from 0 keeps them the same way. The empty objects in the schemas of a `Tool`'s own `toArray()`, and of the tools an `mcp_tool_listing` or `tool_changes` block lists, stay objects too. `$block->input` holds plain arrays, as before, so read the input there; code that passes `toArray()['content'][0]['input']['filter']` to a function that wants an array needs `(array)`.
+
+### A Callback That Throws No Longer Ends The Stream
+
+**Likelihood Of Impact: Low**
+
+An exception from `onText()` or another of a Messages stream's callbacks still reaches your loop, but the stream isn't over: catch it and read on, and `withStreamCompletionHandler()` runs once, when the stream ends, with all of its usage. It used to run as the exception was thrown, with what had arrived. If you don't read on, the handler runs when the stream is dropped, or at `close()`, a new method that ends it at once.
+
+### A Stream Reports When Its Body Runs Out Or Fails
+
+**Likelihood Of Impact: Low**
+
+A Messages stream whose body ends before `message_stop`, or fails to read (a dropped connection), now calls the factory's `withStreamCompletionHandler()` as its loop ends, where it used to wait for the stream to be dropped. The handler still runs once, with `completed()` false, but an exception it throws for a body that ran out now comes out of your loop (and `finalMessage()`), where the destructor used to swallow it.
+
+### A Stream That Goes Silent Throws TimeoutException
+
+**Likelihood Of Impact: Low**
+
+A stream that sends nothing for twice the HTTP client's timeout throws `Anthropic\Exceptions\TimeoutException` out of your loop, as a request that times out does. It used to throw the HTTP client's own `RuntimeException` ("Unable to read from stream"). `TimeoutException` isn't a `RuntimeException`, so a `catch` for that around a stream needs `TransporterException` beside it.
+
+### Streamed Requests Don't Follow Redirects
+
+**Likelihood Of Impact: Low**
+
+A stream and `batches()->results()` no longer follow a redirect with the Guzzle client, which the other calls never did: one would send your key and prompt to another host. A 3xx throws an `ErrorException` with its status. If your gateway redirects, set the base URI to where it leads.
+
+### Fallbacks Follow The Current Fallback Credit Rules
+
+**Likelihood Of Impact: Low**
+
+`RefusalFallbackMiddleware` continues a refused stream unless `fallback_has_prefill_claim` is `false`, where it needed `true`: cloud platforms can leave the field out. Once a server tool or an MCP tool has run, a retry the API rejects is sent again from the start only where the platform redeems the token no other way, so you may get the refusal, or the API's error, where the tool used to run twice. A turn with a `fallback` block also goes back without the refused model's thinking and its unfinished server tool calls.
+
+### RefusalFallbackMiddleware Doesn't Hop A Thread's Continue
+
+**Likelihood Of Impact: Low**
+
+A request continuing a message thread (`thread: {type: continue}`) holds only the new messages, so `RefusalFallbackMiddleware` sends it to the model the conversation is pinned to and returns its refusal as it is, instead of asking the next model. A thread sends the whole history again on the turn after a refusal, and the fallbacks apply there.
+
+### iterate() Goes On Past An Empty Page, And Throws When It's Stuck
+
+**Likelihood Of Impact: Low**
+
+A walk used to end at a page without items, or at one whose cursor was missing or the same as the last, even when `has_more` said there was more, and the rest was left out without a word. It now goes on past an empty page while there's a new cursor, and throws a `RuntimeException` when a page says there's more without one, after giving you that page's items. A test that queues a list fake with `'has_more' => true` needs a cursor and a next page: `ListResponse::fake(['has_more' => true, 'last_id' => 'claude-sonnet-4-6'])`, then `ListResponse::fake()`.
+
+### Files Calls Go Out On The GA API
+
+**Likelihood Of Impact: Low**
+
+The Files calls no longer send the `files-api-2025-04-14` beta header, except a list that pages with `after_id` or `before_id`, which only the beta takes. A list answers on the GA shape: `nextPage` holds the next page's `page`, `firstId`, `lastId` and `hasMore` are filled from the page's files and `nextPage`, so code reading them keeps working, and `iterate()` follows `nextPage`. If you send the beta on every request (with `withHttpHeader()` or `betas`), take it out: with it, the Files calls keep the beta's shapes, and `expiresAt` stays `null`.
+
+`FileListResponse::fake()` and `FileResponse::fake()` build the GA payloads, so a fake list's `toArray()` has `next_page` and a fake file's has `expires_at`. A test comparing either with a literal array needs the new key.
 
 ### IDs Are Encoded In The Path
 
 **Likelihood Of Impact: Low**
 
 Every method that takes an ID puts it in the path percent-encoded, as the official SDKs do, so an ID from outside your app can't send the request to another endpoint. An empty ID, `.` and `..` throw an `InvalidArgumentException` before anything is sent. The IDs the API gives you go out unchanged, and `models()->retrieve()` keeps the slashes in a gateway's model name. Code that passed a longer path as an ID, such as `files()->retrieveMetadata($id.'/content')`, needs the method for it or `request()`, and an ID you encoded yourself goes out encoded twice, so pass it as it is.
+
+### Booleans In The Query String Go As true Or false
+
+**Likelihood Of Impact: Low**
+
+A boolean query parameter, at any depth, goes out as `true` or `false`, as the official SDKs send it, where earlier releases sent `1` or `0`. The API reads both. A test of your own that asserts the query string, such as `include_archived=1`, needs the new form.
 
 ### Nested Lists In The Query String Go As key[]
 
@@ -59,100 +102,11 @@ A list inside a map, such as the analytics endpoints' `tags` filter, goes out as
 
 Earlier releases left an object without public properties out of the query without a word, so a filter given as a `Stringable` disappeared and the list came back whole. At any depth, a `Stringable` goes as its text, a date in RFC 3339 (with its fraction of a second when it has one), an `ArrayObject` or a collection as the list it holds, and any other such object throws an `InvalidArgumentException`. A list named the way the API reference names it, `'roles[]' => ['developer']`, is the same as `'roles' => ['developer']`.
 
-## To 1.20.0
-
-### fromEnvironment() Reads Profiles And Workload Identity Federation
-
-**Likelihood Of Impact: Low**
-
-With neither `ANTHROPIC_API_KEY` nor `ANTHROPIC_AUTH_TOKEN` set, `Anthropic::fromEnvironment()` threw. It now takes the credentials the official SDKs find instead: the profile `ANTHROPIC_PROFILE` names, the workload identity federation variables, or the active profile on disk (`ANTHROPIC_CONFIG_DIR`, `%APPDATA%\Anthropic` or `~/.config/anthropic`). It still throws when there are none, and, on Linux and macOS, for a profile whose files others on the machine can change or read (an `UnsafeFileException`). A test that counted on the exception should set `ANTHROPIC_CONFIG_DIR` to an empty directory, so a profile on the machine running it can't answer.
-
-### requestId Falls Back To A Platform's Request ID
-
-**Likelihood Of Impact: Low**
-
-`$response->meta()->requestId` reads `request-id`, as before, and when a response has none, AWS's `x-amzn-requestid` or Foundry's `apim-request-id`. A response that used to give `null` there can now give the platform's ID; `custom` keeps both headers as well.
-
-## To 1.19.0
-
-### Files Calls Go Out On The GA API
-
-**Likelihood Of Impact: Low**
-
-The Files calls no longer send the `files-api-2025-04-14` beta header, except a list that pages with `after_id` or `before_id`, which only the beta takes. A list answers on the GA shape: `nextPage` holds the next page's `page`, `firstId`, `lastId` and `hasMore` are filled from the page's files and `nextPage`, so code reading them keeps working, and `iterate()` follows `nextPage`. If you send the beta on every request (with `withHttpHeader()` or `betas`), take it out: with it, the Files calls keep the beta's shapes, and `expiresAt` stays `null`.
-
-`FileListResponse::fake()` and `FileResponse::fake()` build the GA payloads, so a fake list's `toArray()` has `next_page` and a fake file's has `expires_at`. A test comparing either with a literal array needs the new key.
-
 ### A POST Without Parameters Sends An Empty Object
 
 **Likelihood Of Impact: Low**
 
 A `POST` or `PUT` with no parameters, such as a batch's `cancel()` or `request('POST', $path)`, now sends the body `{}` where it sent `[]`, which the API refuses on endpoints that read a body ("The request body must be a JSON object, got list").
-
-### Skills Read The GA Shapes
-
-**Likelihood Of Impact: Low**
-
-`$client->skills()` reads the GA responses. If you send `skills-2025-10-02` on every request (with `withHttpHeader()` or `betas`), take it out: with it, the API answers in the beta's shapes (`display_title`, `latest_version`, `source` as a string), which the Skills responses don't read.
-
-### The Client Contract Gains skills() And userProfiles()
-
-**Likelihood Of Impact: Low**
-
-For implementers of the contracts: `ClientContract` has new `skills()` and `userProfiles()` methods. A class of your own that implements it needs them:
-
-```php
-public function skills(): SkillsContract;
-public function userProfiles(): UserProfilesContract;
-```
-
-`Client` and `ClientFake` implement them. No class is final, so a subclass of either that already declares a `skills()` or `userProfiles()` method of its own needs these signatures, or a new name for its method.
-
-## To 1.17.0
-
-### Nullable Properties Of A Structured Output Class Are Asked For
-
-**Likelihood Of Impact: Medium**
-
-`Schema::format(Lead::class)` sends a nullable property (`?int $seats`, with no default or a `null` one) as required, with `null` as a value Claude can give, where it used to be optional. Claude can skip an optional property whose value your input has, and `parse()` then gave `null` without an error. Nothing changes in your class or in `parse()`, which still takes a reply without the property. A class with more than 16 of them, the classes it holds counted, goes out as before, since the API takes no more on Claude 5.5 and earlier.
-
-`Schema::of(Lead::class)` now allows `null` for such a property (`'type' => ['integer', 'null']`), so a test that compares it, or the format, needs the new shape. If you send 16 of them beside strict tools whose own schemas have type lists or an `anyOf`, the request can pass the API's limit: give one a default, or split the class.
-
-### An Empty Object Inside A Tool Input Stays One
-
-**Likelihood Of Impact: Low**
-
-`toArray()` on a reply gives an empty object inside a `tool_use`, `server_tool_use` or `mcp_tool_use` block's `input` as an `ArrayObject`, which encodes as `{}`, as it already did for an input that is empty itself. It used to be `[]`, and Claude Opus 5.6, Sonnet 5.6 and Fable 5.2 refuse the thinking that follows a call sent back with it. An object whose keys count from 0 keeps them the same way. `$block->input` holds plain arrays, as before, so read the input there; code that passes `toArray()['content'][0]['input']['filter']` to a function that wants an array needs `(array)`.
-
-### Schema::sanitize() Moves Every Keyword That Isn't JSON Schema's
-
-**Likelihood Of Impact: Low**
-
-A keyword such as OpenAPI's `nullable` or an `x-order` goes into the property's description, as `minimum` does, since models later than Claude 5.5 refuse it. A list of types beside an `enum` or a `const` is dropped, which the API refuses on every model. The schema of a tool with `strict: true` changes the same way.
-
-### A Callback That Throws No Longer Ends The Stream
-
-**Likelihood Of Impact: Low**
-
-An exception from `onText()` or another of a Messages stream's callbacks still reaches your loop, but the stream isn't over: catch it and read on, and `withStreamCompletionHandler()` runs once, when the stream ends, with all of its usage. It used to run as the exception was thrown, with what had arrived. If you don't read on, the handler runs when the stream is dropped, or at `close()`, a new method that ends it at once. A subclass of `StreamResponse` with a `close()` of its own needs this signature: `public function close(): void`.
-
-### parse() Throws On Replies That Aren't Finished
-
-**Likelihood Of Impact: Low**
-
-`parse()` throws a `StructuredOutputException` before it reads the reply when `stop_reason` is `schema_enforcement_failed` (new on models later than Claude 5.5: the output never matched the schema), `pause_turn`, or `model_context_window_exceeded`, whose `reason` is `max_tokens`. The last two used to be parsed, and mostly ended as `no_json`. Code that matches on `reason` may want an arm for the two new values, `schema_enforcement_failed` and `pause_turn`.
-
-### A Stream Or A Download That Goes Silent Throws TimeoutException
-
-**Likelihood Of Impact: Low**
-
-A stream that sends nothing for twice the HTTP client's timeout throws `Anthropic\Exceptions\TimeoutException` out of your loop, as a request that times out does, and so does a `downloadStream()` that sends nothing for the timeout. Both used to throw the HTTP client's own `RuntimeException` ("Unable to read from stream"), and on Amazon Bedrock an `InternalServerException`, as if the API had failed. `TimeoutException` isn't a `RuntimeException`, so a `catch` for that around either needs `TransporterException` beside it.
-
-### Streamed Requests Don't Follow Redirects
-
-**Likelihood Of Impact: Low**
-
-A stream, a `downloadStream()` and `batches()->results()` no longer follow a redirect with the Guzzle client, which the other calls never did: one would send your key and prompt to another host. A 3xx throws an `ErrorException` with its status. If your gateway redirects, set the base URI to where it leads.
 
 ### Values That Can't Be Sent Throw As They're Set
 
@@ -160,35 +114,66 @@ A stream, a `downloadStream()` and `batches()->results()` no longer follow a red
 
 A key, an auth token or a header value with a line break or another control character inside throws an `InvalidArgumentException` that names the setting, where the HTTP client used to throw as the request was sent, with the key in its message. `withTimeout()` and `withConnectTimeout()` throw on a negative number. `withApiKey()` and `withAuthToken()` still trim what surrounds the value, such as a file's last line break.
 
-### Errors From A Cloud Platform's Own Layer Read Better
+### Errors And Request IDs Of A Cloud Platform's Own Layer Are Read
 
 **Likelihood Of Impact: Low**
 
-An error answered as `{"message": "..."}` or `{"Message": "..."}`, as the gateways of AWS and Azure answer, gives that text as the exception's message, where it used to be the raw JSON. `getRequestId()` falls back to the ID those gateways send, and `getRetryAfter()` gives 31 days at most.
+An error answered as `{"message": "..."}` or `{"Message": "..."}`, as the gateways of AWS and Azure answer, gives that text as the exception's message, where it used to be the raw JSON. When a response has no `request-id`, `getRequestId()` and `$response->meta()->requestId` give AWS's `x-amzn-requestid` or Azure's `apim-request-id`, where they gave `null`; `custom` keeps both headers as well. `getRetryAfter()` gives 31 days at most.
 
-### Fallbacks Follow The Current Fallback Credit Rules
-
-**Likelihood Of Impact: Low**
-
-`RefusalFallbackMiddleware` continues a refused stream unless `fallback_has_prefill_claim` is `false`, where it needed `true`: cloud platforms can leave the field out. Once a server tool or an MCP tool has run, a retry the API rejects is sent again from the start only where the platform redeems the token no other way, so you may get the refusal, or the API's error, where the tool used to run twice. A turn with a `fallback` block also goes back without the refused model's thinking and its unfinished server tool calls.
-
-### iterate() Goes On Past An Empty Page, And Throws When It's Stuck
+### fromEnvironment() Reads Profiles And Workload Identity Federation
 
 **Likelihood Of Impact: Low**
 
-A walk used to end at a page without items, or at one whose cursor was missing or the same as the last, even when `has_more` said there was more, and the rest was left out without a word. It now goes on past an empty page while there's a new cursor, and throws a `RuntimeException` when a page says there's more without one, after giving you that page's items. A test that queues a list fake with `'has_more' => true` needs a cursor and a next page: `ListResponse::fake(['has_more' => true, 'last_id' => 'claude-sonnet-4-6'])`, then `ListResponse::fake()`.
+With neither `ANTHROPIC_API_KEY` nor `ANTHROPIC_AUTH_TOKEN` set, `Anthropic::fromEnvironment()` threw. It now takes the credentials the official SDKs find instead: the profile `ANTHROPIC_PROFILE` names, the workload identity federation variables, or the active profile on disk (`ANTHROPIC_CONFIG_DIR`, `%APPDATA%\Anthropic` or `~/.config/anthropic`). It still throws when there are none, and, on Linux and macOS, for a profile whose files others on the machine can change or read (an `UnsafeFileException`). A test that counted on the exception should set `ANTHROPIC_CONFIG_DIR` to an empty directory, so a profile on the machine running it can't answer.
 
-### A Stream Reports When Its Body Runs Out Or Fails
-
-**Likelihood Of Impact: Low**
-
-A Messages stream whose body ends before `message_stop`, or fails to read (a dropped connection), now calls the factory's `withStreamCompletionHandler()` as its loop ends, where it used to wait for the stream to be dropped. The handler still runs once, with `completed()` false, but an exception it throws for a body that ran out now comes out of your loop (and `finalMessage()`), where the destructor used to swallow it.
-
-### RefusalFallbackMiddleware Doesn't Hop A Thread's Continue
+### Spans Count Every Attempt's Tokens
 
 **Likelihood Of Impact: Low**
 
-A request continuing a message thread (`thread: {type: continue}`) holds only the new messages, so `RefusalFallbackMiddleware` sends it to the model the conversation is pinned to and returns its refusal as it is, instead of asking the next model. A thread sends the whole history again on the turn after a refusal, and the fallbacks apply there.
+When an answer lists the attempts of a fallback in `usage.iterations`, the `gen_ai.usage.*` attributes of `OpenTelemetryMiddleware` sum them, as the official SDKs' spans do, where they held the last attempt's counts. They're higher for such a call and the same for any other. A body over 8 MB, such as a request full of images, isn't read any more, so its span has no model or settings.
+
+### The Client Contract Gains skills(), userProfiles() And organization()
+
+**Likelihood Of Impact: Low**
+
+For implementers of the contracts: `ClientContract` has three new methods, for custom skills, user profiles and the Admin API. A class of your own that implements it needs them:
+
+```php
+public function skills(): SkillsContract;
+public function userProfiles(): UserProfilesContract;
+public function organization(): OrganizationContract;
+```
+
+`Client` and `ClientFake` implement them. No class is final, so a subclass of either that already declares one of these methods needs its signature, or a new name for its method.
+
+### New Methods On Classes You May Extend
+
+**Likelihood Of Impact: Low**
+
+No class is final, so a subclass that already has a method of one of these names needs its signature, or a new name for its method:
+
+```php
+// the Messages StreamResponse
+public function onEnd(Closure $callback): static;
+public function close(): void;
+
+// Resources\Messages and Testing\Resources\MessagesTestResource
+public function thread(array $parameters = [], bool $continueUnthreaded = false): MessageThread;
+public function toolRunner(array $parameters, array $tools = [], ?int $maxIterations = null, MessageThread|bool $thread = true, bool $stream = false, bool $runToolsEagerly = false): ToolRunner|StreamingToolRunner;
+
+// Resources\Files and Testing\Resources\FilesTestResource
+public function downloadStream(string $fileId): StreamInterface;
+
+// Factory
+public function withPlatform(Platform $platform): self;
+public function withCredentials(Credentials $credentials): self;
+
+// ErrorException
+public function getErrorCode(): ?string;
+
+// ToolError
+public function resultContent(): string|array;
+```
 
 ## To 1.16.0
 
