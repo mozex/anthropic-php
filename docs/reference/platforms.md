@@ -13,7 +13,7 @@ $client = Anthropic::factory()
     ->make();
 
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5', // your deployment's name
+    'model' => 'claude-sonnet-5-6', // your deployment's name
     'max_tokens' => 1024,
     'messages' => [['role' => 'user', 'content' => 'Hello, Claude']],
 ]);
@@ -119,7 +119,7 @@ new Vertex(region: 'global', project: 'MY_PROJECT_ID'); // google/auth's applica
 new Vertex(region: 'us', project: 'MY_PROJECT_ID', tokenProvider: fn () => $accessToken);
 Vertex::fromEnvironment(); // CLOUD_ML_REGION, GOOGLE_CLOUD_PROJECT (or GCLOUD_PROJECT), ANTHROPIC_VERTEX_BASE_URL
 
-$client->messages()->create(['model' => 'claude-opus-5-5', ...]);
+$client->messages()->create(['model' => 'claude-opus-5-6', ...]);
 ```
 
 Google's Agent Platform endpoint for the region: `global` goes to `aiplatform.googleapis.com`, `us` and `eu` to their multi-region hosts, any other region to `{region}-aiplatform.googleapis.com`. A single region such as `us-east5` serves Claude Sonnet 4.6 and earlier models only, so newer ones need `global`, `us` or `eu`. The token comes as on the Anthropic managed platform above. It serves Messages and token counting only. The model moves into the path (`:rawPredict`, or `:streamRawPredict` for a stream) and the body gets `anthropic_version: vertex-2023-10-16`, or the API version you set.
