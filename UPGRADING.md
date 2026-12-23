@@ -6,7 +6,7 @@
 
 **Likelihood Of Impact: Medium**
 
-`Schema::format(Lead::class)` sends a nullable property (`?int $seats`, with no default or a `null` one) as required, with `null` as a value Claude can give, where it used to be optional. Claude can skip an optional property whose value your input has, and `parse()` then gave `null` without an error. Nothing changes in your class or in `parse()`, which still takes a reply without the property. A class with more than 16 of them, the classes it holds counted, goes out as before, since the API takes no more on Claude 5.5 and earlier.
+`Schema::format(Lead::class)` sends a nullable property (`?int $seats`, with no default or a `null` one) as required, with `null` as a value Claude can give, where it used to be optional. Claude can skip an optional property whose value your input has, and `parse()` then gave `null` without an error. Your class needs no change, and `parse()` takes `null` for the property as well as a reply without it. A class with more than 16 of them, those of the classes it holds counted and enums not, goes out as before, since the API takes no more on Claude 5.5 and earlier.
 
 `Schema::of(Lead::class)` now allows `null` for such a property (`'type' => ['integer', 'null']`), so a test that compares it, or the format, needs the new shape. If you send 16 of them beside strict tools whose own schemas have type lists or an `anyOf`, the request can pass the API's limit: give one a default, or split the class.
 
@@ -20,19 +20,13 @@ A keyword such as OpenAPI's `nullable` or an `x-order` goes into the property's 
 
 **Likelihood Of Impact: Low**
 
-`parse()` throws a `StructuredOutputException` before it reads the reply when `stop_reason` is `schema_enforcement_failed` (new on models later than Claude 5.5: the output never matched the schema), `pause_turn`, or `model_context_window_exceeded`, whose `reason` is `max_tokens`. The last two used to be parsed, and mostly ended as `no_json`. Code that matches on `reason` may want an arm for the two new values, `schema_enforcement_failed` and `pause_turn`.
+`parse()` throws a `StructuredOutputException` before it reads the reply when `stop_reason` is `schema_enforcement_failed` (new on models later than Claude 5.5: the output never matched the schema), `pause_turn`, or `model_context_window_exceeded`, whose `reason` is `max_tokens`. All three used to be parsed, and mostly ended as `no_json` or `invalid`. Code that matches on `reason` may want an arm for the two new values, `schema_enforcement_failed` and `pause_turn`.
 
 ### An Empty Object Inside A Tool Input Stays One
 
 **Likelihood Of Impact: Low**
 
 `toArray()` on a reply gives an empty object inside a `tool_use`, `server_tool_use` or `mcp_tool_use` block's `input` as an `ArrayObject`, which encodes as `{}`, as it already did for an input that is empty itself. It used to be `[]`, and Claude Opus 5.6, Sonnet 5.6 and Fable 5.2 refuse the thinking that follows a call sent back with it. An object whose keys count from 0 keeps them the same way. The empty objects in the schemas of a `Tool`'s own `toArray()`, and of the tools an `mcp_tool_listing` or `tool_changes` block lists, stay objects too. `$block->input` holds plain arrays, as before, so read the input there; code that passes `toArray()['content'][0]['input']['filter']` to a function that wants an array needs `(array)`.
-
-### A Callback That Throws No Longer Ends The Stream
-
-**Likelihood Of Impact: Low**
-
-An exception from `onText()` or another of a Messages stream's callbacks still reaches your loop, but the stream isn't over: catch it and read on, and `withStreamCompletionHandler()` runs once, when the stream ends, with all of its usage. It used to run as the exception was thrown, with what had arrived. If you don't read on, the handler runs when the stream is dropped, or at `close()`, a new method that ends it at once.
 
 ### A Stream Reports When Its Body Runs Out Or Fails
 
@@ -56,13 +50,13 @@ A stream and `batches()->results()` no longer follow a redirect with the Guzzle 
 
 **Likelihood Of Impact: Low**
 
-`RefusalFallbackMiddleware` continues a refused stream unless `fallback_has_prefill_claim` is `false`, where it needed `true`: cloud platforms can leave the field out. Once a server tool or an MCP tool has run, a retry the API rejects is sent again from the start only where the platform redeems the token no other way, so you may get the refusal, or the API's error, where the tool used to run twice. A turn with a `fallback` block also goes back without the refused model's thinking and its unfinished server tool calls.
+`RefusalFallbackMiddleware` continues a refused stream unless `fallback_has_prefill_claim` is `false`, where it needed `true`: cloud platforms can leave the field out. Once a server tool or an MCP tool has run, a retry the API rejects is sent again from the start only where the platform redeems the token no other way, so you may get the refusal, or the API's error, where the tool used to run twice. A turn with a `fallback` block also goes back without the refused model's thinking and its unfinished server tool calls. In `usage.iterations`, the attempt that served is always a `fallback_message`, under the model name the API answered with rather than the one in your list, so code that prices attempts by your list's names needs the API's.
 
 ### RefusalFallbackMiddleware Doesn't Hop A Thread's Continue
 
 **Likelihood Of Impact: Low**
 
-A request continuing a message thread (`thread: {type: continue}`) holds only the new messages, so `RefusalFallbackMiddleware` sends it to the model the conversation is pinned to and returns its refusal as it is, instead of asking the next model. A thread sends the whole history again on the turn after a refusal, and the fallbacks apply there.
+A request continuing a message thread (`thread: {type: continue}`) holds only the new messages, so `RefusalFallbackMiddleware` sends it to the model the conversation is pinned to and returns its refusal as it is, instead of asking the next model. `messages()->thread()`, new in this release, sends the whole history again on the turn after a refusal, and the fallbacks apply there. If you write the `thread` parameter yourself, send the whole history again.
 
 ### iterate() Goes On Past An Empty Page, And Throws When It's Stuck
 
@@ -146,6 +140,12 @@ public function organization(): OrganizationContract;
 
 `Client` and `ClientFake` implement them. No class is final, so a subclass of either that already declares one of these methods needs its signature, or a new name for its method.
 
+### Older Versions Of anthropic-laravel Do Not Install Beside It
+
+**Likelihood Of Impact: Low**
+
+If you use `mozex/anthropic-laravel`, update both packages together: `composer update mozex/anthropic-php mozex/anthropic-laravel`. Its versions 1.13 to 1.16 implement `ClientContract` without the methods above, so Composer keeps this release away from every version below 1.17. An app that can't move to it, such as one on Laravel 11, stays on 1.16 of this package.
+
 ### New Methods On Classes You May Extend
 
 **Likelihood Of Impact: Low**
@@ -173,6 +173,14 @@ public function getErrorCode(): ?string;
 
 // ToolError
 public function resultContent(): string|array;
+
+// StructuredOutputException
+public static function windowExceeded(): self;
+public static function schemaEnforcementFailed(): self;
+public static function paused(): self;
+
+// Anthropic
+public static function webhook(?string $secret = null): Webhook;
 ```
 
 ## To 1.16.0
