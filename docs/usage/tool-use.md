@@ -13,7 +13,7 @@ Tools are defined in the `tools` array. Each tool needs a `name`, `description`,
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => [
         [
@@ -67,7 +67,7 @@ class GetWeather
 $weather = Tool::fromClass(GetWeather::class);
 
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => [$weather->toArray()],
     'messages' => [
@@ -125,7 +125,7 @@ $weather = Tool::make('get_weather', fn (string $location): string => json_encod
 $sum = Tool::make('calculate_sum', fn (float $a, float $b): string => (string) ($a + $b), 'Add two numbers together.');
 
 $parameters = [
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [['role' => 'user', 'content' => "What's the weather like in Paris? Also, what's 15 + 27?"]],
 ];
@@ -189,7 +189,7 @@ A streamed reply can change models partway, when Claude refuses and a [fallback 
 
 Add `runToolsEagerly: true` to start each tool call while the reply is still streaming, as soon as Claude has moved on from it: when the next block starts, or when the reply stops with `tool_use`. A call never starts before your loop and the stream's callbacks are done with that event. The last call of a reply that `max_tokens` cuts off never starts early, since its input can be incomplete, and once a reply is handed to a [fallback model](./messages.md#falling-back-to-another-model) no call does.
 
-No call starts early once you take the turn over (`pushMessages()`, `setMessagesParams()`) or stop the run. A turn whose stream fails ends the run, even when your loop catches the error. Starting early is optimistic: if the reply changes course, a tool may already have run, and when a fallback model took over, its result isn't sent. Hold the calls that aren't safe to run twice with `deferToolCall()`. They run once the reply is done, and `deferredToolCalls()` lists them so you can ask before the loop goes on:
+No call starts early once you take the turn over (`pushMessages()`, `setMessagesParams()`) or stop the run. A turn whose stream fails ends the run, even when your loop catches the error. Starting early is optimistic: if the reply changes course, a tool may already have run, and when a fallback model took over, or the reply stopped with `schema_enforcement_failed`, its result isn't sent. Hold the calls that aren't safe to run twice with `deferToolCall()`. They run once the reply is done, and `deferredToolCalls()` lists them so you can ask before the loop goes on:
 
 ```php
 $runner = $client->messages()->toolRunner($parameters, $tools, stream: true, runToolsEagerly: true);
@@ -209,7 +209,7 @@ foreach ($runner as $stream) {
 }
 ```
 
-`generateToolResponse()` gives the user message of `tool_result` blocks that will answer the current reply, in either mode. Each call runs once, whether it started early, ran here or ran in the loop, so you can send the results yourself with `pushMessages($reply, $runner->generateToolResponse())`.
+`generateToolResponse()` gives the user message of `tool_result` blocks that will answer the current reply, in either mode. Each call runs once, whether it started early, ran here or ran in the loop, so you can send the results yourself with `pushMessages($reply, $runner->generateToolResponse())`. It's `null` for a reply that calls no tool, and for one to discard: a refusal, or output that never matched its schema.
 
 ### Tracing a run
 
@@ -231,7 +231,7 @@ use Anthropic\Tools\Memory\FilesystemMemoryTool;
 $memory = new FilesystemMemoryTool(__DIR__.'/storage/memory');
 
 $reply = $client->messages()->toolRunner([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [['role' => 'user', 'content' => 'Remember that customer Acme Corp prefers email follow-ups.']],
 ], [$memory])->runUntilDone();
@@ -364,7 +364,7 @@ After executing the tool, you send the result back to Claude in a `tool_result` 
 ```php
 // 1. First request: Claude asks to call a tool
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => $tools, // same tools array as before
     'messages' => [
@@ -377,7 +377,7 @@ $weatherData = getWeather('San Francisco, CA', 'fahrenheit');
 
 // 3. Second request: send the result back
 $followUp = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => $tools,
     'messages' => [
@@ -433,7 +433,7 @@ Computer use and browser use come as toolsets: one entry in `tools` gives Claude
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 4096,
     'tools' => [
         ['type' => 'computer_toolset_20260801'],
@@ -445,7 +445,7 @@ $response = $client->messages()->create([
 ]);
 ```
 
-`configs` turns members on or off (`'configs' => ['zoom' => ['enabled' => false]]`). Claude 5.5 models take computer use only through `computer_toolset_20260801` on the Claude API; older models such as Opus 4.6 and Sonnet 4.6 use `computer_20251124` with the `computer-use-2025-11-24` beta.
+`configs` turns members on or off (`'configs' => ['zoom' => ['enabled' => false]]`). Claude 5.2 and later models take computer use only through `computer_toolset_20260801` on the Claude API; older models such as Opus 4.6 and Sonnet 4.6 use `computer_20251124` with the `computer-use-2025-11-24` beta.
 
 A call to a member tool has its toolset's name in `toolset_name`:
 
@@ -498,7 +498,7 @@ Claude will typically apologize and either try again with different arguments or
 
 ## Strict schema validation
 
-Add `'strict' => true` to a tool definition to guarantee Claude's tool calls always match your schema exactly:
+Add `'strict' => true` to a tool definition to hold Claude's tool calls to your schema:
 
 ```php
 [
@@ -515,9 +515,9 @@ Add `'strict' => true` to a tool definition to guarantee Claude's tool calls alw
 ]
 ```
 
-Without `strict`, Claude usually follows the schema but might occasionally produce unexpected fields or types. With `strict`, the output is guaranteed to conform.
+Without `strict`, Claude usually follows the schema but might occasionally produce unexpected fields or types. With it, a call that reaches you matches the schema. On models later than Claude 5.5, Claude can fail to match it: the reply then stops with `schema_enforcement_failed`, without the failed call and those after it. An earlier call can still be in there, so run tools only when `stop_reason` is `tool_use`, and send the request again, as [structured output](./structured-output.md#when-the-output-never-matches) does. The tool runner ends its run on such a reply and runs none of its calls.
 
-A request takes at most 20 strict tools, 24 optional parameters and 16 parameters with a union type (`anyOf` or a type list), counted across every strict tool and structured output schema in it. A nullable or defaulted parameter of a `Tool` counts as optional.
+Up to Claude 5.5, a request takes at most 20 strict tools, 24 optional parameters and 16 parameters with a union type (`anyOf` or a type list), counted across every strict tool and structured output schema in it. A nullable or defaulted parameter of a `Tool` counts as optional. Later models take 256 strict tools and have no other fixed limit, though a very complex schema is still refused.
 
 ## Controlling tool use
 
@@ -543,7 +543,7 @@ $response = $client->messages()->create([
 'tool_choice' => ['type' => 'none']
 ```
 
-Forcing a tool doesn't work everywhere. Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and Mythos 5.1 return a 400 for `any` and `tool`; use `auto` with [strict tool use](#strict-schema-validation) or structured outputs there. Budget-based [thinking](./thinking.md#budget-based-thinking) (`'type' => 'enabled'`) also supports only `auto` and `none`. Where forcing is accepted, the response starts with the `tool_use` block and has no `thinking` block.
+Forcing a tool doesn't work everywhere. Every Fable, Mythos, Opus and Sonnet model from Claude 5.1 on returns a 400 for `any` and `tool`; use `auto` with [strict tool use](#strict-schema-validation) or structured outputs there. Budget-based [thinking](./thinking.md#budget-based-thinking) (`'type' => 'enabled'`) also supports only `auto` and `none`. Where forcing is accepted, the response starts with the `tool_use` block and has no `thinking` block.
 
 ## Streaming with tool use
 

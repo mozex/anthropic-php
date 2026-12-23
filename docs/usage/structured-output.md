@@ -23,7 +23,7 @@ class Contact
 }
 
 $response = $client->messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Extract the key information from this email: John Smith (john@example.com) is interested in our Enterprise plan and wants to schedule a demo for next Tuesday at 2pm.'],
@@ -85,9 +85,29 @@ A schema array of your own goes to the API as it is, as the docs say a raw schem
 | `reason` | When |
 |----------|------|
 | `refusal` | Claude refused, so the reply needn't match the schema: `stop_details` says why |
-| `max_tokens` | The JSON was cut off. Send the request again with more `max_tokens` |
+| `max_tokens` | The JSON was cut off. Send the request again with more `max_tokens`, or a shorter conversation when the reply's `stop_reason` is `model_context_window_exceeded` |
+| `schema_enforcement_failed` | Claude's output never matched the schema, so the API ended the reply. It happens on models later than Claude 5.5 only |
+| `pause_turn` | The turn isn't finished, which happens with server tools: [send it back](./messages.md#the-pause_turn-stop-reason) to let Claude go on |
 | `no_json` | The last text block isn't JSON, or the reply has no text block |
 | `invalid` | The JSON breaks the schema as written, a moved constraint for instance. `$e->errors` lists each problem with its path, such as `$.seats: should be at most 500` |
+
+### When the output never matches
+
+Up to Claude 5.5, the API holds the reply to your schema. Later models, Opus 5.6 and Sonnet 5.6 among them, can miss it, and the reply then stops with `schema_enforcement_failed`. Its content can be empty or cut short, so discard it: don't run its tool calls or put it in the history. The request itself is valid, so send it again:
+
+```php
+try {
+    $lead = $client->messages()->create($parameters)->parse(Lead::class);
+} catch (StructuredOutputException $e) {
+    if ($e->reason !== 'schema_enforcement_failed') {
+        throw $e;
+    }
+
+    $lead = $client->messages()->create($parameters)->parse(Lead::class);
+}
+```
+
+You're billed for both. When it keeps failing, check that the prompt and the schema ask for the same keys, and that a value the input can lack is nullable. A [message thread](./threads.md) and the [tool runner](./tool-use.md#the-tool-runner) discard such a reply themselves.
 
 ## Arrays, streams and token counts
 

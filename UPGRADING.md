@@ -39,7 +39,7 @@ public function organization(): OrganizationContract;
 
 **Likelihood Of Impact: Low**
 
-A boolean query parameter, at the top level or in a top-level list, goes out as `true` or `false`, as the official SDKs send it, where earlier releases sent `1` or `0`. The API reads both. A test of your own that asserts the query string, such as `include_archived=1`, needs the new form.
+A boolean query parameter, at any depth, goes out as `true` or `false`, as the official SDKs send it, where earlier releases sent `1` or `0`. The API reads both. A test of your own that asserts the query string, such as `include_archived=1`, needs the new form.
 
 ### IDs Are Encoded In The Path
 
@@ -47,11 +47,17 @@ A boolean query parameter, at the top level or in a top-level list, goes out as 
 
 Every method that takes an ID puts it in the path percent-encoded, as the official SDKs do, so an ID from outside your app can't send the request to another endpoint. An empty ID, `.` and `..` throw an `InvalidArgumentException` before anything is sent. The IDs the API gives you go out unchanged, and `models()->retrieve()` keeps the slashes in a gateway's model name. Code that passed a longer path as an ID, such as `files()->retrieveMetadata($id.'/content')`, needs the method for it or `request()`, and an ID you encoded yourself goes out encoded twice, so pass it as it is.
 
+### Nested Lists In The Query String Go As key[]
+
+**Likelihood Of Impact: Low**
+
+A list inside a map, such as the analytics endpoints' `tags` filter, goes out as `tags[claude_project][cost_code][]=CC4410`, the form the API reference gives, where earlier releases sent `tags[claude_project][cost_code][0]=CC4410`. A list of maps inside another array keeps its indexes. Only `request()` could send one before, so a test of your own that asserts such a query string needs the new form.
+
 ### Objects In The Query String Are Sent Or Throw
 
 **Likelihood Of Impact: Low**
 
-Earlier releases left an object without public properties out of the query without a word, so a filter given as a `Stringable` disappeared and the list came back whole. At the top level or in a list, a `Stringable` goes as its text, a date in RFC 3339, an `ArrayObject` or a collection as the list it holds, and any other such object throws an `InvalidArgumentException`. A list named the way the API reference names it, `'roles[]' => ['developer']`, is the same as `'roles' => ['developer']`.
+Earlier releases left an object without public properties out of the query without a word, so a filter given as a `Stringable` disappeared and the list came back whole. At any depth, a `Stringable` goes as its text, a date in RFC 3339 (with its fraction of a second when it has one), an `ArrayObject` or a collection as the list it holds, and any other such object throws an `InvalidArgumentException`. A list named the way the API reference names it, `'roles[]' => ['developer']`, is the same as `'roles' => ['developer']`.
 
 ## To 1.20.0
 
@@ -103,6 +109,12 @@ public function userProfiles(): UserProfilesContract;
 `Client` and `ClientFake` implement them. No class is final, so a subclass of either that already declares a `skills()` or `userProfiles()` method of its own needs these signatures, or a new name for its method.
 
 ## To 1.17.0
+
+### parse() Throws On Replies That Aren't Finished
+
+**Likelihood Of Impact: Low**
+
+`parse()` throws a `StructuredOutputException` before it reads the reply when `stop_reason` is `schema_enforcement_failed` (new on models later than Claude 5.5: the output never matched the schema), `pause_turn`, or `model_context_window_exceeded`, whose `reason` is `max_tokens`. The last two used to be parsed, and mostly ended as `no_json`. Code that matches on `reason` may want an arm for the two new values, `schema_enforcement_failed` and `pause_turn`.
 
 ### A Stream Reports When Its Body Runs Out Or Fails
 

@@ -119,7 +119,7 @@ class StreamingToolRunner extends BaseToolRunner
     /**
      * The calls of the current reply that `deferToolCall()` holds, in Claude's order, as their `tool_use` blocks: read
      * it once the stream is done. One a refused model made before a fallback took over isn't among them, since it never
-     * runs. Empty without `runToolsEagerly`.
+     * runs, and none is when the reply is refused or never matched its schema. Empty without `runToolsEagerly`.
      *
      * @return list<array<array-key, mixed>>
      */
@@ -209,6 +209,12 @@ class StreamingToolRunner extends BaseToolRunner
      */
     private function track(CreateStreamedResponse $event, StreamResponse $stream): void
     {
+        // a refusal, or output that never matched its schema: none of the reply's calls run, those that waited either
+        if ($event->type === 'message_delta' && in_array($event->delta->stop_reason, ['refusal', 'schema_enforcement_failed'], true)) {
+            $this->ready = $this->streamed = [];
+            $this->closed = null;
+        }
+
         // the caller is done with the event that showed Claude had moved on from these
         $this->startReady();
 

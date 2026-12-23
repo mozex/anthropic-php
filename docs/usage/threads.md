@@ -7,7 +7,7 @@ A message thread keeps the conversation on the API's side, so each turn sends on
 
 ```php
 $thread = $client->messages()->thread([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'system' => 'Answer in one short sentence.',
 ]);
@@ -43,9 +43,12 @@ Some replies are never continued:
 |---------------|-------------------------|
 | The API lost the thread (`thread_not_found`), or it was already continued elsewhere (`thread_already_continued`, `thread_continue_in_flight`) | The turn goes again at once as a new thread, with the whole history |
 | Claude refused | The refusal isn't recorded, its messages are taken back, and the next turn starts a new thread |
+| The output never matched the schema (`schema_enforcement_failed`) | The same as a refusal, but the request was fine: send the message again. Staged messages stay, so a turn sent with `append()` goes again with `send()` alone |
 | A fallback model wrote the reply (a `fallback_message` in `usage.iterations`) | Starts a new thread, since a thread keeps one model. When the refusal came partway through a stream, the history goes without the refused model's thinking and the tool calls nothing answered |
-| The reply ran out of tokens on a tool call | Starts a new thread, without that call unless your message holds its result |
+| The reply was cut short on a tool call, by `max_tokens`, a full context window or a stop sequence | Starts a new thread, without that call unless your message holds its result |
 | A request the API can't thread (`thread_unsupported_request`) | Throws, unless the thread was built with `continueUnthreaded: true` |
+
+The API also holds a thread to the `model`, `thinking`, `tool_choice`, `output_config`, `context_management`, MCP servers and betas of its first request. A turn that changes one gets a `BadRequestException` with the error code `thread_fingerprint_mismatch`, so give an output format when you build the thread, and start a new one to change it.
 
 With `continueUnthreaded: true`, a thread the API loses twice in a row also goes on without one. `stopThreading()` does the same on purpose: every later turn sends the whole history, with no `thread` and no beta. A history sent again leaves out the cache breakpoints of its earlier messages, which add up over a long conversation past what the API allows, and keeps those of the new ones.
 
@@ -65,7 +68,7 @@ foreach ($stream->text() as $text) {
 }
 ```
 
-The turn is in progress until the stream is read to its end, fails, or is dropped, so a stream you hold unread keeps the thread busy. Messages appended in the meantime go with the next turn, and a stream dropped before its reply starts takes its turn's messages back. A stream that ends early records the blocks that finished (and any unfinished text), and the next turn sends them again in a new thread, since the API keeps a whole reply or none of it. A tool call among them, a web search cut off before its results included, stays in `messages()` but isn't sent unless your next message answers it: the API refuses a history with a call that has no result.
+The turn is in progress until the stream is read to its end, fails, or is dropped, so a stream you hold unread keeps the thread busy. Messages appended in the meantime go with the next turn, and a stream dropped before its reply starts takes its turn's messages back. A stream that ends early records the blocks that finished (and any unfinished text), and the next turn sends them again in a new thread, since the API keeps a whole reply or none of it. A tool call among them, a web search cut off before its results included, stays in `messages()` but isn't sent unless your next message answers it: the API refuses a history with a call that has no result. With structured output or a strict tool, a stream that ends early records none of its reply, since what arrived may not match the schema: `send()` without a message tries the turn again.
 
 ## Storing a thread
 
@@ -104,7 +107,7 @@ use Anthropic\Testing\ClientFake;
 
 $client = new ClientFake([CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU']), CreateResponse::fake()]);
 
-$thread = $client->messages()->thread(['model' => 'claude-sonnet-5-5', 'max_tokens' => 1024]);
+$thread = $client->messages()->thread(['model' => 'claude-sonnet-5-6', 'max_tokens' => 1024]);
 $thread->send(['role' => 'user', 'content' => 'Hello']);
 $thread->send(['role' => 'user', 'content' => 'And again']);
 

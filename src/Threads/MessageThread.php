@@ -205,7 +205,8 @@ class MessageThread
     /**
      * Sends the next turn like `send()` and returns its stream. The turn is in progress until the stream is read to its
      * end, fails, or is dropped (a stream held unread keeps the thread busy); a stream that ends early records the
-     * blocks that finished, and the next turn sends them again in a new thread.
+     * blocks that finished, and the next turn sends them again in a new thread. With structured output or a strict tool
+     * it records none of the reply, only what was sent.
      *
      * @param  array<array-key, mixed>|CreateResponse|null  $messages
      * @param  array<string, mixed>  $parameters
@@ -224,6 +225,7 @@ class MessageThread
         }
 
         $finished = 0;
+        $enforcesSchema = self::enforcesSchema(self::overlay($this->fields, $parameters));
 
         return $stream
             ->onEvent(function (CreateStreamedResponse $event) use (&$finished): void {
@@ -231,14 +233,14 @@ class MessageThread
                     $finished++;
                 }
             })
-            ->onEnd(function (StreamResponse $stream) use (&$finished, $createdWith): void {
+            ->onEnd(function (StreamResponse $stream) use (&$finished, $createdWith, $enforcesSchema): void {
                 $message = $stream->currentMessage();
 
                 try {
                     if ($stream->completed() && $message !== null) {
                         $this->recordReply($message, $createdWith);
                     } elseif ($message !== null) {
-                        $this->recordPartialReply($message, $finished);
+                        $this->recordPartialReply($message, $finished, $enforcesSchema);
                     }
                 } finally {
                     $this->endTurn();
@@ -441,6 +443,18 @@ class MessageThread
     public static function sameMessage(array|CreateResponse $message, array|CreateResponse $other): bool
     {
         return self::json(self::messageParam($message)) === self::json(self::messageParam($other));
+    }
+
+    /**
+     * Whether the API says to discard a reply: a refusal, or output that never matched its schema. It stays out of the
+     * history, and none of its calls run. What led to a refusal has to change before it's sent again; what led to a
+     * failed schema hasn't.
+     *
+     * @internal for the tool runner and the Laravel package
+     */
+    public static function discards(CreateResponse $reply): bool
+    {
+        return in_array($reply->stop_reason, ['refusal', 'schema_enforcement_failed'], true);
     }
 
     /**
@@ -662,12 +676,12 @@ class MessageThread
     }
 
     /**
-     * Whether a reply ran out of tokens on a tool call nobody will answer: it's recorded as one whose stream ended early
-     * is.
+     * Whether a reply was cut short on a tool call nobody will answer (out of tokens, or at a stop sequence, which can
+     * keep a call whose input isn't whole): it's recorded as one whose stream ended early is.
      */
     private static function endsOnACutCall(CreateResponse $reply): bool
     {
-        if (! in_array($reply->stop_reason, ['max_tokens', 'model_context_window_exceeded'], true)) {
+        if (! in_array($reply->stop_reason, ['max_tokens', 'model_context_window_exceeded', 'stop_sequence'], true)) {
             return false;
         }
 
@@ -777,14 +791,14 @@ class MessageThread
     }
 
     /**
-     * A refused turn isn't recorded: the API can hold it all the same, and a `continue` can't take it back, so the next
-     * turn starts a new thread.
+     * A discarded reply isn't recorded: the API can hold the turn all the same, and a `continue` can't take it back, so the
+     * next turn starts a new thread.
      *
      * @param  array{fields: array{system: mixed, tools: mixed}, json: array{system: string, tools: string}}  $createdWith
      */
     private function recordReply(CreateResponse $reply, array $createdWith): void
     {
-        if ($reply->stop_reason === 'refusal') {
+        if (self::discards($reply)) {
             $this->startNewThread();
 
             return;
@@ -813,6 +827,28 @@ class MessageThread
         $this->fields = self::withContainerOf($this->fields, $reply);
     }
 
+    /**
+     * Whether a turn's output is held to a schema: structured output, or a strict tool.
+     *
+     * @param  array<string, mixed>  $fields
+     */
+    private static function enforcesSchema(array $fields): bool
+    {
+        $outputConfig = is_array($fields['output_config'] ?? null) ? $fields['output_config'] : [];
+
+        if (($outputConfig['format'] ?? $fields['output_format'] ?? null) !== null) {
+            return true;
+        }
+
+        foreach (isset($fields['tools']) ? self::definitions($fields['tools']) : [] as $tool) {
+            if (is_array($tool) && ($tool['strict'] ?? false) === true) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static function isFromAFallbackModel(CreateResponse $reply): bool
     {
         foreach ($reply->usage->iterations ?? [] as $iteration) {
@@ -826,18 +862,19 @@ class MessageThread
 
     /**
      * The API holds the whole reply or none of it, so the next turn starts a new thread; an unfinished block other than
-     * text is dropped, since its input or signature is incomplete.
+     * text is dropped, since its input or signature is incomplete. With an enforced schema none of it is kept, as the docs
+     * say: the output can be short of the schema, or its calls unsafe to run.
      */
-    private function recordPartialReply(CreateResponse $snapshot, int $finished): void
+    private function recordPartialReply(CreateResponse $snapshot, int $finished, bool $enforcesSchema): void
     {
         $this->startNewThread();
 
-        if ($snapshot->stop_reason === 'refusal') {
+        if (self::discards($snapshot)) {
             return;
         }
 
-        $content = array_slice($snapshot->content, 0, $finished);
-        $unfinished = $snapshot->content[$finished] ?? null;
+        $content = $enforcesSchema ? [] : array_slice($snapshot->content, 0, $finished);
+        $unfinished = $enforcesSchema ? null : $snapshot->content[$finished] ?? null;
 
         if ($unfinished instanceof CreateResponseContent && $unfinished->type === 'text' && ($unfinished->text ?? '') !== '') {
             $content[] = $unfinished;

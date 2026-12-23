@@ -125,16 +125,22 @@ class CreateResponse implements ResponseContract, ResponseHasMetaInformationCont
      * @param  class-string<T>|array<array-key, mixed>  $schema
      * @return ($schema is class-string<T> ? T : mixed)
      *
-     * @throws StructuredOutputException when Claude refused or ran out of tokens, or the reply isn't the schema's
+     * @throws StructuredOutputException when Claude refused, ran out of tokens, hasn't finished or never matched the
+     *                                   schema, or the reply isn't the schema's
      */
     public function parse(string|array $schema): mixed
     {
-        if ($this->stop_reason === 'refusal') {
-            throw StructuredOutputException::refused();
-        }
+        $exception = match ($this->stop_reason) {
+            'refusal' => StructuredOutputException::refused(),
+            'schema_enforcement_failed' => StructuredOutputException::schemaEnforcementFailed(),
+            'max_tokens' => StructuredOutputException::truncated(),
+            'model_context_window_exceeded' => StructuredOutputException::windowExceeded(),
+            'pause_turn' => StructuredOutputException::paused(),
+            default => null,
+        };
 
-        if ($this->stop_reason === 'max_tokens') {
-            throw StructuredOutputException::truncated();
+        if ($exception !== null) {
+            throw $exception;
         }
 
         $text = null;

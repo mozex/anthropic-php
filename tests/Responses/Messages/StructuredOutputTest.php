@@ -52,7 +52,7 @@ test('parse() reads the last text block, after thinking', function () {
     expect($response->parse(SchemaContact::class)->email)->toBe('john@example.com');
 });
 
-test('parse() throws on a refusal, a cut-off reply, no JSON, and a reply the schema rejects', function (Closure $response, string $reason) {
+test('parse() throws on a refusal, a cut-off or unfinished reply, a failed schema, no JSON, and a reply the schema rejects', function (Closure $response, string $reason) {
     try {
         $response()->parse(SchemaContact::class);
         $this->fail('parse() went through.');
@@ -62,6 +62,11 @@ test('parse() throws on a refusal, a cut-off reply, no JSON, and a reply the sch
 })->with([
     'a refusal' => [fn () => structuredReply(['stop_reason' => 'refusal']), 'refusal'],
     'max_tokens' => [fn () => structuredReply(['stop_reason' => 'max_tokens']), 'max_tokens'],
+    // even with JSON in the reply: the API says to discard it, and that content can be empty or cut short
+    'a schema never matched' => [fn () => structuredReply(['stop_reason' => 'schema_enforcement_failed']), 'schema_enforcement_failed'],
+    'a schema never matched, with nothing in the reply' => [fn () => structuredReply(['stop_reason' => 'schema_enforcement_failed', 'content' => []]), 'schema_enforcement_failed'],
+    'a full context window' => [fn () => structuredReply(['stop_reason' => 'model_context_window_exceeded']), 'max_tokens'],
+    'a paused turn' => [fn () => structuredReply(['stop_reason' => 'pause_turn']), 'pause_turn'],
     // the default fake's text
     'no JSON' => [fn () => CreateResponse::fake(), 'no_json'],
     'a rejected reply' => [fn () => incompleteStructuredReply(), 'invalid'],
@@ -69,6 +74,11 @@ test('parse() throws on a refusal, a cut-off reply, no JSON, and a reply the sch
 
 test('a rejected reply names what is wrong', function () {
     expect(fn () => incompleteStructuredReply()->parse(SchemaContact::class))->toThrow(StructuredOutputException::class, '$.demo_requested: is required');
+});
+
+test('a full context window isn\'t told to ask for more tokens', function () {
+    expect(fn () => structuredReply(['stop_reason' => 'model_context_window_exceeded'])->parse(SchemaContact::class))->toThrow(StructuredOutputException::class, 'send a shorter conversation')
+        ->and(fn () => structuredReply(['stop_reason' => 'max_tokens'])->parse(SchemaContact::class))->toThrow(StructuredOutputException::class, 'send the request again with more');
 });
 
 test('parse() on a stream reads it to the end, then parses its message', function () {

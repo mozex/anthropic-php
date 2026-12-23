@@ -481,3 +481,61 @@ test('an answer made for the reply is never sent after a message the caller push
 
     expect(array_column(runnerSent($fake)[1]['messages'], 'content'))->toBe([runnerParameters()['messages'][0]['content'], 'Never mind, what time is it?']);
 });
+
+test('a discarded reply ends the run without its calls running or the reply staying in the history', function (string $stopReason, bool $thread) {
+    $ran = [];
+    $tool = Tool::make('get_weather', function (string $location) use (&$ran): string {
+        $ran[] = $location;
+
+        return 'Sunny';
+    });
+    // composed: the page on output that never matches says an earlier call can stay in the reply
+    $failed = runnerReply([Blocks::toolUse('get_weather', ['location' => 'Rome'], 'toolu_01T1x1fJ34qAmk2tNTrN7Up6')], $stopReason, 'msg_011CgZT9zeQfqX2AGTJXoTEF');
+    $fake = new ClientFake([runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'], 'toolu_01A09q90qw90lq917835lq9')]), $failed]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$tool], thread: $thread);
+    $answers = [];
+
+    foreach ($runner as $reply) {
+        $answers[] = $runner->generateToolResponse();
+    }
+
+    expect($reply->stop_reason)->toBe($stopReason)
+        ->and($ran)->toBe(['Paris'])
+        ->and($answers[1])->toBeNull()
+        // the turn before it stays, its results waiting to be sent again
+        ->and(array_column($runner->getParams()['messages'], 'role'))->toBe(['user', 'assistant', 'user']);
+})->with(['refusal', 'schema_enforcement_failed'])->with(['threaded' => true, 'unthreaded' => false]);
+
+test('a discarded reply pushed onto the history has none of its calls run', function (string $stopReason, bool $thread) {
+    $ran = 0;
+    $tool = Tool::make('get_weather', function (string $location) use (&$ran): string {
+        $ran++;
+
+        return 'Sunny';
+    });
+    $fake = new ClientFake([runnerReply([Blocks::toolUse('get_weather', ['location' => 'Paris'])], $stopReason), runnerAnswer()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$tool], maxIterations: 2, thread: $thread);
+
+    foreach ($runner as $reply) {
+        if ($reply->stop_reason === $stopReason) {
+            $runner->pushMessages($reply);
+        }
+    }
+
+    expect($ran)->toBe(0);
+})->with(['refusal', 'schema_enforcement_failed'])->with(['threaded' => true, 'unthreaded' => false]);
+
+test('a compaction after a discarded reply leaves the reply out', function (bool $thread) {
+    $failed = runnerReply([], 'schema_enforcement_failed');
+    $fake = new ClientFake([$failed, runnerCompaction()]);
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather()], thread: $thread);
+
+    foreach ($runner as $reply) {
+        if ($reply->stop_reason === 'schema_enforcement_failed') {
+            $runner->compactBeforeNextTurn();
+        }
+    }
+
+    // an assistant turn without content is a 400
+    expect(array_column(runnerSent($fake)[1]['messages'], 'role'))->toBe(['user']);
+})->with(['threaded' => true, 'unthreaded' => false]);

@@ -157,6 +157,11 @@ abstract class BaseToolRunner implements IteratorAggregate
     private array|CreateResponse|null $answeredFor = null;
 
     /**
+     * The current reply when the API says to discard it, so its calls never run, whoever puts it in the history.
+     */
+    private ?CreateResponse $discarded = null;
+
+    /**
      * The turn the caller is handling, or the last one.
      *
      * @var TItem|null
@@ -275,6 +280,7 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             $this->messagesWithoutReply = $this->thread?->messages();
             $this->ran = [];
+            $this->discarded = null;
             $this->forgetAnswer();
             $item = $this->current = $this->sendTurn();
 
@@ -298,6 +304,7 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             $callerMessages = $this->history();
             $this->messagesWithoutReply = null;
+            $this->discarded = MessageThread::discards($message) ? $message : null;
             $next = self::nextStep($message->stop_reason);
             $paused = $next === self::RESUME;
 
@@ -314,7 +321,10 @@ abstract class BaseToolRunner implements IteratorAggregate
 
             // a caller that changed the history while handling the reply is keeping it: nothing is appended for it
             if (! $this->changedByCaller()) {
-                $this->messages[] = MessageThread::messageParameter($message);
+                // a reply the API says to discard stays out of the history, as a thread keeps it out
+                if (! MessageThread::discards($message)) {
+                    $this->messages[] = MessageThread::messageParameter($message);
+                }
 
                 if ($next === self::STOP) {
                     $final = $message;
@@ -374,7 +384,8 @@ abstract class BaseToolRunner implements IteratorAggregate
     /**
      * The user message of `tool_result` blocks answering the current reply's tool calls, which the loop then sends as
      * it is: each call runs once, here or in the loop, and one a streamed reply started early isn't run again. Null
-     * when the reply calls no tool. A streamed turn is read to its end first. To send the results yourself while
+     * when the reply calls no tool, or is one to discard: a refusal, or output that never matched its schema
+     * (`schema_enforcement_failed`). A streamed turn is read to its end first. To send the results yourself while
      * handling a reply: `pushMessages($reply, $runner->generateToolResponse())`.
      *
      * @return array{role: 'user', content: list<array<string, mixed>>}|null
@@ -749,7 +760,9 @@ abstract class BaseToolRunner implements IteratorAggregate
      */
     private function answer(array|CreateResponse|null $message): ?array
     {
-        if ($message === null) {
+        // a discarded reply's calls never run, one the caller pushed onto the history either
+        if ($message === null || ($message instanceof CreateResponse && MessageThread::discards($message))
+            || ($this->discarded !== null && MessageThread::sameMessage($this->discarded, $message))) {
             return null;
         }
 
@@ -1166,13 +1179,13 @@ abstract class BaseToolRunner implements IteratorAggregate
 
     /**
      * The compaction to send now that the run ended on this reply: none when it ends with tool calls never run, since
-     * the API can't compact a conversation whose last turn has an unanswered call.
+     * the API can't compact a conversation whose last turn has an unanswered call. A discarded reply's aren't in it.
      *
      * @return array<string, mixed>|null
      */
     private function pendingCompactionAfter(CreateResponse $final): ?array
     {
-        if (self::toolCalls($final->content) !== []) {
+        if (! MessageThread::discards($final) && self::toolCalls($final->content) !== []) {
             $this->pendingCompaction = null;
         }
 
@@ -1244,7 +1257,8 @@ abstract class BaseToolRunner implements IteratorAggregate
             'tool_use' => self::RUN_TOOLS,
             // pause_after_compaction hands the turn back before Claude answers; sending it back as it is goes on
             'pause_turn', 'compaction' => self::RESUME,
-            // end_turn, stop_sequence, max_tokens, model_context_window_exceeded, refusal, and a reason newer than this
+            // end_turn, stop_sequence, max_tokens, model_context_window_exceeded, refusal, schema_enforcement_failed, and
+            // a reason newer than this
             default => self::STOP,
         };
     }

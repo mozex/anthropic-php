@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Anthropic\Exceptions\BadRequestException;
 use Anthropic\Exceptions\InvalidArgumentException;
+use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Resources\Messages;
 use Anthropic\Responses\Messages\CreateResponse;
@@ -512,4 +513,77 @@ test('parameters() give plain arrays, and a history with an empty tool input sen
     $rebuilt->send(['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => $tool['id'], 'content' => '15 degrees']]]);
 
     expect(json_encode(sentTurns($fake)[1]['messages'][1]['content'][0]['input']))->toBe('{}');
+});
+
+test('a reply that never matched its schema is not recorded, streamed or not, and its message goes again in a new thread', function (bool $stream) {
+    // composed: the page on output that never matches says content can be empty, or JSON cut short, and stop_details null
+    $failed = threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF', '{"name": "Jo', ['stop_reason' => 'schema_enforcement_failed', 'stop_details' => null]);
+    $fake = new ClientFake([threadReply(), $stream ? CreateStreamedResponse::fake($failed) : $failed, threadReply('msg_01XFDUDYJgAACzvnptvVoYEL')]);
+    $thread = threadOn($fake);
+
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+    $reply = $stream ? $thread->sendStream(['role' => 'user', 'content' => 'And again'])->finalMessage() : $thread->send(['role' => 'user', 'content' => 'And again']);
+    $kept = $thread->messages();
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    expect($reply->stop_reason)->toBe('schema_enforcement_failed')
+        ->and(array_column($kept, 'role'))->toBe(['user', 'assistant'])
+        ->and(sentTurns($fake)[2]['thread'])->toBe(['type' => 'create'])
+        ->and(array_column(sentTurns($fake)[2]['messages'], 'role'))->toBe(['user', 'assistant', 'user']);
+})->with(['plain' => false, 'streamed' => true]);
+
+test('staged messages stay when the reply never matched its schema, so send() with nothing new tries again', function () {
+    $result = ['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => '15 degrees']]];
+    $call = CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'content' => [Blocks::toolUse('get_weather', ['location' => 'Paris'], 'toolu_01A09q90qw90lq917835lq9')], 'stop_reason' => 'tool_use']);
+    $fake = new ClientFake([$call, threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF', '', ['stop_reason' => 'schema_enforcement_failed']), threadReply('msg_01XFDUDYJgAACzvnptvVoYEL')]);
+    $thread = threadOn($fake);
+
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+    $thread->append($result);
+    $thread->send();
+    $thread->send();
+
+    expect(sentTurns($fake)[2]['thread'])->toBe(['type' => 'create'])
+        ->and(sentTurns($fake)[2]['messages'][2])->toBe($result)
+        ->and($thread->messages())->toHaveCount(4);
+});
+
+test('what a stream cut short under a schema had sent never goes back, dropped or ended by an error event', function (array $fields, int $count, bool $error) {
+    // composed: the streaming page's text events, cut before the block stops
+    $events = [
+        ['type' => 'message_start', 'message' => ['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-haiku-4-5', 'content' => [], 'stop_reason' => null, 'stop_sequence' => null, 'usage' => ['input_tokens' => 25, 'output_tokens' => 1]]],
+        ['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'text', 'text' => '']],
+        ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'text_delta', 'text' => '{"name": "Jo']],
+        ...($error ? [['type' => 'error', 'error' => ['type' => 'overloaded_error', 'message' => 'Overloaded']]] : []),
+    ];
+    $fake = new ClientFake([CreateStreamedResponse::fake($events), threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
+    $thread = threadOn($fake, $fields);
+
+    try {
+        iterator_to_array($thread->sendStream(['role' => 'user', 'content' => 'Hello']));
+    } catch (OverloadedException) {
+        // the error event's
+    }
+
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    expect(array_filter(array_column(sentTurns($fake)[1]['messages'], 'role'), fn (string $role): bool => $role === 'assistant'))->toHaveCount($count);
+})->with([
+    'structured output' => [['output_config' => ['format' => ['type' => 'json_schema', 'schema' => ['type' => 'object']]]], 0],
+    'the deprecated output_format' => [['output_format' => ['type' => 'json_schema', 'schema' => ['type' => 'object']]], 0],
+    'a strict definition' => [['tools' => [['name' => 'get_weather', 'strict' => true, 'input_schema' => ['type' => 'object']]]], 0],
+    'neither' => [['output_config' => ['effort' => 'low']], 1],
+])->with(['dropped' => false, 'an error event' => true]);
+
+test('a call kept at a stop sequence goes back without it, in a new thread', function () {
+    // the later-models page: at a stop sequence the response can keep a cut-off call
+    $cut = CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'stop_sequence', 'content' => [Blocks::text('Let me check.'), Blocks::toolUse('get_weather', ['location' => 'San Fra'])]]);
+    $fake = new ClientFake([$cut, threadReply('msg_011CgZT9zeQfqX2AGTJXoTEF')]);
+    $thread = threadOn($fake);
+
+    $thread->send(['role' => 'user', 'content' => 'Hello']);
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    expect(sentTurns($fake)[1]['thread'])->toBe(['type' => 'create'])
+        ->and(sentTurns($fake)[1]['messages'][1])->toBe(['role' => 'assistant', 'content' => [Blocks::text('Let me check.')]]);
 });
