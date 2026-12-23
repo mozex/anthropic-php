@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Anthropic\Credentials;
 
 use Anthropic\Contracts\TokenProviderContract;
+use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\OAuthException;
+use Anthropic\Exceptions\RetryableException;
+use Anthropic\Exceptions\UnsafeFileException;
 use Anthropic\ValueObjects\AccessToken;
 use Throwable;
 
@@ -86,6 +89,8 @@ class TokenCache implements TokenProviderContract
      * the token, and without one that works every later request would fail.
      *
      * @throws OAuthException when the exchange got no answer, or one that says to try later
+     * @throws ConnectionException|RetryableException when a provider of your own throws one, which the client's retries take up
+     * @throws UnsafeFileException when a profile's file can't be trusted any more
      */
     public function renew(AccessToken $refused): bool
     {
@@ -99,9 +104,10 @@ class TokenCache implements TokenProviderContract
         try {
             return $this->refresh($refused)->token() !== $refused->token();
         } catch (Throwable $exception) {
-            $later = $exception instanceof OAuthException && (in_array($exception->statusCode, [0, 429], true) || $exception->statusCode >= 500);
+            $thrown = $exception instanceof ConnectionException || $exception instanceof RetryableException || $exception instanceof UnsafeFileException
+                || ($exception instanceof OAuthException && (in_array($exception->statusCode, [0, 429], true) || $exception->statusCode >= 500));
 
-            return $later ? throw $exception : false;
+            return $thrown ? throw $exception : false;
         }
     }
 

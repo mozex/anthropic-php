@@ -421,6 +421,39 @@ test('after a 401, a token that can\'t be asked for leaves the API\'s error', fu
         ->and($exchanges)->toHaveCount(1);
 });
 
+test('after a 401, a provider of your own that\'s out of reach is retried, and an unsafe file is thrown', function () {
+    $history = [];
+    $answers = [new AccessToken('revoked'), new ConnectionException(new ConnectException('Connection refused', new Request('GET', 'https://vault.example.com'))), new AccessToken('fresh')];
+    $provider = new class($answers) implements TokenProviderContract
+    {
+        /**
+         * @param  list<AccessToken|Throwable>  $answers
+         */
+        public function __construct(private array $answers) {}
+
+        public function fetchToken(): AccessToken
+        {
+            $answer = array_shift($this->answers);
+
+            return $answer instanceof AccessToken ? $answer : throw $answer;
+        }
+    };
+    $refused = fn (): Response => new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"invalid token"}}');
+    $client = Anthropic::factory()
+        ->withCredentials(Credentials::token($provider))
+        ->withHttpClient(platformHttp($history, $refused(), $refused(), platformAnswer()))
+        ->withMaxRetries(1)
+        ->withRetrySleep(fn () => null)
+        ->make();
+
+    $client->messages()->create(platformMessage());
+
+    $unsafe = new TokenCache(new $provider([new AccessToken('revoked'), new UnsafeFileException('The profile file is refused')]));
+
+    expect(array_map(fn (int $index): string => sentRequest($history, $index)->getHeaderLine('Authorization'), [0, 1, 2]))->toBe(['Bearer revoked', 'Bearer revoked', 'Bearer fresh'])
+        ->and(fn () => $unsafe->renew($unsafe->fetchToken()))->toThrow(UnsafeFileException::class);
+});
+
 test('a 401 resends the whole body, and a 403 isn\'t about the token', function () {
     $exchanges = [];
     $history = [];
@@ -1279,6 +1312,7 @@ test('Google\'s refusal has its status and the error it names, and nothing of wh
     'refused by an API' => [fn () => googleRefusal(403, '{"error":{"code":403,"message":"Permission denied on resource.","status":"PERMISSION_DENIED"}}'), OAuthException::class, 403, 'Google gave no access token: status 403: PERMISSION_DENIED Permission denied on resource.'],
     // composed: echoes of the request
     'a gateway that echoes the request' => [fn () => googleRefusal(502, 'Bad gateway: '.googleTokenRequest()->getBody()), OAuthException::class, 502, 'Google gave no access token: status 502'],
+    'an error about what else was sent' => [fn () => googleRefusal(400, '{"error":"invalid_request","error_description":"unknown grant refresh_token"}'), OAuthException::class, 400, 'Google gave no access token: status 400: invalid_request unknown grant refresh_token'],
     'an error that does' => [fn () => googleRefusal(400, '{"error":"invalid_request","error_description":"bad 1//google-refresh-token or 1%2F%2Fgoogle-refresh-token"}'), OAuthException::class, 400, 'Google gave no access token: status 400: invalid_request bad ******** or ********'],
     'out of reach' => [fn () => new ConnectException('Connection refused', googleTokenRequest()), ConnectionException::class, null, 'Google gave no access token: Connection refused'],
     'cut off' => [fn () => new RequestException('Connection reset', googleTokenRequest()), ConnectionException::class, null, 'Google gave no access token: Connection reset'],

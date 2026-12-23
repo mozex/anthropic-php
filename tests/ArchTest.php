@@ -92,6 +92,9 @@ arch('platforms')->expect('Anthropic\Platforms')->toOnlyUse([
 arch('credentials')->expect('Anthropic\Credentials')->toOnlyUse([
     'Anthropic\Contracts\TokenProviderContract',
     'Anthropic\Environment',
+    // a provider of the caller's, whose failures the client's retries take up
+    'Anthropic\Exceptions\ConnectionException',
+    'Anthropic\Exceptions\RetryableException',
     'Anthropic\Exceptions\InvalidArgumentException',
     'Anthropic\Exceptions\OAuthException',
     'Anthropic\Exceptions\UnsafeFileException',

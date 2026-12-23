@@ -231,9 +231,13 @@ TransporterException (HTTP client/network errors)
 └── ConnectionException
     └── TimeoutException
 UnserializableResponse (a 2xx response that isn't valid JSON)
+OAuthException (a refused token: OAuth credentials and Google Cloud only)
+UnsafeFileException (a profile's file others can change or read)
 ```
 
-A practical catch block that covers everything:
+The last two come from [credentials](./credentials.md), and `OAuthException` from the [Google platforms](./platforms.md) too, before a request reaches the API. A client with an API key never throws either.
+
+A practical catch block that covers everything a client with an API key throws:
 
 ```php
 use Anthropic\Exceptions\ErrorException;

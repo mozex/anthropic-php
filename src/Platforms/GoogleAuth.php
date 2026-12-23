@@ -39,6 +39,11 @@ class GoogleAuth
 
     private const RETRY_SECONDS = 10;
 
+    /**
+     * The fields of a token request that no message may hold.
+     */
+    private const SECRET_FIELDS = ['refresh_token', 'client_secret', 'assertion', 'subject_token', 'actor_token'];
+
     private ?FetchAuthTokenInterface $credentials;
 
     private ?string $token = null;
@@ -197,8 +202,8 @@ class GoogleAuth
         // a form, but for a Google API's JSON
         parse_str((string) $request->getBody(), $sent);
 
-        foreach (array_filter($sent, fn (mixed $value): bool => is_string($value) && strlen($value) >= 8) as $value) {
-            $reason = str_replace([$value, rawurlencode($value), urlencode($value)], '********', $reason);
+        foreach (array_intersect_key($sent, array_flip(self::SECRET_FIELDS)) as $value) {
+            $reason = is_string($value) && $value !== '' ? str_replace([$value, rawurlencode($value), urlencode($value)], '********', $reason) : $reason;
         }
 
         return $reason === '' ? '' : ": {$reason}";

@@ -57,7 +57,7 @@ An `oidc_federation` profile runs the exchange above; its `identity_token` reads
 
 The environment fills what a profile leaves out (its organization, workspace, rule, service account and identity token) and never overrides what it sets.
 
-A login is refreshed only when the credentials file, or its directory, can be written. Each refresh can replace the refresh token, so on a read-only mount the first one would use up the token in the file and lose its replacement. The client throws instead, once the stored access token is about to expire.
+A login is refreshed only when the credentials file can be written or replaced (one mounted read-only on its own can't be). Each refresh can replace the refresh token, so on a read-only mount the first one would use up the token in the file and lose its replacement. The client throws instead, once the stored access token is about to expire.
 
 On Linux and macOS the client checks who else can touch a profile's files, as the official SDKs do, and throws an `Anthropic\Exceptions\UnsafeFileException` that says how to fix it. A config file (`active_config` too) can't be writable by its group or by others, since its `base_url` decides where your tokens go; a credentials file has to be `chmod 600`. Both have to belong to the user PHP runs as, or to root.
 
