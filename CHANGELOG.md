@@ -2,6 +2,47 @@
 
 All notable changes to `anthropic-php` will be documented in this file.
 
+## 1.17.0 - 2026-12-23
+
+### What's Changed
+
+* The tool runner: `$client->messages()->toolRunner($parameters, $tools)` runs the tools Claude calls and sends their results until a reply calls none. `stream: true` yields each turn's stream, `runToolsEagerly: true` starts a tool while the reply is still streaming, and `onToolCall()`, `pushMessages()`, `addTools()` and `compactBeforeNextTurn()` let you step in between turns. `withTracing()` records the run and each tool call as OpenTelemetry spans, with no tool data in them.
+* Message threads (beta): `$client->messages()->thread([...])` keeps the conversation on the API's side, so each `send()` or `sendStream()` after the first carries only its new messages. A thread the API lost goes again as a new one. `toArray()` and `restore()` keep a thread in your own storage, and `fork()` branches from an earlier message.
+* The memory tool: `new FilesystemMemoryTool($directory)` gives Claude a memory in a directory, with every path held inside `/memories`. Extend `StoredMemoryTool` to keep it somewhere else.
+* Computer and browser toolsets: extend `ComputerToolset` or `BrowserToolset` with the actions your machine or browser can run, and give it to the tool runner. A `confirm` callback, a URL policy and a file policy guard what runs.
+* MCP: `Mcp::tools()` turns an MCP server's tools into tool runner tools, with a `prefix` for two servers that name a tool alike. `Mcp::messages()` and `Mcp::resourceToContent()` do the same for its prompts and resources, and `McpServer` builds the MCP connector's entries.
+* Cloud platforms: `Factory::withPlatform()` sends requests to Microsoft Foundry, Claude Platform on AWS, Amazon Bedrock (its Messages endpoint and `InvokeModel`) or Google Cloud (Anthropic managed and Google managed). Signing with AWS credentials needs `aws/aws-sdk-php`, and Google's application default credentials need `google/auth`. Neither is installed unless you add it.
+* OAuth credentials: `Factory::withCredentials()` takes workload identity federation, an `ant` profile or a token provider of your own, and refreshes the token before it expires. `Anthropic::fromEnvironment()` looks for them when no key or token is set.
+* The Admin API: `$client->organization()` manages members, invites, API keys, workspaces, service accounts, workload identity federation, external keys and the compliance settings, and reads the organization's rate limits, usage and cost.
+* Files is out of beta, with `expiresAt` on a file and `nextPage` on a list. `Upload::fromPath()`, `fromStream()` and `fromString()` upload a file under the name you give it, and `downloadStream()` reads a large file without holding it in memory.
+* Skills: `$client->skills()` creates, lists and deletes custom skills and their versions, and `Upload::fromDirectory()` uploads a skill's folder.
+* User profiles: `$client->userProfiles()` manages the profiles that attribute requests to your end customers, and shows each one's enforcement status.
+* Webhooks: `Anthropic::webhook()->unwrap($body, $headers)` verifies a delivery's signature and reads its event, with no extra package. `headers()` signs a body for your tests.
+* `Schema::format()` asks Claude for a class's nullable properties, with `null` allowed, so a value your input has isn't skipped. `parse()` says when a reply never matched its schema (`schema_enforcement_failed`) or when the turn is only paused.
+* A Messages stream has `onEnd()`, called once however the stream ends, and `close()`. `ErrorException` has `getErrorCode()`, which tells apart errors that share a type.
+* `RefusalFallbackMiddleware` follows the current fallback credit rules. On a stream, once a server tool has run, a retry the API rejects isn't sent again from the start unless the platform takes no other kind.
+
+#### Fixes
+
+* Streamed responses arrive event by event again. Since 1.10.0, events were held back and handed over in batches.
+* A stream that goes silent throws `TimeoutException`, as a request that times out does.
+* Streamed requests follow no redirect, so your key and prompt stay with the host you set.
+* An empty object inside a tool call's input goes back to the API as `{}`. It went back as `[]`, which Claude's newest models refuse in a history with thinking.
+* `Schema::sanitize()` moves `nullable` and other keywords the newest models refuse into the description.
+* Every ID is encoded in the request's path, and an empty one, `.` or `..` throws, so an ID from outside your app can't reach another endpoint.
+* A `Stringable`, a date or a collection works as a query filter. It used to be left out, so the list came back unfiltered.
+* `iterate()` goes on past an empty page, and throws when the API gives no way to the rest of the items.
+* A `POST` without parameters sends `{}`. It sent `[]`, which some endpoints refuse.
+* A key, token or header with a line break is refused as you set it, and the message never repeats it.
+* An error from the gateways of AWS or Azure gives its own message and request ID.
+* `OpenTelemetryMiddleware` counts the tokens of every fallback attempt.
+
+If you use `mozex/anthropic-laravel`, update both packages together: `composer update mozex/anthropic-php mozex/anthropic-laravel`. This release doesn't install beside a version of it older than 1.17.
+
+`UPGRADING.md` lists the changes that can affect code written against 1.16, such as a structured output class's nullable properties now being asked for, or a class of yours that implements `ClientContract`.
+
+**Full Changelog**: https://github.com/mozex/anthropic-php/compare/1.16.0...1.17.0
+
 ## 1.16.0 - 2026-11-30
 
 ### What's Changed
@@ -152,6 +193,7 @@ $response->usage->iterations;                           // per-attempt records u
 
 
 
+
 ```
 When streaming, `outputTokensDetails` arrives on the final `message_delta` event.
 
@@ -182,6 +224,7 @@ $response->context_management; // ['applied_edits' => [...]] or null
 
 
 
+
 ```
 #### Cache diagnostics (beta)
 
@@ -190,6 +233,7 @@ With the `cache-diagnosis-2026-04-07` header and a `diagnostics` request paramet
 ```php
 $response->diagnostics?->cache_miss_reason?->type;                      // 'system_changed'
 $response->diagnostics?->cache_miss_reason?->cache_missed_input_tokens; // 41850
+
 
 
 
@@ -238,6 +282,7 @@ $response = $client->messages()->create([
         ],
     ]],
 ]);
+
 
 
 
