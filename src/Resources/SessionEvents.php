@@ -92,6 +92,11 @@ class SessionEvents implements SessionEventsContract
         return new SessionEventStream($this->transporter->requestStream($payload));
     }
 
+    private function sendOnce(string $sessionId, array $parameters): SentSessionEventsResponse
+    {
+        return (new self($this->transporter->withOptions(['max_retries' => 0])))->send($sessionId, $parameters);
+    }
+
     private function session(string $sessionId): SessionResponse
     {
         return (new Sessions($this->transporter))->retrieve($sessionId);

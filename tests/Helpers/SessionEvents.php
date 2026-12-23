@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Anthropic\Client;
+use Anthropic\Factory;
 use Anthropic\Responses\Sessions\SessionEvent;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Handler\MockHandler;
@@ -167,10 +168,20 @@ function sessionHistory(array $events, ?string $nextPage = null): Response
  */
 function scriptedClient(array &$history, Response|Throwable ...$answers): Client
 {
+    return scriptedFactory($history, ...$answers)->make();
+}
+
+/**
+ * The factory of such a client, for one with settings of its own.
+ *
+ * @param  array<int, array<string, mixed>>  $history
+ */
+function scriptedFactory(array &$history, Response|Throwable ...$answers): Factory
+{
     $stack = HandlerStack::create(new MockHandler($answers));
     $stack->push(Middleware::history($history));
 
-    return Anthropic::factory()->withApiKey('foo')->withHttpClient(new GuzzleClient(['handler' => $stack]))->make();
+    return Anthropic::factory()->withApiKey('foo')->withHttpClient(new GuzzleClient(['handler' => $stack]));
 }
 
 /**

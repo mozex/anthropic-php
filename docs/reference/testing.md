@@ -105,6 +105,9 @@ Every response class has a `fake()` method:
 | `Sessions\SessionResourceResponse::fake()` | Session resources add/retrieve/update |
 | `Sessions\SessionResourceListResponse::fake()` | Session resources list |
 | `Sessions\DeletedSessionResourceResponse::fake()` | Session resources delete |
+| `Sessions\SessionEventListResponse::fake()` | Session events list |
+| `Sessions\SentSessionEventsResponse::fake()` | Session events send |
+| `Sessions\SessionEventStream::fake()` | Session events stream |
 | `Organization\OrganizationResponse::fake()` | Organization retrieve |
 | `Organization\UserResponse::fake()` | Organization users retrieve/update |
 | `Organization\UserListResponse::fake()` | Organization users list |
@@ -275,6 +278,32 @@ $client = new ClientFake([
 ```
 
 Like a stream fake, it takes headers for `meta()` as a second argument.
+
+## Faking a session's events
+
+`SessionEventStream::fake()` takes a list of events. `respondTo()` gives them to every stream, and `follow()` takes the session and its history from the other fakes:
+
+```php
+use Anthropic\Resources\SessionEvents;
+use Anthropic\Responses\Sessions\SessionEventStream;
+
+$client = new ClientFake;
+$client->respondTo([SessionEvents::class, 'stream'], fn () => SessionEventStream::fake([
+    ['type' => 'agent.message', 'id' => 'sevt_1', 'processed_at' => '2026-03-15T10:00:00Z', 'content' => [['type' => 'text', 'text' => 'It shipped on Monday.']]],
+    ['type' => 'session.status_idle', 'id' => 'sevt_2', 'processed_at' => '2026-03-15T10:00:01Z', 'stop_reason' => ['type' => 'end_turn']],
+]));
+
+$events = $client->sessions()->events()->follow('sesn_1', send: [
+    ['type' => 'user.message', 'content' => [['type' => 'text', 'text' => 'Where is my order?']]],
+]);
+
+// your loop over $events
+
+$client->assertSent(SessionEvents::class, fn (string $method, string $sessionId, array $parameters): bool => $method === 'send'
+    && $parameters['events'][0]['type'] === 'user.message');
+```
+
+A list that doesn't end the session gets a `session.status_terminated` after its last event, so `follow()` ends in a test even when your loop doesn't. On the fake it never sleeps, and it throws after 100 connections. A stream can be read once, so give `respondTo()` a closure, as above, that makes a new one each time. To queue the responses instead, give each connection its stream, a `SessionResponse` and a `SessionEventListResponse`, in that order, and the first one a `SentSessionEventsResponse` after them when it sends something.
 
 ## Record and replay
 

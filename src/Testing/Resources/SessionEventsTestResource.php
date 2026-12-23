@@ -16,6 +16,7 @@ use Anthropic\Responses\Sessions\SessionResponse;
 use Anthropic\Testing\Resources\Concerns\Testable;
 use Closure;
 use Generator;
+use RuntimeException;
 
 class SessionEventsTestResource implements SessionEventsContract
 {
@@ -60,7 +61,7 @@ class SessionEventsTestResource implements SessionEventsContract
     /**
      * Follows a session as the client does, without its pauses: each connection takes a stream (`stream`), the session
      * (`Sessions::class`'s `retrieve`) and its history (`list`) from the fake, in that order, and the first one then the
-     * answer to what it sends (`send`).
+     * answer to what it sends (`send`). It gives up after 100 connections, where the client would go on.
      *
      * @param  array<string, mixed>  $parameters
      * @param  list<array<string, mixed>>  $send
@@ -69,7 +70,18 @@ class SessionEventsTestResource implements SessionEventsContract
      */
     public function follow(string $sessionId, array $parameters = [], array $send = [], ?Closure $sleep = null): Generator
     {
-        return $this->reconnect($sessionId, $parameters, $send, $sleep ?? static function (int $seconds): void {});
+        $pauses = 0;
+
+        return $this->reconnect($sessionId, $parameters, $send, $sleep ?? static function (int $seconds) use (&$pauses): void {
+            if (++$pauses === 100) {
+                throw new RuntimeException('follow() connected 100 times, and the session never ended. A stream can be read once: give respondTo() a closure that makes a new one each time, or leave the loop at the event you wait for.');
+            }
+        });
+    }
+
+    private function sendOnce(string $sessionId, array $parameters): SentSessionEventsResponse
+    {
+        return $this->send($sessionId, $parameters);
     }
 
     private function session(string $sessionId): SessionResponse

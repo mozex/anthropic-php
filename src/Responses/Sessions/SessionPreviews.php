@@ -9,8 +9,8 @@ namespace Anthropic\Responses\Sessions;
  * ['agent.message']]` and pass every event to `add()`: a preview grows with each `event_delta`, and goes when its whole
  * `agent.message` arrives, or at the `span.model_request_end` of a request that failed or was interrupted.
  *
- * A preview is the start of the text and can stop short of it, since the API leaves deltas out under load: show it,
- * and keep the message.
+ * A preview is the start of the text and can stop short of it, since the API can stop sending deltas under load: show
+ * it, and keep the message.
  */
 class SessionPreviews
 {

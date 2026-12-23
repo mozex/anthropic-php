@@ -169,7 +169,7 @@ Without `initial_events` the session is created `idle` and waits for its first m
 | `rescheduling` | Something failed for a moment, and it's trying again |
 | `terminated` | It ended with an error it can't recover from, or you archived it |
 
-A session that finishes its work goes `idle`, so you can send it another message days later. Its sandbox is kept for 30 days from its creation; after that a new message starts in an empty one, with the conversation intact.
+A session that finishes its work goes `idle`, so you can [send it another message](#talking-to-a-session) days later. Its sandbox is kept for 30 days from its creation; after that a new message starts in an empty one, with the conversation intact.
 
 ### Setting a budget
 
@@ -200,6 +200,140 @@ $session->usage->serverToolUse?->webSearchRequests;
 $session->usage->activeSeconds;                        // 342.5
 $session->usage->listCost?->amount;                    // '187', all of it at list prices
 ```
+
+## Talking to a session
+
+`events()->follow()` sends a message and gives you what happens next, one event at a time:
+
+```php
+use Anthropic\Responses\Sessions\SessionPreviews;
+
+$previews = new SessionPreviews;
+
+$events = $client->sessions()->events()->follow(
+    $session->id,
+    ['event_deltas' => ['agent.message']],
+    send: [['type' => 'user.message', 'content' => [['type' => 'text', 'text' => 'Summarize the repo README']]]],
+);
+
+foreach ($events as $event) {
+    $previews->add($event);
+
+    match ($event->type) {
+        'event_delta' => render($event->eventId, $previews->text($event->eventId)), // the text so far
+        'agent.message' => render($event->id, $event->text()),                      // the whole message
+        'agent.tool_use' => render($event->id, "Running {$event->name}..."),
+        'session.error' => error_log($event->error['message']),
+        default => null,
+    };
+
+    if ($event->type === 'session.status_idle') {
+        break;
+    }
+}
+
+$event->stopReason; // 'end_turn'
+```
+
+A session can work for an hour, and a connection can drop at any time. When one does, `follow()` opens another, reads the history for what it missed and goes on, so each event reaches you once. It waits a second before the first new connection and up to 10 between later ones, or for as long as the API asks. A stream that stays silent for twice your [timeout](../reference/configuration.md#timeout-configuration) counts as dropped too, since the API sends nothing while a session is quiet.
+
+Your message comes first in the loop, with a null `processedAt` until the agent takes it, and again once it has. `follow()` sends it once, whatever your `max_retries` is. If that fails, it throws rather than try again, because the message may have arrived. Only a [rate limit](../reference/error-handling.md#rate-limit-errors)'s 429, which says it didn't, is waited out.
+
+Without `send`, the loop starts with the session's whole history and then goes on live. That's what a page that opens an existing session needs. Keep the IDs of the events you've stored and skip those.
+
+The loop ends by itself when the session is archived, deleted or `terminated`. An idle session is only waiting, so leave the loop at the `session.status_idle` you're after:
+
+| `stopReason` | What the session waits for |
+|--------------|----------------------------|
+| `end_turn` | Your next message. The agent finished, or you interrupted it |
+| `requires_action` | An answer to the tool calls in `$event->callsToAnswer()` |
+| `budget_reached` | A higher budget, or none (`['budget' => null]`) |
+| `retries_exhausted` | A new message, after an error that wouldn't go away. The `session.error` before it says which |
+| `refusal` | A new message. `$event->stopDetails` has the reason |
+
+If the session was still working when you sent the message, the first idle can belong to the turn before. Wait until your message has its `processedAt`, then take the next idle.
+
+### Previews
+
+By default an answer arrives as one `agent.message` when it's finished. `event_deltas` adds the text as it's written, and `SessionPreviews` puts the pieces together. `text($eventId)` gives one message so far and `all()` every open one. A preview goes away when its message arrives, or when the request behind it fails, so a view that draws `all()` after each event never shows a dead one.
+
+Under load the API can stop sending pieces partway, so a preview may stop early. Store the message, not the preview.
+
+A stream has no previews of an answer that was already under way when it opened. If you call `send()` first and `follow()` after it, you'll usually miss the first one, so pass the message to `follow()`.
+
+### The events
+
+Every event is a `SessionEvent`. `type` says what happened, and a property its type doesn't have is `null`. These are the ones you'll use most:
+
+| `type` | Properties |
+|--------|------------|
+| `agent.message` | `text()`, `content` |
+| `agent.tool_use`, `agent.mcp_tool_use`, `agent.custom_tool_use` | `name`, `input`, `evaluatedPermission`, `mcpServerName`; `isToolCall()` is true for all three |
+| `agent.tool_result`, `agent.mcp_tool_result` | `toolUseId` or `mcpToolUseId`, `text()`, `isError` |
+| `session.status_idle` | `stopReason`, `callsToAnswer()` |
+| `session.error` | `error`, with its `type`, `message` and `retry_status` |
+| `session.usage` | `usage`, `budget` |
+| `span.model_request_end` | `modelUsage` |
+
+The [reference](https://platform.claude.com/docs/en/managed-agents/reference#event-types) lists all of them, and an event of a type added later works the same way. `toArray()` has everything the API sent.
+
+### Answering tool calls
+
+Your own tools run in your code. Send the result as soon as the call arrives:
+
+```php
+$answer = fn (array $event) => $client->sessions()->events()->send($session->id, ['events' => [$event]]);
+
+foreach ($events as $event) {
+    if ($event->type === 'agent.custom_tool_use' && $event->evaluatedPermission === 'allow') {
+        $answer([
+            'type' => 'user.custom_tool_result',
+            'custom_tool_use_id' => $event->id,
+            'content' => [['type' => 'text', 'text' => findOrder($event->input['number'])]],
+        ]);
+    }
+
+    if ($event->isToolCall() && $event->evaluatedPermission === 'ask') {
+        $answer([
+            'type' => 'user.tool_confirmation',
+            'tool_use_id' => $event->id,
+            'result' => 'deny',
+            'deny_message' => 'Refunds need a person.',
+        ]);
+    }
+
+    // ...
+}
+```
+
+A call with `ask` waits for your confirmation, whoever runs the tool. After you allow one of your own tools, run it and send the result; the call doesn't come again. A call with `deny` is already answered. When you follow from the history, calls answered long ago come by as well, so check for their `user.custom_tool_result` or `user.tool_confirmation` before you answer one again.
+
+While you answer calls, don't leave the loop at an idle whose `stopReason` is `requires_action`. One can come even for a call you've just answered, and the agent goes on after it.
+
+### Interrupting
+
+An interrupt stops the agent where it is, and a message sent with it gives the agent something else to do:
+
+```php
+$client->sessions()->events()->send($session->id, ['events' => [
+    ['type' => 'user.interrupt'],
+    ['type' => 'user.message', 'content' => [['type' => 'text', 'text' => 'Instead, focus on fixing the bug in line 42.']]],
+]]);
+```
+
+The interrupted turn ends with a `session.status_idle` of its own, whose `stopReason` is `end_turn` as well, before the next one starts.
+
+### Reading the history
+
+```php
+foreach ($client->sessions()->events()->iterate($session->id, ['types' => ['user.message', 'agent.message']]) as $event) {
+    echo "{$event->type}: {$event->text()}\n";
+}
+```
+
+`types` and `created_at` narrow it down, and `'order' => 'desc'` starts with the newest. A page holds up to 1,000 events.
+
+`events()->stream()` is the bare connection, for code that reconnects in its own way. It has only what happens after it opens, so open it before you send. It ends when the connection does, and throws an `ErrorException` for an error the API sends on it.
 
 ## Files, repositories and memory stores
 
@@ -274,7 +408,21 @@ $client->sessions()->archive($session->id); // keeps the history, takes no more 
 $client->sessions()->delete($session->id);  // removes the history, the sandbox and the files it wrote
 ```
 
-While a session is idle you can also give it other tools, as `['agent' => ['tools' => $tools]]`. That list replaces the session's own, not the agent's. The model, the system prompt and the skills are fixed once it starts. A `running` session has to be interrupted before you archive or delete it.
+While a session is idle you can also give it other tools, as `['agent' => ['tools' => $tools]]`. That list replaces the session's own, not the agent's. The model, the system prompt and the skills are fixed once it starts.
+
+The API refuses to archive or delete a `running` session, so interrupt it and wait until it's idle:
+
+```php
+$client->sessions()->events()->send($session->id, ['events' => [['type' => 'user.interrupt']]]);
+
+while (in_array($client->sessions()->retrieve($session->id)->status, ['running', 'rescheduling'], true)) {
+    sleep(1);
+}
+
+$client->sessions()->delete($session->id);
+```
+
+An interrupt doesn't end the [workflow runs](https://platform.claude.com/docs/en/managed-agents/workflow-runs) an agent with dynamic workflows started, and one can keep the session `running`. While one is open, the API can also refuse to archive or delete an `idle` session. Send a message that asks the agent to stop them first.
 
 ## Where it's available
 

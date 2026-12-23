@@ -6,10 +6,11 @@ namespace Anthropic\Testing\Responses\Fixtures\Sessions;
 
 class SentSessionEventsResponseFixture
 {
+    // the session events reference's example, with an ID that isn't in the list's, so follow() gives what it sent
     public const ATTRIBUTES = [
         'data' => [
             [
-                'id' => 'sevt_011CZkZGPp1iBcp4kaQSihUm',
+                'id' => 'sevt_fake_sent',
                 'content' => [
                     ['text' => 'Where is my order #1234?', 'type' => 'text'],
                 ],

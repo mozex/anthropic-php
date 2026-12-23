@@ -6,8 +6,11 @@ use Anthropic\Exceptions\AuthenticationException;
 use Anthropic\Exceptions\BadRequestException;
 use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\ErrorException;
+use Anthropic\Exceptions\InternalServerException;
 use Anthropic\Exceptions\NotFoundException;
+use Anthropic\Exceptions\OAuthException;
 use Anthropic\Exceptions\OverloadedException;
+use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Exceptions\TimeoutException;
 use Anthropic\Resources\SessionEvents;
 use Anthropic\Resources\Sessions;
@@ -32,9 +35,9 @@ function sessionEventIds(iterable $events): array
     return array_map(fn (SessionEvent $event): ?string => $event->id, [...$events]);
 }
 
-function apiError(int $status, string $type): Response
+function apiError(int $status, string $type, ?string $code = null): Response
 {
-    return new Response($status, ['Content-Type' => 'application/json'], (string) json_encode(['type' => 'error', 'error' => ['type' => $type, 'message' => 'No.'], 'request_id' => 'req_1']));
+    return new Response($status, ['Content-Type' => 'application/json'], (string) json_encode(['type' => 'error', 'error' => ['type' => $type, 'message' => 'No.', ...($code === null ? [] : ['details' => ['error_code' => $code]])], 'request_id' => 'req_1']));
 }
 
 test('events are sent with the reference\'s request, under the beta', function () {
@@ -199,6 +202,10 @@ test('follow() goes on after whatever drops a connection', function (Closure $dr
     'a stream that failed' => [fn (): array => [apiError(529, 'overloaded_error')]],
     'no answer to the stream' => [fn (): array => [guzzleUnanswered('Connection refused', new Request('GET', 'https://api.anthropic.com'))]],
     'a session that failed' => [fn (): array => [sessionStream([]), apiError(500, 'api_error')]],
+    'a history cut off partway' => [fn (): array => [sessionStream([]), sessionStatus('running'), guzzleCutOff('transfer closed with outstanding read data remaining', new Request('GET', 'https://api.anthropic.com'), new Response(200))]],
+    'a session cut off partway' => [fn (): array => [sessionStream([]), guzzleCutOff('transfer closed with outstanding read data remaining', new Request('GET', 'https://api.anthropic.com'), new Response(200))]],
+    'no answer to a token exchange' => [fn (): array => [new OAuthException(0, 'No answer.')]],
+    'a token endpoint that failed' => [fn (): array => [new OAuthException(503, 'Unavailable.')]],
     'a history that failed' => [fn (): array => [sessionStream([]), sessionStatus('running'), apiError(503, 'api_error')]],
 ]);
 
@@ -216,15 +223,31 @@ test('follow() pauses for longer each time nothing comes, and starts over once s
     expect(followed($client))->toBe([['sevt_1', 'sevt_2'], [1, 2, 4, 8, 10, 10, 1, 2]]);
 });
 
-test('follow() throws what the API refuses', function (Response $answer, string $class) {
+test('follow() waits for as long as the API asks', function () {
+    $history = [];
+    $client = scriptedClient($history, apiError(429, 'rate_limit_error')->withHeader('retry-after', '60'), apiError(429, 'rate_limit_error')->withHeader('retry-after', '1'), sessionStream([]), sessionStatus('terminated'), sessionHistory([]));
+
+    expect(followed($client))->toBe([[], [60, 2]]);
+});
+
+test('follow() throws what the API refuses', function (Response|Throwable $answer, string $class) {
     $history = [];
 
     expect(fn () => followed(scriptedClient($history, $answer)))->toThrow($class, 'No.');
 })->with([
     'a key' => [apiError(401, 'authentication_error'), AuthenticationException::class],
     'a session that isn\'t there' => [apiError(404, 'not_found_error'), NotFoundException::class],
+    'a token exchange' => [new OAuthException(401, 'No.'), OAuthException::class],
+    'the spend limit, which lasts for the month' => [apiError(429, 'rate_limit_error', 'enforced_spend_limit_reached'), RateLimitException::class],
     'a session that isn\'t there, in a gateway\'s words' => [apiError(410, 'gone'), ErrorException::class],
 ]);
+
+test('follow() throws for a session deleted before its events could be sent', function () {
+    $history = [];
+    $client = scriptedClient($history, sessionStream([]), sessionStatus('idle'), sessionHistory([sessionEvent('user.message', 'sevt_1')], 'page_2'), apiError(503, 'api_error'), apiError(404, 'not_found_error'));
+
+    expect(fn () => followed($client, [], [['type' => 'user.interrupt']]))->toThrow(NotFoundException::class);
+});
 
 test('follow() ends with the session', function (array $answers, array $given) {
     $history = [];
@@ -234,6 +257,7 @@ test('follow() ends with the session', function (array $answers, array $given) {
     'its status, whatever its history says' => [fn (): array => [sessionStream([]), sessionStatus('terminated'), sessionHistory([sessionEvent('agent.message', 'sevt_1')])], ['sevt_1']],
     'its history, read to the end' => [fn (): array => [sessionStream([]), sessionStatus('running'), sessionHistory([sessionEvent('session.status_terminated', 'sevt_1'), sessionEvent('session.usage', 'sevt_2')])], ['sevt_1', 'sevt_2']],
     'a deletion' => [fn (): array => [sessionStream([sessionEvent('session.deleted', 'sevt_1')]), sessionStatus('idle'), sessionHistory([])], ['sevt_1']],
+    'a deletion while nothing was connected, before its first event' => [fn (): array => [sessionStream([]), sessionStatus('idle'), sessionHistory([]), apiError(404, 'not_found_error')], []],
     'a deletion while nothing was connected' => [fn (): array => [sessionStream([sessionEvent('agent.message', 'sevt_1')]), sessionStatus('idle'), sessionHistory([]), apiError(404, 'not_found_error')], ['sevt_1']],
 ]);
 
@@ -284,8 +308,32 @@ test('follow() throws when its events weren\'t taken, and never sends them again
 })->with([
     'refused by a session that ended' => [apiError(400, 'invalid_request_error'), BadRequestException::class, 'terminated'],
     'an overload' => [apiError(529, 'overloaded_error'), OverloadedException::class, 'idle'],
+    'the spend limit' => [apiError(429, 'rate_limit_error', 'enforced_spend_limit_reached'), RateLimitException::class, 'idle'],
     'no answer' => [fn (): Throwable => guzzleUnanswered('Connection reset', new Request('POST', 'https://api.anthropic.com')), ConnectionException::class, 'idle'],
 ]);
+
+test('follow() sends once, whatever the client retries', function () {
+    $history = [];
+    $client = scriptedFactory($history, sessionStream([]), sessionStatus('idle'), apiError(503, 'api_error'), sessionHistory([]), apiError(500, 'api_error'))
+        ->withMaxRetries(2)->withRetrySleep(fn () => null)->make();
+
+    // the history's 503 is retried, the 500 isn't
+    expect(fn () => followed($client, [], [['type' => 'user.interrupt']]))->toThrow(InternalServerException::class)
+        ->and($history)->toHaveCount(5);
+});
+
+test('follow() waits out a 429, which says nothing was taken, and then sends', function () {
+    $history = [];
+    $client = scriptedClient(
+        $history,
+        sessionStream([]), sessionStatus('idle'), sessionHistory([]), apiError(429, 'rate_limit_error')->withHeader('retry-after', '7'),
+        // sending no longer, so this is a drop like any other
+        apiError(503, 'api_error'),
+        sessionStream([sessionEvent('session.status_terminated', 'sevt_2')]), sessionStatus('idle'), sessionHistory([]), sessionHistory([sessionEvent('user.interrupt', 'sevt_1')]),
+    );
+
+    expect(followed($client, [], [['type' => 'user.interrupt']]))->toBe([['sevt_1', 'sevt_2'], [7, 2]]);
+});
 
 test('follow() leaves out the previews of what the history already gave', function () {
     $history = [];
@@ -353,7 +401,7 @@ test('the fake records events, and follows a session to its end', function () {
 
     $given = iterator_to_array($fake->sessions()->events()->follow('sesn_1', send: [['type' => 'user.interrupt']]));
 
-    expect(sessionEventIds($given))->toBe(['sevt_fake_terminated'])
+    expect(sessionEventIds($given))->toBe(['sevt_fake_sent', 'sevt_fake_terminated'])
         ->and($fake->sessions()->events()->send('sesn_1', ['events' => [['type' => 'user.interrupt']]])->data)->toHaveCount(1)
         ->and(iterator_to_array($fake->sessions()->events()->iterate('sesn_1')))->toHaveCount(2);
 
@@ -391,6 +439,15 @@ test('a fake with a session of its own is followed over its queue, which says wh
         }
     })->toThrow(RuntimeException::class, 'No fake responses left')
         ->and($given)->toContain('sevt_1', 'sevt_2');
+});
+
+test('a fake that never ends a session says so, where the client would go on', function () {
+    $fake = new ClientFake;
+    // read to its end by the first loop, and given again
+    $fake->respondTo([SessionEvents::class, 'stream'], SessionEventStream::fake());
+
+    expect(iterator_to_array($fake->sessions()->events()->follow('sesn_1')))->toHaveCount(3)
+        ->and(fn () => iterator_to_array($fake->sessions()->events()->follow('sesn_1')))->toThrow(RuntimeException::class, 'follow() connected 100 times');
 });
 
 test('a timeout while a stream is read by hand is the caller\'s', function () {

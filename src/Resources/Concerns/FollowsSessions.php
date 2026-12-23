@@ -6,7 +6,9 @@ namespace Anthropic\Resources\Concerns;
 
 use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\ErrorException;
+use Anthropic\Exceptions\OAuthException;
 use Anthropic\Exceptions\RetryableException;
+use Anthropic\Exceptions\TransporterException;
 use Anthropic\Responses\Sessions\SentSessionEventsResponse;
 use Anthropic\Responses\Sessions\SessionEvent;
 use Anthropic\Responses\Sessions\SessionEventStream;
@@ -35,9 +37,11 @@ trait FollowsSessions
     abstract public function stream(string $sessionId, array $parameters = []): SessionEventStream;
 
     /**
+     * `send()` without the client's retries: one that got no answer may have arrived, and another would send it twice.
+     *
      * @param  array<string, mixed>  $parameters
      */
-    abstract public function send(string $sessionId, array $parameters): SentSessionEventsResponse;
+    abstract private function sendOnce(string $sessionId, array $parameters): SentSessionEventsResponse;
 
     /**
      * The session itself, whose status can say it's over before its events do.
@@ -46,18 +50,20 @@ trait FollowsSessions
 
     /**
      * Follows a session across dropped connections: yields its whole history, then each event as it happens, every one
-     * once. When the stream ends, fails or goes silent for twice the HTTP client's timeout, it opens another and reads
-     * the history again for what came meanwhile, after a pause that grows to 10 seconds and starts over with the next
-     * event. A message you sent comes twice when it had to wait: listed first, with a null `processedAt`, and again once
-     * the agent took it.
+     * once. Nothing is requested, or sent, until you loop over it. When the stream ends, fails or goes silent for twice
+     * the HTTP client's timeout, it opens another and reads the history again for what came meanwhile, after a pause that
+     * grows to 10 seconds and starts over with the next event, or the longer one a `retry-after` asks for. A message you
+     * sent comes twice when it had to wait: listed first, with a null `processedAt`, and again once the agent took it.
      *
      * It ends when the session does, terminated, archived or deleted, and not when it goes idle: leave the loop at the
-     * `session.status_idle` you wait for. What the API refuses (a 401, a 404 for a session that isn't there) is thrown.
+     * `session.status_idle` you wait for. What the API refuses (a 401, a 404 for a session that isn't there, the
+     * monthly spend limit) is thrown.
      *
      * `$send` are events for the session, sent once, as soon as the stream is open: the loop then starts with them, and
      * leaves out the history before. The API previews nothing of an answer already under way when a stream opens, so
-     * this is how to see the answer to a message from its first word. When sending them fails, that's thrown, whatever
-     * it was: they may have arrived.
+     * this is how to see the answer to a message from its first word. When sending them fails, that's thrown and never
+     * tried again, whatever the client's retries are, since they may have arrived; only a rate limit's 429, which
+     * says they didn't, is waited out.
      *
      * `$parameters` are `stream()`'s. With `event_deltas`, pass each event to a `SessionPreviews`.
      *
@@ -74,11 +80,13 @@ trait FollowsSessions
             sleep($seconds);
         };
         $seen = [];
-        $sending = false;
+        $wasRead = false;
         $pause = 1;
 
         while (true) {
-            $connection = $this->connection($sessionId, $parameters, $send, $sending, $seen);
+            $sending = false;
+            $connection = $this->connection($sessionId, $parameters, $send, $sending, $wasRead, $seen);
+            $asked = 0;
 
             try {
                 foreach ($connection as $event) {
@@ -96,22 +104,25 @@ trait FollowsSessions
                 if ($sending) {
                     throw $exception;
                 }
-            } catch (ErrorException $exception) {
-                if ($sending) {
+            } catch (OAuthException $exception) {
+                // a token that couldn't be had now can be later, as the credentials themselves go by
+                if ($sending || ($exception->statusCode !== 0 && $exception->statusCode !== 429 && $exception->statusCode < 500)) {
                     throw $exception;
                 }
-
+            } catch (ErrorException $exception) {
                 // deleted between two connections, where nothing could say so
-                if ($exception->getStatusCode() === 404 && $seen !== []) {
+                if ($wasRead && $send === [] && $exception->getStatusCode() === 404) {
                     return;
                 }
 
-                if (self::isRefused($exception)) {
+                if (($sending && $exception->getStatusCode() !== 429) || self::isRefused($exception)) {
                     throw $exception;
                 }
+
+                $asked = $exception->getRetryAfter() ?? 0;
             }
 
-            $sleep($pause);
+            $sleep(max($pause, $asked));
             $pause = min($pause * 2, self::LONGEST_PAUSE);
         }
     }
@@ -123,33 +134,41 @@ trait FollowsSessions
      * @param  array<string, mixed>  $parameters
      * @param  list<array<string, mixed>>  $send  what's still to be sent, emptied once it was
      * @param  bool  $sending  whether it failed while it was
+     * @param  bool  $wasRead  whether the API gave the session, on this connection or one before
      * @param  array<string, bool>  $seen  the events given so far, by ID, and whether the session had processed each
      * @return Generator<int, SessionEvent, mixed, bool> whether the session is over
      */
-    private function connection(string $sessionId, array $parameters, array &$send, bool &$sending, array &$seen): Generator
+    private function connection(string $sessionId, array $parameters, array &$send, bool &$sending, bool &$wasRead, array &$seen): Generator
     {
         $betas = array_intersect_key($parameters, ['betas' => true]);
         $stream = $this->stream($sessionId, $parameters);
 
         try {
-            $over = $this->session($sessionId)->status === 'terminated';
             $answered = [];
 
-            foreach ($this->iterate($sessionId, ['limit' => 1000, ...$betas]) as $event) {
-                $over = $over || self::isLast($event);
+            try {
+                $over = $this->session($sessionId)->status === 'terminated';
+                $wasRead = true;
 
-                if ($event->type === 'span.model_request_end' && $event->modelRequestStartId !== null) {
-                    $answered[$event->modelRequestStartId] = true;
-                }
+                foreach ($this->iterate($sessionId, ['limit' => 1000, ...$betas]) as $event) {
+                    $over = $over || self::isLast($event);
 
-                if (self::isNew($event, $seen) && $send === []) {
-                    yield $event;
+                    if ($event->type === 'span.model_request_end' && $event->modelRequestStartId !== null) {
+                        $answered[$event->modelRequestStartId] = true;
+                    }
+
+                    if (self::isNew($event, $seen) && $send === []) {
+                        yield $event;
+                    }
                 }
+            } catch (TransporterException) {
+                // no answer, or one that broke off partway, which a long page can
+                return false;
             }
 
             if ($send !== []) {
                 $sending = true;
-                $sent = $this->send($sessionId, ['events' => $send, ...$betas]);
+                $sent = $this->sendOnce($sessionId, ['events' => $send, ...$betas]);
                 [$send, $sending] = [[], false];
 
                 foreach ($sent->data as $event) {
@@ -233,6 +252,11 @@ trait FollowsSessions
      */
     private static function isRefused(ErrorException $exception): bool
     {
+        // a 429 every retry gets until the month is over
+        if ($exception->getErrorCode() === 'enforced_spend_limit_reached') {
+            return true;
+        }
+
         $status = $exception->getStatusCode();
 
         return $status >= 300 && $status < 500 && ! in_array($status, [408, 409, 429], true);
