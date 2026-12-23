@@ -102,7 +102,7 @@ test('a connection closed without an answer throws a ConnectionException', funct
 ]);
 
 test('an error answer to a stream is the API\'s, though it was cut off or went silent', function (string $framing, string $body, string $then) use ($message) {
-    $baseUri = answeringServer('fwrite($c, "HTTP/1.1 529 Overloaded\r\nContent-Type: application/json\r\nConnection: close\r\n'.$framing.'\r\n\r\n'.$body.'");'.$then);
+    $baseUri = answeringServer('fwrite($c, "HTTP/1.1 529 Unknown\r\nContent-Type: application/json\r\nConnection: close\r\n'.$framing.'\r\n\r\n'.$body.'");'.$then);
 
     expect(fn () => guzzleTestClient($baseUri, 1)->messages()->createStreamed($message))->toThrow(OverloadedException::class, 'Overloaded');
 })->with([
