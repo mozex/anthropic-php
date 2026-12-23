@@ -638,9 +638,10 @@ test('a 400 on the claim is tried again without it, keeping the token, then with
         ->and($bodies[3])->not->toHaveKey('fallback_credit_token');
 });
 
-test('a fallback that fails or never answers gives way to the next, with the same token', function () {
+test('a fallback that fails or never answers gives way to the next, with the same token', function (bool $cutOff) {
     // composed: the overloaded error from the errors page
     $overloaded = fallbackJson(['type' => 'error', 'error' => ['type' => 'overloaded_error', 'message' => 'Overloaded']], 529);
+    $overloaded = $cutOff ? $overloaded->withBody(cutOffBody((string) $overloaded->getBody())) : $overloaded;
     $sent = [];
     $events = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-5', 'claude-sonnet-5-5', 'claude-opus-4-8']), [fallbackSse('RefusalFallbackRefused'), $overloaded, ConnectionException::fake(), fallbackSse('RefusalFallbackServed')], $sent);
 
@@ -651,7 +652,7 @@ test('a fallback that fails or never answers gives way to the next, with the sam
         ->and(array_column(array_column(array_slice($bodies, 1), 'fallback_credit_token'), 'token'))->toBe(['tok_synthetic_fixture_a', 'tok_synthetic_fixture_a', 'tok_synthetic_fixture_a'])
         ->and([$seam['from']['model'], $seam['to']['model']])->toBe(['claude-fable-5', 'claude-opus-4-8'])
         ->and(splicedBlocks($events))->toHaveCount(4);
-});
+})->with(['its error whole' => false, 'its error cut off' => true]);
 
 test('when no fallback answers, the refusal goes out as it came, with the attempts and the rate limited model', function () {
     // composed: the rate limit error from the errors page

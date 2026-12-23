@@ -52,8 +52,9 @@ arch('responses')->expect('Anthropic\Responses')->toOnlyUse([
     'Anthropic\Enums',
     'Anthropic\Exceptions\ErrorException',
     'Anthropic\Exceptions\StructuredOutputException',
-    // a stream that went silent
+    // a stream that went silent, and batch results cut off
     'Anthropic\Exceptions\TimeoutException',
+    'Anthropic\Exceptions\TransporterException',
     'Psr\Http\Client\ClientExceptionInterface',
     'Anthropic\Schema\Schema',
     'Anthropic\Schema\EmptyObjects',
@@ -197,6 +198,8 @@ arch('client')->expect('Anthropic\Client')->toOnlyUse([
 arch('anthropic')->expect('Anthropic')->toOnlyUse([
     'GuzzleHttp\Client',
     'GuzzleHttp\Exception\BadResponseException',
+    // only asked whether it exists, as it does from Guzzle 8 on
+    'GuzzleHttp\Exception\NetworkException',
     'GuzzleHttp\Exception\RequestException',
     'Http\Discovery\Psr17Factory',
     'Http\Discovery\Psr18ClientDiscovery',

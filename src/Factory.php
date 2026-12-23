@@ -17,6 +17,7 @@ use Anthropic\ValueObjects\Transporter\QueryParams;
 use Closure;
 use Exception;
 use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\Exception\NetworkException;
 use Http\Discovery\Psr18ClientDiscovery;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
@@ -722,10 +723,10 @@ class Factory
             $options = ['stream' => true, 'allow_redirects' => false];
             $timeout = $client->getConfig('timeout');
 
-            // Guzzle 8 lets a stream be silent for 60 seconds, whatever its timeout is, unless it's told otherwise. Whole
-            // seconds, since Guzzle 7 cuts a fraction of one to a tenth.
-            if (is_numeric($timeout) && $timeout > 0 && $client->getConfig('read_timeout') === null) {
-                $options['read_timeout'] = (int) ceil((float) $timeout);
+            // Guzzle 8, which NetworkException came with, lets a stream be silent for 60 seconds whatever its timeout is,
+            // unless it's told otherwise; Guzzle 7 for its timeout.
+            if (class_exists(NetworkException::class) && is_numeric($timeout) && $timeout > 0 && $client->getConfig('read_timeout') === null) {
+                $options['read_timeout'] = (float) $timeout;
             }
 
             return fn (RequestInterface $request): ResponseInterface => $client->send($request, $options);

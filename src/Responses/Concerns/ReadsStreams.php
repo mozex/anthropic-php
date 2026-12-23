@@ -23,6 +23,11 @@ trait ReadsStreams
     private int $unreadOffset = 0;
 
     /**
+     * Whether the body is known to have been cut off, which Guzzle 8 says and Guzzle 7 can't.
+     */
+    private bool $cutOff = false;
+
+    /**
      * Reads the stream line by line, each as soon as it has arrived, without the line endings.
      *
      * @return Generator<int, string>
@@ -48,6 +53,8 @@ trait ReadsStreams
             $ready = self::readReady($stream);
 
             if ($ready === null) {
+                $this->cutOff = true;
+
                 break;
             }
 

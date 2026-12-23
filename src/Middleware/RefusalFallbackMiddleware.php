@@ -7,6 +7,7 @@ namespace Anthropic\Middleware;
 use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\RetryableException;
+use Anthropic\Responses\Concerns\ReadsReadyBytes;
 use Closure;
 use Http\Discovery\Psr17Factory;
 use JsonException;
@@ -39,6 +40,8 @@ use stdClass;
  */
 class RefusalFallbackMiddleware
 {
+    use ReadsReadyBytes;
+
     public const BETA = 'fallback-credit-2026-07-01';
 
     /**
@@ -320,7 +323,7 @@ class RefusalFallbackMiddleware
             return [$response, false];
         }
 
-        $raw = (string) $response->getBody();
+        $raw = self::arrived($response->getBody());
 
         return [$response->withBody((new Psr17Factory)->createStream($raw)), str_contains($raw, 'redemption temporarily unavailable')];
     }

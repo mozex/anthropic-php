@@ -4,15 +4,16 @@ declare(strict_types=1);
 
 use Anthropic\Client;
 use Anthropic\Exceptions\ConnectionException;
+use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Exceptions\TimeoutException;
 use Anthropic\Exceptions\TransporterException;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
-use Anthropic\Responses\Concerns\ReadsReadyBytes;
 use GuzzleHttp\Client as GuzzleClient;
-use GuzzleHttp\Handler\ChunkedBodyStream;
-use GuzzleHttp\Handler\TransportStream;
-use GuzzleHttp\Psr7\Utils;
-use Psr\Http\Message\StreamInterface;
+use GuzzleHttp\ClientInterface;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\FnStream;
+use Psr\Http\Message\ResponseInterface;
 
 // Guzzle 7 and 8 differ in what they throw and in what a stream's body does, so these send real requests to a server of
 // their own through the installed one, and expect the same of both.
@@ -69,6 +70,14 @@ test('a download cut off partway throws', function () {
         ->toThrow(TransporterException::class, 'The download was cut off: 400 of 1000 bytes arrived.');
 });
 
+test('a reply cut off partway throws a TransporterException', function () use ($message) {
+    $baseUri = answeringServer('fwrite($c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n{\"id\":");');
+
+    expect(fn () => guzzleTestClient($baseUri)->messages()->create($message))->toThrow(function (TransporterException $exception) {
+        expect($exception)->not->toBeInstanceOf(ConnectionException::class);
+    });
+});
+
 test('a connection closed without an answer throws a ConnectionException', function (Closure $send) {
     expect(fn () => $send(guzzleTestClient(answeringServer(''))))->toThrow(ConnectionException::class);
 })->with([
@@ -76,29 +85,47 @@ test('a connection closed without an answer throws a ConnectionException', funct
     'a stream' => [fn (Client $client) => $client->messages()->createStreamed($message)],
 ]);
 
-test('a body Guzzle decodes itself is read as it arrives, not a byte at a time', function () {
-    $pair = stream_socket_pair(DIRECTORY_SEPARATOR === '\\' ? STREAM_PF_INET : STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
-    stream_set_timeout($pair[1], 1);
-    $body = new ChunkedBodyStream(new TransportStream(Utils::streamFor($pair[1])));
-    $reader = new class
-    {
-        use ReadsReadyBytes;
+test('an error answer to a stream is the API\'s, though it was cut off or went silent', function (string $framing, string $body, string $then) use ($message) {
+    $baseUri = answeringServer('fwrite($c, "HTTP/1.1 529 Overloaded\r\nContent-Type: application/json\r\nConnection: close\r\n'.$framing.'\r\n\r\n'.$body.'");'.$then);
 
-        public function read(StreamInterface $body): ?string
-        {
-            return self::readReady($body);
-        }
-    };
-    $event = "data: {\"type\":\"ping\"}\n\n";
+    expect(fn () => guzzleTestClient($baseUri, 1)->messages()->createStreamed($message))->toThrow(OverloadedException::class, 'Overloaded');
+})->with([
+    'shorter than its length' => ['Content-Length: 500', '{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}', ''],
+    'without its last chunk' => ['Transfer-Encoding: chunked', '4b\r\n{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\r\n', ''],
+    'silent before its end' => ['Content-Length: 500', '{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}', 'sleep(30);'],
+]);
 
-    foreach ([1, 40] as $events) {
-        fwrite($pair[0], str_repeat(dechex(strlen($event))."\r\n{$event}\r\n", $events));
+test('batch results cut off between two lines throw once Guzzle says so', function () {
+    $line = json_encode(['custom_id' => 'request-1', 'result' => ['type' => 'expired']]);
+    $results = guzzleTestClient(answeringServer('fwrite($c, "HTTP/1.1 200 OK\r\nContent-Type: application/x-jsonl\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");$chunk('.var_export("{$line}\n", true).');'))
+        ->batches()->results('msgbatch_01HkcTjaV5uDC8jWR4ZsDV8d')->getIterator();
 
-        expect($reader->read($body))->toBe(str_repeat($event, $events))
-            ->and($body->getMetadata('timed_out'))->toBeFalse();
-    }
+    expect($results->current()->customId)->toBe('request-1');
 
-    // cut off before its last chunk
-    fclose($pair[0]);
-    expect($reader->read($body))->toBeNull()->and($reader->read($body))->toBeNull();
-})->skip(! class_exists(ChunkedBodyStream::class), 'Guzzle 7 leaves the chunks to PHP.');
+    // Guzzle 7 can't tell the end from a connection that closed
+    ClientInterface::MAJOR_VERSION >= 8
+        ? expect(fn () => $results->next())->toThrow(TransporterException::class, 'cut off before their end')
+        : expect($results->next())->toBeNull()->and($results->valid())->toBeFalse();
+});
+
+test('a stream already here is read in a few reads, though a middleware wrapped its body', function () use ($message) {
+    $reads = 0;
+    $stack = HandlerStack::create();
+    $stack->push(Middleware::mapResponse(function (ResponseInterface $response) use (&$reads): ResponseInterface {
+        $body = $response->getBody();
+
+        return $response->withBody(FnStream::decorate($body, ['read' => function (int $length) use ($body, &$reads): string {
+            $reads++;
+
+            return $body->read($length);
+        }]));
+    }));
+    $then = 'for ($i = 0; $i < 200; $i++) { $chunk('.var_export("data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" word\"}}\n\n", true).'); }';
+    $stream = Anthropic::factory()->withApiKey('foo')->withBaseUri(answeringStream($then))->withHttpClient(new GuzzleClient(['handler' => $stack, 'timeout' => 10]))->make()
+        ->messages()->createStreamed($message);
+    usleep(300_000);
+
+    // over 20,000 bytes
+    expect($stream->finalText())->toBe('Hello'.str_repeat(' word', 200))
+        ->and($reads)->toBeLessThan(1000);
+});

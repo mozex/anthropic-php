@@ -12,6 +12,7 @@ use Anthropic\Exceptions\RetryableException;
 use Anthropic\Exceptions\TimeoutException;
 use Anthropic\Exceptions\TransporterException;
 use Anthropic\Exceptions\UnserializableResponse;
+use Anthropic\Responses\Concerns\ReadsReadyBytes;
 use Anthropic\Schema\EmptyObjects;
 use Anthropic\ValueObjects\ClientSettings;
 use Anthropic\ValueObjects\Transporter\BaseUri;
@@ -24,6 +25,7 @@ use Closure;
 use GuzzleHttp\Exception\BadResponseException;
 use GuzzleHttp\Exception\RequestException;
 use Http\Discovery\Psr17Factory;
+use InvalidArgumentException;
 use JsonException;
 use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Client\ClientInterface;
@@ -40,6 +42,8 @@ use Throwable;
  */
 class HttpTransporter implements TransporterContract
 {
+    use ReadsReadyBytes;
+
     /**
      * Creates a new Http Transporter instance.
      *
@@ -426,12 +430,18 @@ class HttpTransporter implements TransporterContract
      */
     private function isTimeout(ClientExceptionInterface $exception): bool
     {
+        // a timeout set to what the client doesn't take
+        if ($exception instanceof InvalidArgumentException) {
+            return false;
+        }
+
         $message = $exception->getMessage();
 
-        // The message ends with the request's URL, which may itself contain "timeout".
+        // The message ends with the request's URL, which may itself contain "timeout": Guzzle 8 leaves its query out.
         if ($exception instanceof NetworkExceptionInterface || $exception instanceof RequestExceptionInterface) {
             $uri = $exception->getRequest()->getUri();
-            $message = str_replace([(string) $uri, (string) $uri->withUserInfo('')], '', $message);
+            $bare = $uri->withQuery('');
+            $message = str_replace([(string) $uri, (string) $uri->withUserInfo(''), (string) $bare->withUserInfo(''), (string) $bare->withUserInfo('***')], '', $message);
         }
 
         return preg_match('/timed? ?out|max duration/i', $message) === 1;
@@ -458,7 +468,7 @@ class HttpTransporter implements TransporterContract
             return;
         }
 
-        $contents ??= self::contents($response);
+        $contents ??= self::arrived($response->getBody());
 
         try {
             /** @var mixed $data */

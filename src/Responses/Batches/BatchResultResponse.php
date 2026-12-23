@@ -6,12 +6,15 @@ namespace Anthropic\Responses\Batches;
 
 use Anthropic\Contracts\ResponseHasMetaInformationContract;
 use Anthropic\Contracts\ResponseStreamContract;
+use Anthropic\Exceptions\TransporterException;
 use Anthropic\Responses\Concerns\ReadsStreams;
 use Anthropic\Responses\Meta\MetaInformation;
 use Anthropic\Schema\EmptyObjects;
 use Anthropic\Testing\Responses\Concerns\Batches\FakeableForBatchResultResponse;
 use Generator;
+use Psr\Http\Client\ClientExceptionInterface;
 use Psr\Http\Message\ResponseInterface;
+use RuntimeException;
 
 /**
  * @implements ResponseStreamContract<BatchIndividualResponse>
@@ -36,6 +39,7 @@ class BatchResultResponse implements ResponseHasMetaInformationContract, Respons
     public function getIterator(): Generator
     {
         foreach ($this->readLines($this->response->getBody()) as $line) {
+            $this->throwIfCutOff();
             $line = trim($line);
 
             if ($line === '') {
@@ -51,6 +55,18 @@ class BatchResultResponse implements ResponseHasMetaInformationContract, Respons
             }
 
             yield BatchIndividualResponse::from($data);
+        }
+
+        $this->throwIfCutOff();
+    }
+
+    /**
+     * @throws TransporterException since a result that's missing would go unnoticed
+     */
+    private function throwIfCutOff(): void
+    {
+        if ($this->cutOff) {
+            throw new TransporterException(new class('The batch\'s results were cut off before their end.') extends RuntimeException implements ClientExceptionInterface {});
         }
     }
 

@@ -21,6 +21,7 @@ use Anthropic\Exceptions\TransporterException;
 use Anthropic\Exceptions\UnprocessableEntityException;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\InvalidArgumentException as GuzzleInvalidArgumentException;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
@@ -346,6 +347,27 @@ test('a timeout in the url alone is not a timeout', function () {
     $e = typedErrorsCaught(fn () => $client->messages()->create(typedErrorsMessage()));
 
     expect($e::class)->toBe(ConnectionException::class);
+});
+
+test('a timeout in the url of a request with a query is not a timeout either', function (string $named) {
+    $request = new Request('GET', 'https://gateway:secret@llm.example.com/timeout-proxy/v1/models?limit=5');
+    $client = typedErrorsClient(new ConnectException("cURL error 7: Failed to connect to llm.example.com port 443 for {$named}", $request));
+
+    $e = typedErrorsCaught(fn () => $client->models()->list(['limit' => 5]));
+
+    expect($e::class)->toBe(ConnectionException::class);
+})->with([
+    'as Guzzle 7 names it' => 'https://llm.example.com/timeout-proxy/v1/models?limit=5',
+    'as Guzzle 8 does' => 'https://***@llm.example.com/timeout-proxy/v1/models',
+    'as Guzzle 8 does without user info' => 'https://llm.example.com/timeout-proxy/v1/models',
+]);
+
+test('a timeout the client doesn\'t take is not one that ran out', function () {
+    $client = typedErrorsClient(new GuzzleInvalidArgumentException('timeout must be 0 or greater'));
+
+    $e = typedErrorsCaught(fn () => $client->messages()->create(typedErrorsMessage()));
+
+    expect($e::class)->toBe(TransporterException::class);
 });
 
 test('any other client failure stays a TransporterException', function () {
