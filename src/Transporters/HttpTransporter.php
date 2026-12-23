@@ -142,8 +142,6 @@ class HttpTransporter implements TransporterContract
 
         // The stream handler follows no redirect, whose own body would read as an empty stream.
         if ($response->getStatusCode() >= 300) {
-            $response->getBody()->close();
-
             throw ErrorException::forStatus("The answer to a streamed request was a redirect ({$response->getStatusCode()}), which the client doesn't follow: check the base URI.", $response);
         }
 
@@ -418,8 +416,9 @@ class HttpTransporter implements TransporterContract
 
         $error = is_array($data) ? $data['error'] ?? null : null;
 
-        // A cloud platform's own layer answers `{"message": ...}` or `{"Message": ...}`, with no error object.
-        if ($error === null && is_array($data)) {
+        // A cloud platform's own layer answers `{"message": ...}` or `{"Message": ...}`, with no error object, and a gateway
+        // may set `error` beside it to a flag or a number.
+        if (is_array($data) && ! is_string($error) && ! is_array($error)) {
             $message = $data['message'] ?? $data['Message'] ?? null;
             $error = is_string($message) && $message !== '' ? $message : null;
         }

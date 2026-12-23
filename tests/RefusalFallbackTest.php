@@ -246,14 +246,26 @@ test('a token the API rejects is dropped, unless redemption is only unavailable 
         ->and($http->requests)->toHaveCount(3);
 })->with(['the 529' => 529, 'the 400 it was before' => 400]);
 
-test('a retry the API refuses is not sent again without its token once server tools ran', function () {
-    // composed: the refusal with the docs' web search in its content, which a retry from the start would run again
-    $search = json_decode('{"type":"server_tool_use","id":"srvtoolu_01WYG3ziw53XMcoyKL4XcZmE","name":"web_search","input":{"query":"claude shannon birth date"}}', true);
-    $http = new FallbackRecordingClient(fallbackJson([...fallbackRefusal(), 'content' => [$search]]), fallbackTokenRejected(), fallbackJson(fallbackServed()));
+test('a retry the API refuses is not sent again without its token once server tools ran', function (string $call) {
+    // composed: the refusal with a call in its content that a retry from the start would run again
+    $http = new FallbackRecordingClient(fallbackJson([...fallbackRefusal(), 'content' => [json_decode($call, true)]]), fallbackTokenRejected(), fallbackJson(fallbackServed()));
 
     expect(fn () => fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest()))
         ->toThrow(BadRequestException::class, 'fallback_credit_token: invalid or malformed')
         ->and($http->requests)->toHaveCount(2);
+})->with([
+    'a server tool' => '{"type":"server_tool_use","id":"srvtoolu_01WYG3ziw53XMcoyKL4XcZmE","name":"web_search","input":{"query":"claude shannon birth date"}}',
+    'an MCP tool' => '{"type":"mcp_tool_use","id":"mcptoolu_014Q35RayjACSWkSj4X2yov1","name":"echo","server_name":"example-mcp","input":{"param1":"value1"}}',
+]);
+
+test('fast mode stays when it is the token the API can not check for now', function () {
+    $http = new FallbackRecordingClient(fallbackJson(fallbackRefusal()), fallbackTokenUnavailable(), fallbackJson(fallbackServed()));
+
+    fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest(['speed' => 'fast']));
+
+    expect($http->requests)->toHaveCount(3)
+        ->and($http->body(2))->toBe($http->body(1))
+        ->and($http->body(2)['speed'])->toBe('fast');
 });
 
 test('fast mode is dropped when the fallback is rate limited or overloaded, unless the entry asks for it', function (array $entry, int $requests, ?string $lastSpeed) {
@@ -369,13 +381,24 @@ test('a fallback block names the model that answered, as the API resolved it', f
         ->and(array_column($response->toArray()['usage']['iterations'], 'model'))->toBe(['claude-fable-5', 'claude-haiku-4-5-20251001']);
 });
 
-test('iterations the answer brought are kept behind the refused attempts', function () {
+test('iterations the answer brought are kept behind the refused attempts, its last attempt marked as the one that served', function () {
     $served = json_decode(messagesDocsExamples()['threshold compaction'], true);
     $http = new FallbackRecordingClient(fallbackJson(fallbackRefusal()), fallbackJson($served));
 
     $response = fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest());
 
-    expect(array_column($response->toArray()['usage']['iterations'], 'type'))->toBe(['message', ...array_column($served['usage']['iterations'], 'type')]);
+    expect(array_column($served['usage']['iterations'], 'type'))->toBe(['compaction', 'message'])
+        ->and(array_column($response->toArray()['usage']['iterations'], 'type'))->toBe(['message', 'compaction', 'fallback_message'])
+        ->and($response->toArray()['usage']['iterations'][2]['model'])->toBe($served['model'])
+        ->and($response->usage->iterations[2]->inputTokens)->toBe($served['usage']['iterations'][1]['input_tokens']);
+
+    // composed: the compaction alone, so the answer's own attempt is added
+    $served['usage']['iterations'] = [$served['usage']['iterations'][0]];
+    $http = new FallbackRecordingClient(fallbackJson(fallbackRefusal()), fallbackJson($served));
+    $response = fallbackClient($http, new RefusalFallbackMiddleware(['claude-opus-4-8']))->messages()->create(fallbackRequest());
+
+    expect(array_column($response->toArray()['usage']['iterations'], 'type'))->toBe(['message', 'compaction', 'fallback_message'])
+        ->and($response->usage->iterations[2]->outputTokens)->toBe($served['usage']['output_tokens']);
 });
 
 test('a retry the transporter makes after an overloaded fallback starts over with a fresh token', function () {
@@ -899,17 +922,30 @@ test('a refusal with a token is claimed unless its flag is false, since a cloud 
     'false' => [',"fallback_has_prefill_claim":false', 1],
 ]);
 
-test('a claim the API refuses is not sent again without it once server tools ran, and the next model claims it too', function () {
+test('once server tools ran, a refused claim goes again without it in strict mode only, and never without the token', function (array $replace) {
     $sent = [];
-    $events = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-5', 'claude-opus-4-8']), [fallbackSse('RefusalFallbackToolRefused'), fallbackTokenRejected(), fallbackTokenRejected()], $sent);
+    $events = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-5', 'claude-opus-4-8']), [fallbackSse('RefusalFallbackToolRefused', $replace), ...array_map(fn (): Response => fallbackTokenRejected(), range(1, 4))], $sent);
     $bodies = splicedBodies($sent);
 
-    expect(array_column($bodies, 'model'))->toBe(['claude-fable-5', 'claude-opus-5', 'claude-opus-4-8'])
-        ->and($bodies[1]['messages'])->toHaveCount(2)
-        ->and($bodies[2]['messages'])->toBe($bodies[1]['messages'])
-        ->and($bodies[2]['fallback_credit_token'])->toBe($bodies[1]['fallback_credit_token'])
+    expect(array_column($bodies, 'model'))->toBe(['claude-fable-5', 'claude-opus-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-8'])
+        ->and(array_map(fn (array $body): int => count($body['messages']), $bodies))->toBe([1, 2, 1, 2, 1])
+        ->and(array_column(array_column($bodies, 'fallback_credit_token'), 'mode'))->toBe(['best_effort', 'strict', 'best_effort', 'strict'])
         // no model answered, so the refusal comes back
         ->and(splicedOfType($events, 'message_delta')[0]['delta']['stop_reason'])->toBe('refusal');
+})->with([
+    'a server tool' => [[]],
+    // composed: the fixture's search as an MCP tool's call
+    'an MCP tool' => [['"type":"server_tool_use"' => '"type":"mcp_tool_use"']],
+]);
+
+test('a platform that redeems only the unchanged request answers a stream refused after a server tool', function () {
+    // composed: the refusal without the flag, as Amazon Bedrock and Google managed Google Cloud can leave it out
+    $sent = [];
+    $events = splicedEvents(new RefusalFallbackMiddleware(['claude-opus-4-8']), [fallbackSse('RefusalFallbackToolRefused', [',"fallback_has_prefill_claim":true' => '']), fallbackTokenRejected(), fallbackSse('RefusalFallbackServed')], $sent);
+
+    expect($sent)->toHaveCount(3)
+        ->and(splicedBodies($sent)[2]['messages'])->toHaveCount(1)
+        ->and(splicedOfType($events, 'message_delta')[0]['delta']['stop_reason'])->toBe('end_turn');
 });
 
 test('a redemption unavailable twice leaves the entry, the next one getting the same token and claim', function () {
@@ -985,7 +1021,7 @@ test('a turn refused partway loses what the docs say not to send back, before it
         ['role' => 'user', 'content' => 'Hello, Claude'],
         ['role' => 'assistant', 'content' => [
             $thinking, ['type' => 'redacted_thinking', 'data' => 'EmwKAhgBEgy3va3pzix'], ['type' => 'connector_text', 'text' => 'Searching.'], $search('srvtoolu_01WYG3ziw53XMcoyKL4XcZmE'), $result, $text, $search('srvtoolu_cut'), $mcp,
-            $seam, $thinking, $text,
+            ['type' => 'text', 'text' => ''], $seam, $thinking, $text, $seam, $thinking, $text, $search('srvtoolu_paused'),
         ]],
         ['role' => 'user', 'content' => 'Bye'],
         // a turn no fallback touched keeps its own
@@ -993,7 +1029,7 @@ test('a turn refused partway loses what the docs say not to send back, before it
         ['role' => 'user', 'content' => 'Bye again'],
     ]]));
 
-    expect($http->body(0)['messages'][1]['content'])->toBe([$search('srvtoolu_01WYG3ziw53XMcoyKL4XcZmE'), $result, $text, $thinking, $text])
+    expect($http->body(0)['messages'][1]['content'])->toBe([$search('srvtoolu_01WYG3ziw53XMcoyKL4XcZmE'), $result, $text, $text, $thinking, $text, $search('srvtoolu_paused')])
         ->and($http->body(0)['messages'][3]['content'])->toBe([$thinking, $text]);
 });
 

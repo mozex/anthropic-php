@@ -6,6 +6,10 @@ use Anthropic\Client;
 use Anthropic\Exceptions\ErrorException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Factory;
+use Anthropic\Platforms\Aws;
+use Anthropic\Platforms\Bedrock;
+use Anthropic\Platforms\BedrockMantle;
+use Anthropic\Platforms\Foundry;
 use Anthropic\Resources\Messages;
 use Anthropic\Resources\Models;
 use Anthropic\Responses\Messages\CreateResponse;
@@ -224,10 +228,30 @@ test('a header value no request can carry is rejected as it is set, never repeat
     'the key' => [fn (string $value) => Anthropic::client($value), 'The API key'],
     'the token' => [fn (string $value) => Anthropic::factory()->withAuthToken($value), 'The auth token'],
     'a header' => [fn (string $value) => Anthropic::factory()->withHttpHeader('Authorization', $value), 'The [Authorization] header'],
-    'a config array\'s key' => [fn (string $value) => Anthropic::factory()->withConfig(['api_key' => $value]), 'The API key'],
+    'a config array\'s key' => [fn (string $value) => Anthropic::factory()->withConfig(['api_key' => $value]), 'The [api_key] config value'],
+    'a config array\'s token' => [fn (string $value) => Anthropic::factory()->withConfig(['auth_token' => $value]), 'The [auth_token] config value'],
+    'a config array\'s beta' => [fn (string $value) => Anthropic::factory()->withConfig(['betas' => [$value]]), 'Each beta in the [betas] config value'],
+    'a Foundry key' => [fn (string $value) => Anthropic::factory()->withPlatform(new Foundry(apiKey: $value, resource: 'example'))->make(), 'The platform\'s [x-api-key] header'],
+    'a Claude Platform on AWS key' => [fn (string $value) => Anthropic::factory()->withPlatform(new Aws(workspaceId: 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', region: 'us-east-1', apiKey: $value))->make(), 'The platform\'s [Authorization] header'],
+    'its workspace' => [fn (string $value) => Anthropic::factory()->withPlatform(new Aws(workspaceId: $value, region: 'us-east-1', apiKey: 'aws-key'))->make(), 'The platform\'s [anthropic-workspace-id] header'],
+    'a Claude in Amazon Bedrock key' => [fn (string $value) => Anthropic::factory()->withPlatform(new BedrockMantle(apiKey: $value, region: 'us-east-1'))->make(), 'The platform\'s [x-api-key] header'],
+    'an Amazon Bedrock key' => [fn (string $value) => Anthropic::factory()->withPlatform(new Bedrock(apiKey: $value, region: 'us-east-1'))->make(), 'The platform\'s [Authorization] header'],
     'an option\'s header' => [fn (string $value) => Anthropic::client('foo')->withOptions(['headers' => ['x-api-key' => $value]]), 'The [x-api-key] header'],
     'an option\'s workspace' => [fn (string $value) => Anthropic::client('foo')->withOptions(['workspace_id' => $value]), 'The [anthropic-workspace-id] header'],
 ]);
+
+test('a config array with a header no request can carry applies nothing', function () {
+    $history = [];
+    $factory = optionsFactory($history);
+
+    expect(fn () => $factory->withConfig(['api_key' => 'other', 'max_retries' => 3, 'headers' => ['X-Note' => "a\nb"]]))->toThrow(InvalidArgumentException::class, 'The [X-Note] header');
+
+    $client = $factory->make();
+    $client->models()->retrieve('claude-sonnet-4-6');
+
+    expect($history[0]['request']->getHeaderLine('x-api-key'))->toBe('foo')
+        ->and($client->settings()->maxRetries)->toBe(0);
+});
 
 test('a header keeps a tab, a space and what is not ASCII, and a key the line break behind it goes', function () {
     $history = [];
@@ -242,7 +266,7 @@ test('a streamed request follows no redirect, so the key and the body stay with 
     $history = [];
     $client = Anthropic::factory()->withApiKey('foo')->withHttpClient(optionsHttpClient(
         $history,
-        new Response(307, ['Location' => 'https://elsewhere.example/v1/messages']),
+        new Response(307, ['Location' => 'https://elsewhere.example/v1/messages'], 'Moved'),
         new Response(200, ['Content-Type' => 'text/event-stream'], ''),
     ))->make();
 
@@ -251,6 +275,7 @@ test('a streamed request follows no redirect, so the key and the body stay with 
         $this->fail('Nothing was thrown.');
     } catch (ErrorException $exception) {
         expect($exception->getStatusCode())->toBe(307)
+            ->and((string) $exception->response->getBody())->toBe('Moved')
             ->and($exception->getMessage())->toBe("The answer to a streamed request was a redirect (307), which the client doesn't follow: check the base URI.");
     }
 

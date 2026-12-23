@@ -250,9 +250,10 @@ class RefusalFallbackMiddleware
     /**
      * Sends one retry to an entry, with the refusal's token and, on a stream, the claimed partial as an assistant turn
      * the fallback carries on from. On a 400 for the token, the retry goes without the claim it just made, then without
-     * the token, the credit forfeited; but not once server tools ran in the refused answer, since a retry that starts
-     * over runs and bills them again. A redemption that's only unavailable for now is tried once more, and keeps its
-     * token and its claim: a second one is this entry's failure.
+     * the token, the credit forfeited. Once server tools ran in the refused answer, a retry that starts over runs and bills
+     * them again: so the one without the claim goes in `strict` mode, which the API refuses unless the platform redeems
+     * only that form (Amazon Bedrock, Google managed), and none goes without the token. A redemption that's only
+     * unavailable for now is tried once more, and keeps its token and its claim: a second one is this entry's failure.
      *
      * @param  Closure(RequestInterface): ResponseInterface  $next
      * @param  array<string, mixed>  $body
@@ -276,17 +277,17 @@ class RefusalFallbackMiddleware
             [$response, $unavailable] = self::redemptionUnavailable($response);
         }
 
-        if ($unavailable || $toolsRan || $response->getStatusCode() !== 400) {
+        if ($unavailable || $response->getStatusCode() !== 400) {
             return [$response, $entry, $continuation];
         }
 
         if ($claimed > 0) {
             $response->getBody()->close();
             $continuation = array_slice($continuation, 0, count($continuation) - $claimed);
-            [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation);
+            [$response, $entry] = $this->retry($request, $next, $body, $entry, $token, $continuation, $toolsRan ? 'strict' : 'best_effort');
         }
 
-        if ($response->getStatusCode() === 400) {
+        if ($response->getStatusCode() === 400 && ! $toolsRan) {
             $response->getBody()->close();
             [$response, $entry] = $this->retry($request, $next, $body, $entry, null, $continuation);
         }
@@ -333,14 +334,15 @@ class RefusalFallbackMiddleware
      * @param  array<string, mixed>  $body
      * @param  array<string, mixed>  $entry
      * @param  list<stdClass>  $continuation
+     * @param  string  $mode  `best_effort` answers at the normal price when the token fails, `strict` with a 400
      * @return array{ResponseInterface, array<string, mixed>}
      */
-    private function retry(RequestInterface $request, Closure $next, array $body, array $entry, ?string $token, array $continuation): array
+    private function retry(RequestInterface $request, Closure $next, array $body, array $entry, ?string $token, array $continuation, string $mode = 'best_effort'): array
     {
         $retry = self::merge($body, $entry);
 
         if ($token !== null) {
-            $retry['fallback_credit_token'] = ['token' => $token, 'mode' => 'best_effort'];
+            $retry['fallback_credit_token'] = ['token' => $token, 'mode' => $mode];
         }
 
         if ($continuation !== []) {
@@ -369,6 +371,13 @@ class RefusalFallbackMiddleware
         $response = $next(self::withBody($request, $body));
 
         if (array_key_exists('speed', $entry) || ($body['speed'] ?? null) !== 'fast' || ! in_array($response->getStatusCode(), [429, 529], true)) {
+            return [$response, $entry];
+        }
+
+        // a token the API can't check for now isn't the model's overload: the same request goes again
+        [$response, $unavailable] = self::redemptionUnavailable($response);
+
+        if ($unavailable) {
             return [$response, $entry];
         }
 
@@ -430,7 +439,8 @@ class RefusalFallbackMiddleware
      * Takes every `fallback` block out of the assistant turns: the middleware puts them at the front of an answer and,
      * on a stream, in the middle, and only the server-side fallback reads them. What a turn refused partway can't send
      * back goes with them, as the docs say: before the last `fallback` block, the refused model's thinking (the API
-     * refuses thinking from both sides of a block that isn't there) and its server tool calls without a result; and
+     * refuses thinking from both sides of a block that isn't there), its server tool calls without a result and a text
+     * block it hadn't begun, which the API refuses empty; and
      * anywhere in the turn, a `tool_use` no `tool_result` answers, which a stream refused in the middle of a call leaves
      * behind. A turn left without content goes too.
      *
@@ -471,6 +481,7 @@ class RefusalFallbackMiddleware
                     'fallback' => false,
                     'tool_use' => isset($answered[is_string($block->id ?? null) ? $block->id : '']),
                     'thinking', 'redacted_thinking', 'connector_text' => $index > $last,
+                    'text' => $index > $last || ($block->text ?? null) !== '',
                     'server_tool_use', 'mcp_tool_use' => $index > $last || isset($answered[is_string($block->id ?? null) ? $block->id : '']),
                     default => true,
                 }, ARRAY_FILTER_USE_BOTH));
@@ -538,8 +549,8 @@ class RefusalFallbackMiddleware
     /**
      * Puts the `fallback` blocks in front of the answer's content and the refused attempts in front of its
      * `usage.iterations`, as a server-side fallback answers. Iterations the answer brought (a compaction, the advisor)
-     * are kept; without any, the answer is recorded as the `fallback_message` entry. A body that isn't a message passes
-     * through.
+     * are kept, its last attempt marked `fallback_message`; without one, the answer is recorded as that entry. A body that
+     * isn't a message passes through.
      *
      * @param  list<array<string, mixed>>  $blocks
      * @param  list<array<string, mixed>>  $iterations
@@ -563,13 +574,20 @@ class RefusalFallbackMiddleware
         $usage = $message->usage ?? null;
         $usage = $usage instanceof stdClass ? $usage : new stdClass;
 
-        if (is_array($usage->iterations ?? null) && $usage->iterations !== []) {
-            $usage->iterations = [...$iterations, ...$usage->iterations];
+        $own = is_array($usage->iterations ?? null) ? array_values($usage->iterations) : [];
+        $attempts = array_filter($own, fn (mixed $entry): bool => $entry instanceof stdClass && in_array($entry->type ?? '', ['', 'message', 'fallback_message'], true));
+        $last = end($attempts);
+
+        if ($last instanceof stdClass) {
+            $last->type = 'fallback_message';
+            $last->model ??= $model;
         } else {
             /** @var array<string, mixed> $served */
             $served = (array) json_decode($raw, true);
-            $usage->iterations = [...$iterations, self::iteration($served, 'fallback_message', $model)];
+            $own[] = self::iteration($served, 'fallback_message', $model);
         }
+
+        $usage->iterations = [...$iterations, ...$own];
 
         $message->usage = $usage;
 

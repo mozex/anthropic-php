@@ -460,7 +460,7 @@ class MessageThread
     /**
      * A history without what a turn refused partway can't send back: before its last `fallback` block, the refused
      * model's thinking, its tool calls nothing answers (the fallback model never read them, and makes its own) and its
-     * server tool calls without a result, as the docs say. Its text and the `fallback` blocks stay where they are.
+     * server tool calls without a result, as the docs say, and a text block it hadn't begun, which the API refuses empty. Its text and the `fallback` blocks stay where they are.
      *
      * @internal for the tool runner
      *
@@ -482,6 +482,7 @@ class MessageThread
             $last = end($boundaries);
             $message['content'] = array_values(array_filter($content, fn (mixed $block, int $index): bool => $index >= $last || ! is_array($block) || match ($block['type'] ?? null) {
                 'thinking', 'redacted_thinking', 'connector_text' => false,
+                'text' => ($block['text'] ?? null) !== '',
                 'tool_use', 'server_tool_use', 'mcp_tool_use' => is_string($block['id'] ?? null) && isset($answered[$block['id']]),
                 default => true,
             }, ARRAY_FILTER_USE_BOTH));

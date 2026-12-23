@@ -373,6 +373,10 @@ class Factory
         $baseUri = self::configString($config['base_uri'] ?? null, 'base_uri');
         $baseUrl = self::configString($config['base_url'] ?? null, 'base_url');
 
+        foreach (['api_key' => $apiKey, 'auth_token' => $authToken, 'workspace_id' => $workspaceId] as $key => $value) {
+            Headers::sendable($value ?? '', "The [{$key}] config value");
+        }
+
         if ($baseUri !== null && $baseUrl !== null) {
             throw new InvalidArgumentException('Set base_uri (the full API root) or base_url (without /v1), not both.');
         }
@@ -486,7 +490,7 @@ class Factory
             }
 
             if (trim($beta) !== '') {
-                $names[] = trim($beta);
+                $names[] = Headers::sendable(trim($beta), 'Each beta in the [betas] config value');
             }
         }
 
@@ -590,7 +594,7 @@ class Factory
             }
 
             if ($value !== null && trim((string) $value) !== '') {
-                $values[$name] = (string) $value;
+                $values[$name] = Headers::sendable((string) $value, "The [{$name}] header");
             }
         }
 
@@ -634,13 +638,13 @@ class Factory
         }
 
         foreach ($this->platform?->headers() ?? [] as $name => $value) {
-            $headers = $headers->withCustomHeader($name, $value);
+            $headers = $headers->withCustomHeader($name, Headers::sendable($value, "The platform's [{$name}] header"));
         }
 
         // a profile's workspace, unless one of yours was set
         foreach ($credentials?->headers() ?? [] as $name => $value) {
             if (! array_key_exists(strtolower($name), array_change_key_case($this->headers))) {
-                $headers = $headers->withCustomHeader($name, $value);
+                $headers = $headers->withCustomHeader($name, Headers::sendable($value, "The credentials' [{$name}] header"));
             }
         }
 

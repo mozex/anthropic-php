@@ -786,9 +786,13 @@ test('an error value that is not an object still throws an error exception', fun
         ->andReturn($response);
 
     expect(fn () => $this->http->requestObject($payload))
-        ->toThrow($exception, $message);
+        ->toThrow(function (ErrorException $e) use ($exception, $message) {
+            expect($e)->toBeInstanceOf($exception)
+                ->and($e->getMessage())->toBe($message);
+        });
 })->with([
-    'a boolean' => [500, '{"error":true,"message":"Gateway failure"}', ErrorException::class, '{"error":true,"message":"Gateway failure"}'],
+    'a number' => [403, '{"error":403,"message":"Gateway failure"}', ErrorException::class, 'Gateway failure'],
+    'a boolean' => [500, '{"error":true,"message":"Gateway failure"}', ErrorException::class, 'Gateway failure'],
     'a string' => [500, '{"error":"Gateway failure"}', ErrorException::class, 'Gateway failure'],
     'a string on a 429' => [429, '{"error":"Too many requests"}', RateLimitException::class, 'Too many requests'],
 ]);

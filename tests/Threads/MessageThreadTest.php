@@ -151,6 +151,8 @@ test('a turn handed to a fallback model partway goes back without what the docs 
             $boundary,
             ['type' => 'redacted_thinking', 'data' => 'EmwKAhgBEgy3va3pzix'],
             Blocks::text('Partly'),
+            // a block the refusal cut before its first word, which the API refuses empty
+            Blocks::text(''),
             ['type' => 'connector_text', 'text' => 'Now the time.'],
             ['type' => 'mcp_tool_use', 'id' => 'mcptoolu_014Q35RayjACSWkSj4X2yov1', 'name' => 'echo', 'server_name' => 'example-mcp', 'input' => ['param1' => 'value1']],
             Blocks::serverToolUse(id: 'srvtoolu_01WYG3ziw53XMcoyKL4XcZmE'),
@@ -186,7 +188,7 @@ test('a turn handed to a fallback model partway goes back without what the docs 
         'tool_use toolu_01T1x1fJ34qAmk2tNTrN7Up6',
     ])
         // the history itself keeps the reply whole
-        ->and($thread->messages()[1]['content'])->toHaveCount(14)
+        ->and($thread->messages()[1]['content'])->toHaveCount(15)
         ->and($thread->parameters()['messages'][1]['content'])->toHaveCount(8);
 });
 

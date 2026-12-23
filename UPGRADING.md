@@ -144,7 +144,7 @@ An error answered as `{"message": "..."}` or `{"Message": "..."}`, as the gatewa
 
 **Likelihood Of Impact: Low**
 
-`RefusalFallbackMiddleware` continues a refused stream unless `fallback_has_prefill_claim` is `false`, where it needed `true`: cloud platforms can leave the field out. A retry the API rejects isn't sent again from the start once a server tool or an MCP tool has run, so you may get the refusal, or the API's error, where the tool used to run twice. A turn with a `fallback` block also goes back without the refused model's thinking and its unfinished server tool calls.
+`RefusalFallbackMiddleware` continues a refused stream unless `fallback_has_prefill_claim` is `false`, where it needed `true`: cloud platforms can leave the field out. Once a server tool or an MCP tool has run, a retry the API rejects is sent again from the start only where the platform redeems the token no other way, so you may get the refusal, or the API's error, where the tool used to run twice. A turn with a `fallback` block also goes back without the refused model's thinking and its unfinished server tool calls.
 
 ### A Stream Reports When Its Body Runs Out Or Fails
 
