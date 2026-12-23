@@ -205,6 +205,7 @@ test('API keys are listed by status and workspace, walked page by page, retrieve
         ->partialKeyHint->toBe('sk-ant-api03-R2D...igAA')
         ->createdAt->toBe('2024-10-30T23:58:27.427722Z')
         ->expiresAt->toBe('2024-10-30T23:58:27.427722Z')
+        ->keyType->toBe('user')
         ->and($key->createdBy)->toBeInstanceOf(ApiKeyCreatedBy::class)
         ->id->toBe('user_01WxYzAbCdEfGhJkMnPqRsTu')
         ->type->toBe('user')
@@ -254,6 +255,8 @@ test('an API key scoped to the organization, a workspace key, a service account\
     $workspace = ApiKeyResponse::from($shapes['workspace key'], meta());
     $serviceAccount = ApiKeyResponse::from($shapes['service account key'], meta());
     $unscoped = ApiKeyResponse::from($shapes['no scope'], meta());
+    $admin = ApiKeyResponse::from($shapes['Admin API key'], meta());
+    $untyped = ApiKeyResponse::from($shapes['no key type'], meta());
 
     expect($organization->scope)
         ->type->toBe('organization')
@@ -271,6 +274,12 @@ test('an API key scoped to the organization, a workspace key, a service account\
         ->userId->toBeNull()
         ->serviceAccountId->toBe('svac_')
         ->and($serviceAccount->toArray())->toBe($shapes['service account key'])
+        ->and($admin)
+        ->keyType->toBe('legacy_admin')
+        ->principal->toBeNull()
+        ->toArray()->toBe($shapes['Admin API key'])
+        ->and($untyped->keyType)->toBeNull()
+        ->and($untyped->toArray())->toBe($shapes['no key type'])
         ->and($unscoped->scope)->toBeNull()
         ->and($unscoped->workspaceId())->toBeNull()
         ->and($unscoped->toArray())->toBe($shapes['no scope']);

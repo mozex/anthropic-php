@@ -245,8 +245,9 @@ class Payload
     }
 
     /**
-     * The parameters with each collection as the array it holds, its numbered values as a list (two generators joined
-     * by `yield from` number theirs alike). A walk over pages does this first, since some can be read only once.
+     * The parameters with each collection, at any depth, as the array it holds, its numbered values as a list (two
+     * generators joined by `yield from` number theirs alike), and each `stdClass` as the map it is. A walk over pages
+     * does this first, since some collections can be read only once.
      *
      * @template TKey of array-key
      *
@@ -256,27 +257,28 @@ class Payload
     public static function withArrays(array $parameters): array
     {
         foreach ($parameters as $key => $value) {
-            if (! $value instanceof Traversable) {
-                continue;
+            if ($value instanceof Traversable) {
+                $items = [];
+
+                foreach ($value as $name => $item) {
+                    is_string($name) ? $items[$name] = $item : $items[] = $item;
+                }
+
+                $value = $items;
+            } elseif ($value instanceof stdClass) {
+                $value = get_object_vars($value);
             }
 
-            $items = [];
-
-            foreach ($value as $name => $item) {
-                is_string($name) ? $items[$name] = $item : $items[] = $item;
-            }
-
-            $parameters[$key] = $items;
+            $parameters[$key] = is_array($value) ? self::withArrays($value) : $value;
         }
 
         return $parameters;
     }
 
     /**
-     * Builds the query string, sending a top-level list (an array with int keys, gaps included, as `array_filter()`
-     * leaves them) as `key[]=` once per value: the API ignores the indexed `key[0]=` that `http_build_query()` writes
-     * for one. A list may carry the API reference's name for it, `roles[]`, and a collection goes as the array it
-     * holds. Every other value goes as `queryValue()` gives it, in `http_build_query()`'s form.
+     * Builds the query string, sending a list as `key[]=` once per value, at any depth
+     * (`tags[claude_project][cost_code][]=CC4410`): the API ignores the indexed `key[0]=` that `http_build_query()`
+     * writes for one. A top-level list may carry the API reference's name for it, `roles[]`.
      *
      * @param  array<array-key, mixed>  $parameters
      */
@@ -285,40 +287,55 @@ class Payload
         $pairs = [];
 
         foreach (self::withArrays($parameters) as $key => $value) {
-            if (is_array($value) && array_filter(array_keys($value), is_string(...)) === []) {
-                $name = str_ends_with((string) $key, '[]') ? $key : $key.'[]';
-
-                foreach ($value as $item) {
-                    $pairs[] = http_build_query([$name => self::queryValue($name, $item)]);
-                }
-
-                continue;
-            }
-
-            $pairs[] = http_build_query([$key => self::queryValue($key, $value)]);
+            array_push($pairs, ...self::queryPairs((string) $key, $value));
         }
 
         return implode('&', array_filter($pairs, fn (string $pair): bool => $pair !== ''));
     }
 
     /**
-     * A value as the query takes it: a boolean as `true` or `false` (`include_archived=false`), as the official SDKs
-     * send it, where `http_build_query()` writes `1` or `0`; a date in RFC 3339, an enum's value and a `Stringable`'s
-     * text. PHP leaves any other object without public properties out of a query, and a list whose filter went
-     * missing answers with everything, so such an object throws.
+     * A parameter's `name=value` pairs. An array is a list when its keys count up from 0, or when they're numbers with
+     * gaps, as `array_filter()` leaves them, and no value is an array itself (a tag's key can be a number: `2026`). A
+     * list of maps inside another array keeps its indexes, which hold each map's fields together.
+     *
+     * @return list<string>
      */
-    private static function queryValue(int|string $key, mixed $value): mixed
+    private static function queryPairs(string $name, mixed $value, bool $nested = false): array
+    {
+        if (! is_array($value)) {
+            return [http_build_query([$name => self::queryValue($name, $value)])];
+        }
+
+        $holdsArrays = array_filter($value, is_array(...)) !== [];
+        $isList = array_is_list($value) || (! $holdsArrays && array_filter(array_keys($value), is_string(...)) === []);
+        $listName = ! $nested && str_ends_with($name, '[]') ? $name : $name.'[]';
+        $pairs = [];
+
+        foreach ($value as $key => $item) {
+            array_push($pairs, ...self::queryPairs($isList && ! ($nested && $holdsArrays) ? $listName : "{$name}[{$key}]", $item, true));
+        }
+
+        return $pairs;
+    }
+
+    /**
+     * A value as the query takes it: a boolean as `true` or `false` (`include_archived=false`), as the official SDKs
+     * send it, where `http_build_query()` writes `1` or `0`; a date in RFC 3339, with its fraction of a second when it
+     * has one, an enum's value and a `Stringable`'s text. PHP leaves any other object without public properties out of a
+     * query, and a list whose filter went missing answers with everything, so such an object throws.
+     */
+    private static function queryValue(string $name, mixed $value): mixed
     {
         $value = match (true) {
             is_bool($value) => $value ? 'true' : 'false',
-            $value instanceof DateTimeInterface => $value->format(DATE_RFC3339),
+            $value instanceof DateTimeInterface => $value->format((int) $value->format('u') === 0 ? DATE_RFC3339 : 'Y-m-d\TH:i:s.uP'),
             $value instanceof BackedEnum => $value->value,
             $value instanceof Stringable => (string) $value,
             default => $value,
         };
 
-        if (is_object($value) && ! $value instanceof stdClass && ($value instanceof UnitEnum || http_build_query([$key => $value]) === '')) {
-            throw new InvalidArgumentException("The query parameter [{$key}] can't be sent as a ".get_debug_type($value).': pass its text or number.');
+        if (is_object($value) && ($value instanceof UnitEnum || http_build_query([$name => $value]) === '')) {
+            throw new InvalidArgumentException("The query parameter [{$name}] can't be sent as a ".get_debug_type($value).': pass its text or number.');
         }
 
         return $value;

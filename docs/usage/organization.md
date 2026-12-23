@@ -42,7 +42,8 @@ $user = $admin->organization()->users()->retrieve('user_01WxYzAbCdEfGhJkMnPqRsTu
 $user = $admin->organization()->users()->update('user_01WxYzAbCdEfGhJkMnPqRsTu', ['role' => 'developer']);
 
 $removed = $admin->organization()->users()->remove('user_01WxYzAbCdEfGhJkMnPqRsTu');
-$removed->type; // 'user_deleted'
+$removed->type;   // 'user_deleted'
+$removed->userId; // 'user_01WxYzAbCdEfGhJkMnPqRsTu'
 ```
 
 A Console organization takes `user`, `developer`, `billing` or `claude_code_user` as the new role. `admin` can't be given through the API. A Claude Enterprise organization takes `user` or `managed`.
@@ -92,9 +93,10 @@ $key->createdBy?->id;   // 'user_01WxYzAbCdEfGhJkMnPqRsTu', null when the creato
 $key->principal?->type; // 'user_actor' or 'service_account_actor', null for a workspace key
 $key->scope?->type;     // 'workspace' or 'organization'
 $key->workspaceId();    // 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ'
+$key->keyType;          // 'user', 'service_account', 'legacy_workspace' or 'legacy_admin'
 ```
 
-The list also filters by `created_by_user_id`. You can rename a key or change its status, but the API has no call to create one:
+The list also filters by `created_by_user_id`, `key_types` and `principal_ids`, the user or service account a key acts as (an empty string finds the keys that act as neither). It leaves out Admin API keys, the one you're calling with included, unless `key_types` asks for `legacy_admin`, which an Admin API key itself isn't allowed to do (a 403). You can rename a key or change its status, but the API has no call to create one:
 
 ```php
 $key = $admin->organization()->apiKeys()->update('apikey_01Rj2N8SVvo6BePZj99NhmiT', [
@@ -161,7 +163,7 @@ $workspace = $admin->organization()->workspaces()->update('wrkspc_01JwQvzr7rXLA5
 
 An organization has at most 100 workspaces by default, archived ones not counted; ask your account team for more. An empty `tags` (or `data_residency`) goes out as `{}`, the object the API takes for a map, never as a JSON list.
 
-`list()` leaves out archived workspaces unless you pass `include_archived`, and the Default Workspace unless you pass `include_default`. The Default Workspace has a `wrkspc_` ID like any other, and `retrieve()` returns it with the name `Default`. It can't be renamed or archived.
+`list()` leaves out archived workspaces unless you pass `include_archived`, and the Default Workspace unless you pass `include_default`. The Default Workspace has a `wrkspc_` ID like any other, and `retrieve()` returns it with the name `Default`. It can't be renamed or archived. Two more filters pick workspaces out: `ids`, at most 100, and `user_profile_ids`, at most 10, which doesn't go with `before_id`.
 
 ```php
 $page = $admin->organization()->workspaces()->list(['limit' => 10, 'include_default' => true]);
@@ -548,7 +550,8 @@ Attaching can't be undone, and if the key is deleted, Anthropic can't recover th
 ```php
 $deleted = $admin->organization()->externalKeys()->delete('ekey_01SDCCSbTxrXDpWc1phhtcfK');
 
-$deleted->type; // 'external_key_deleted'
+$deleted->type;          // 'external_key_deleted'
+$deleted->externalKeyId; // 'ekey_01SDCCSbTxrXDpWc1phhtcfK'
 ```
 
 Only an `unattached` key can be deleted. While any workspace uses it, archived workspaces included, the request is refused.
@@ -608,11 +611,11 @@ $page->dataRefreshedAt; // '2026-09-18T16:02:11Z'
 
 The API is in beta, so every call goes out with the `analytics-usage-cost-2026-08-24` beta. You don't pass it: the client adds it to any betas you send, and never sends it twice.
 
-Each row is one combination of the `group_by` dimensions, up to five of them, such as `model`, `workspace_id`, `api_key_id`, `actor`, `product`, `service_tier`, `context_window`, `inference_geo` and `speed`. `$row->group` holds them all. A dimension you don't group by is `null`, and so is a grouped one on a row that has no value for it, like `model` on code execution. With no `group_by` and no `time_bucket_width`, you get a single row that totals the whole range.
+Each row is one combination of the `group_by` dimensions, up to five of them, such as `model`, `workspace_id`, `api_key_id`, `actor`, `product`, `service_tier`, `context_window`, `inference_geo` and `speed`. `$row->group` holds them all. A dimension you don't group by is `null`, and so is a grouped one on a row that has no value for it, like `model` on code execution. A Claude Enterprise organization can also group by `claude_project_id`, read as `$row->group->claudeProjectId`, and by its tags: `tags.claude_project[cost_code]` comes back as `$row->group->tags['claude_project']['cost_code']`, and `'tags' => ['claude_project' => ['cost_code' => ['CC4410']]]` filters by it. With no `group_by` and no `time_bucket_width`, you get a single row that totals the whole range.
 
 `time_bucket_width` (`1d`, `1h` or `1m`) splits each combination into UTC buckets, and `ending_at` is then required. `starting_at` can't be earlier than January 1, 2026 or more than 365 days ago, and one request covers at most 31 days, or 24 hours with `1m` buckets. Rows come back ranked by `order_by`, largest first: `total_tokens` by default, or `output_tokens`, `uncached_input_tokens` or `requests`. For a time series, set a bucket width and `'order_by' => 'time'`. A combination with no usage has no row, so fill the gaps with zeros.
 
-Most dimensions have a matching list filter: `models`, `workspace_ids`, `api_key_ids`, `actor_ids`, `actor_types`, `products`, `service_tiers` and more. Each takes up to 100 values. Values of one filter match any of them, and different filters must all match. An empty string in `api_key_ids` adds the usage no API key authenticated, such as the Console's:
+Most dimensions have a matching list filter: `models`, `workspace_ids`, `api_key_ids`, `actor_ids`, `actor_types`, `products`, `service_tiers` and more. Each takes up to 100 values. Values of one filter match any of them, and different filters must all match. A few belong to one kind of organization, and get a 400 elsewhere: `claude_project_ids` and `tags` are for Claude Enterprise, and `organization_ids` for a parent organization's own key, which can also group by `organization_id`. An empty string in `api_key_ids` adds the usage no API key authenticated, such as the Console's:
 
 ```php
 $rows = $admin->organization()->analytics()->usage()->iterate([

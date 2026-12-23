@@ -48,7 +48,7 @@ Skills run in the code execution container, so a request names them in `containe
 
 ```php
 $response = $client->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 4096,
     'container' => [
         'skills' => [
@@ -92,7 +92,8 @@ foreach ($client->skills()->iterate(['source' => 'custom']) as $skill) {
 $skill = $client->skills()->retrieve('skill_01AbCdEfGhIjKlMnOpQrStUv');
 
 $response = $client->skills()->delete('skill_01AbCdEfGhIjKlMnOpQrStUv');
-$response->type; // 'skill_deleted'
+$response->type;    // 'skill_deleted'
+$response->skillId; // 'skill_01AbCdEfGhIjKlMnOpQrStUv'
 ```
 
 Deleting a skill deletes every version of it.

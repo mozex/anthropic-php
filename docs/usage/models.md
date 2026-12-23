@@ -11,10 +11,10 @@ The Models resource lets you list all available Claude models and get details ab
 $response = $client->models()->list();
 
 foreach ($response->data as $model) {
-    $model->id;             // 'claude-sonnet-5-5'
+    $model->id;             // 'claude-sonnet-5-6'
     $model->type;           // 'model'
     $model->createdAt;      // '2026-09-28T00:00:00Z'
-    $model->displayName;    // 'Claude Sonnet 5.5'
+    $model->displayName;    // 'Claude Sonnet 5.6'
     $model->maxInputTokens; // 1000000
     $model->maxTokens;      // 128000
 }
@@ -62,7 +62,7 @@ To walk every page, use `iterate()`. It takes the same parameters as `list()`, f
 
 ```php
 foreach ($client->models()->iterate(['limit' => 100]) as $model) {
-    $model->id; // 'claude-opus-5-5', 'claude-sonnet-5-5', ...
+    $model->id; // 'claude-opus-5-6', 'claude-sonnet-5-6', ...
 }
 ```
 
@@ -73,12 +73,12 @@ foreach ($client->models()->iterate(['limit' => 100]) as $model) {
 Get details about a specific model by its ID:
 
 ```php
-$response = $client->models()->retrieve('claude-sonnet-5-5');
+$response = $client->models()->retrieve('claude-sonnet-5-6');
 
-$response->id;             // 'claude-sonnet-5-5'
+$response->id;             // 'claude-sonnet-5-6'
 $response->type;           // 'model'
 $response->createdAt;      // '2026-09-28T00:00:00Z'
-$response->displayName;    // 'Claude Sonnet 5.5'
+$response->displayName;    // 'Claude Sonnet 5.6'
 $response->maxInputTokens; // 1000000
 $response->maxTokens;      // 128000
 ```
@@ -113,7 +113,7 @@ Four helpers read those fields for you. `isRetired()` is true for a `retired` mo
 A check you could run on a schedule, against the models your app uses:
 
 ```php
-foreach (['claude-sonnet-5-5', 'claude-haiku-4-5'] as $id) {
+foreach (['claude-sonnet-5-6', 'claude-haiku-4-5'] as $id) {
     $model = $client->models()->retrieve($id);
 
     if ($model->isRetired() || $model->isRetirementOverdue()) {
@@ -138,7 +138,7 @@ Use these to gate requests before hitting the API. If you're building a chat UI 
 The `capabilities` object tells you which features a model supports. Each capability is a small DTO with a `supported` boolean, and some group related flags underneath. `capabilities` itself can be `null`, so reach into it with `?->`.
 
 ```php
-$model = $client->models()->retrieve('claude-sonnet-5-5');
+$model = $client->models()->retrieve('claude-sonnet-5-6');
 
 $model->capabilities?->batch->supported;              // true
 $model->capabilities?->citations->supported;          // true
@@ -146,6 +146,7 @@ $model->capabilities?->codeExecution->supported;      // true
 $model->capabilities?->imageInput->supported;         // true
 $model->capabilities?->pdfInput->supported;           // true
 $model->capabilities?->structuredOutputs->supported;  // true
+$model->capabilities?->asyncTools?->supported;        // true
 ```
 
 ### Thinking
@@ -226,7 +227,7 @@ foreach ($models as $model) {
 Each is `null` without its header. For one model:
 
 ```php
-$model = $client->withOptions(['betas' => ['compact-2026-09-04']])->models()->retrieve('claude-opus-5-5');
+$model = $client->withOptions(['betas' => ['compact-2026-09-04']])->models()->retrieve('claude-opus-5-6');
 
 $model->capabilities?->compaction?->summarize->supported;
 ```

@@ -15,7 +15,7 @@ $response = $client->batches()->create([
         [
             'custom_id' => 'request-1',
             'params' => [
-                'model' => 'claude-sonnet-5-5',
+                'model' => 'claude-sonnet-5-6',
                 'max_tokens' => 1024,
                 'messages' => [
                     ['role' => 'user', 'content' => 'What is the capital of France?'],
@@ -25,7 +25,7 @@ $response = $client->batches()->create([
         [
             'custom_id' => 'request-2',
             'params' => [
-                'model' => 'claude-sonnet-5-5',
+                'model' => 'claude-sonnet-5-6',
                 'max_tokens' => 1024,
                 'messages' => [
                     ['role' => 'user', 'content' => 'What is the capital of Germany?'],
@@ -192,7 +192,8 @@ Delete a batch after it has completed. Only batches with `ended` status can be d
 $response = $client->batches()->delete('msgbatch_04Rka1yCsMLGPnR7kfPdgR8x');
 
 $response->id;   // 'msgbatch_04Rka1yCsMLGPnR7kfPdgR8x'
-$response->type; // 'message_batch_deleted'
+$response->type;           // 'message_batch_deleted'
+$response->messageBatchId; // 'msgbatch_04Rka1yCsMLGPnR7kfPdgR8x'
 ```
 
 ## Typical workflow

@@ -49,10 +49,10 @@ function skillsDocsExamples(): array
     return [
         'skill' => '{"id":"skill_01JAbcdefghijklmnopqrstuvw","created_at":"2024-10-30T23:58:27.427722Z","display_name":"display_name","latest_version_id":"latest_version_id","source":{"type":"custom"},"type":"skill","updated_at":"2024-10-30T23:58:27.427722Z"}',
         'skill list' => '{"data":[{"id":"skill_01JAbcdefghijklmnopqrstuvw","created_at":"2024-10-30T23:58:27.427722Z","display_name":"display_name","latest_version_id":"latest_version_id","source":{"type":"custom"},"type":"skill","updated_at":"2024-10-30T23:58:27.427722Z"}],"next_page":"next_page"}',
-        'deleted skill' => '{"id":"skill_01JAbcdefghijklmnopqrstuvw","type":"skill_deleted"}',
+        'deleted skill' => '{"id":"skill_01JAbcdefghijklmnopqrstuvw","skill_id":"skill_01JAbcdefghijklmnopqrstuvw","type":"skill_deleted"}',
         'version' => '{"id":"id","created_at":"2024-10-30T23:58:27.427722Z","description":"description","name":"name","skill_id":"skill_01JAbcdefghijklmnopqrstuvw","type":"skill_version"}',
         'version list' => '{"data":[{"id":"id","created_at":"2024-10-30T23:58:27.427722Z","description":"description","name":"name","skill_id":"skill_01JAbcdefghijklmnopqrstuvw","type":"skill_version"}],"next_page":"next_page"}',
-        'deleted version' => '{"id":"id","type":"skill_version_deleted"}',
+        'deleted version' => '{"id":"id","skill_version_id":"skill_version_id","type":"skill_version_deleted"}',
     ];
 }
 

@@ -17,7 +17,7 @@ function userProfilesDocsExamples(): array
     return [
         'profile' => $profile,
         'profile list' => '{"data":['.$listed.'],"next_page":"page_MjAyNS0wNS0xNFQwMDowMDowMFo="}',
-        'deleted profile' => '{"id":"uprof_011CZkZCu8hGbp5mYRQgUmz9","type":"user_profile_deleted"}',
+        'deleted profile' => '{"id":"uprof_011CZkZCu8hGbp5mYRQgUmz9","type":"user_profile_deleted","user_profile_id":"uprof_011CZkZCu8hGbp5mYRQgUmz9"}',
         'action URL' => '{"expires_at":"2026-03-15T10:15:00Z","type":"user_profile_action_url","url":"https://platform.claude.com/user-profiles/enrollment/M3J0bGJxZ2ppMnptbnB1"}',
         'enrollment URL' => '{"expires_at":"2026-03-15T10:15:00Z","type":"enrollment_url","url":"https://platform.claude.com/user-profiles/enrollment/M3J0bGJxZ2ppMnptbnB1"}',
     ];

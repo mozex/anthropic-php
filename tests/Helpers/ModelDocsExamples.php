@@ -16,6 +16,9 @@ function modelsDocsExamples(): array
             {
               "id": "claude-opus-5-5",
               "capabilities": {
+                "async_tools": {
+                  "supported": true
+                },
                 "batch": {
                   "supported": true
                 },
@@ -110,6 +113,9 @@ function modelsDocsExamples(): array
                 "string"
               ],
               "capabilities": {
+                "async_tools": {
+                  "supported": true
+                },
                 "batch": {
                   "supported": true
                 },
@@ -216,6 +222,9 @@ function modelsListDocsExample(): string
             {
               "id": "claude-opus-5-5",
               "capabilities": {
+                "async_tools": {
+                  "supported": true
+                },
                 "batch": {
                   "supported": true
                 },

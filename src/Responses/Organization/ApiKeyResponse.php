@@ -14,15 +14,16 @@ use Anthropic\Testing\Responses\Concerns\Organization\Fakeable;
 /**
  * An API key: `status` `active`, `inactive`, `archived` or `expired`, `scope` where it belongs (a workspace, or the
  * organization), `principal` the user or service account it acts as (null for a workspace key), `createdBy` who made
- * it (null when that isn't recorded), `expiresAt` null when it never expires. `2023-06-01` also sends a top-level
+ * it (null when that isn't recorded), `expiresAt` null when it never expires. `keyType` is `user` or `service_account`
+ * (it acts as its `principal`), `legacy_workspace`, or `legacy_admin` for an Admin API key. `2023-06-01` also sends a top-level
  * `workspace_id`, which `2026-10-21` drops; it stays in `toArray()`, and `workspaceId()` reads `scope` instead.
  *
- * @implements ResponseContract<array{id: string, type: string, created_at: string, created_by?: array{id: string, type: string}|null, expires_at?: string|null, name: string, partial_key_hint?: string|null, principal?: array{type: string, user_id?: string, service_account_id?: string}|null, scope?: array{type: string, workspace_id?: string}, status: string, workspace_id?: string|null}>
+ * @implements ResponseContract<array{id: string, type: string, created_at: string, created_by?: array{id: string, type: string}|null, expires_at?: string|null, key_type?: string, name: string, partial_key_hint?: string|null, principal?: array{type: string, user_id?: string, service_account_id?: string}|null, scope?: array{type: string, workspace_id?: string}, status: string, workspace_id?: string|null}>
  */
 class ApiKeyResponse implements ResponseContract, ResponseHasMetaInformationContract
 {
     /**
-     * @use ArrayAccessible<array{id: string, type: string, created_at: string, created_by?: array{id: string, type: string}|null, expires_at?: string|null, name: string, partial_key_hint?: string|null, principal?: array{type: string, user_id?: string, service_account_id?: string}|null, scope?: array{type: string, workspace_id?: string}, status: string, workspace_id?: string|null}>
+     * @use ArrayAccessible<array{id: string, type: string, created_at: string, created_by?: array{id: string, type: string}|null, expires_at?: string|null, key_type?: string, name: string, partial_key_hint?: string|null, principal?: array{type: string, user_id?: string, service_account_id?: string}|null, scope?: array{type: string, workspace_id?: string}, status: string, workspace_id?: string|null}>
      */
     use ArrayAccessible;
 
@@ -30,7 +31,7 @@ class ApiKeyResponse implements ResponseContract, ResponseHasMetaInformationCont
     use HasMetaInformation;
 
     /**
-     * @param  array{id: string, type: string, created_at: string, created_by?: array{id: string, type: string}|null, expires_at?: string|null, name: string, partial_key_hint?: string|null, principal?: array{type: string, user_id?: string, service_account_id?: string}|null, scope?: array{type: string, workspace_id?: string}, status: string, workspace_id?: string|null}  $attributes
+     * @param  array{id: string, type: string, created_at: string, created_by?: array{id: string, type: string}|null, expires_at?: string|null, key_type?: string, name: string, partial_key_hint?: string|null, principal?: array{type: string, user_id?: string, service_account_id?: string}|null, scope?: array{type: string, workspace_id?: string}, status: string, workspace_id?: string|null}  $attributes
      */
     private function __construct(
         public readonly string $id,
@@ -43,6 +44,7 @@ class ApiKeyResponse implements ResponseContract, ResponseHasMetaInformationCont
         public readonly ?string $partialKeyHint,
         public readonly string $createdAt,
         public readonly ?string $expiresAt,
+        public readonly ?string $keyType,
         private readonly MetaInformation $meta,
         protected readonly array $attributes,
     ) {}
@@ -50,7 +52,7 @@ class ApiKeyResponse implements ResponseContract, ResponseHasMetaInformationCont
     /**
      * Acts as static factory, and returns a new Response instance.
      *
-     * @param  array{id: string, type: string, created_at: string, created_by?: array{id: string, type: string}|null, expires_at?: string|null, name: string, partial_key_hint?: string|null, principal?: array{type: string, user_id?: string, service_account_id?: string}|null, scope?: array{type: string, workspace_id?: string}, status: string, workspace_id?: string|null}  $attributes
+     * @param  array{id: string, type: string, created_at: string, created_by?: array{id: string, type: string}|null, expires_at?: string|null, key_type?: string, name: string, partial_key_hint?: string|null, principal?: array{type: string, user_id?: string, service_account_id?: string}|null, scope?: array{type: string, workspace_id?: string}, status: string, workspace_id?: string|null}  $attributes
      */
     public static function from(array $attributes, MetaInformation $meta): self
     {
@@ -65,6 +67,7 @@ class ApiKeyResponse implements ResponseContract, ResponseHasMetaInformationCont
             $attributes['partial_key_hint'] ?? null,
             $attributes['created_at'],
             $attributes['expires_at'] ?? null,
+            $attributes['key_type'] ?? null,
             $meta,
             $attributes,
         );
@@ -112,6 +115,10 @@ class ApiKeyResponse implements ResponseContract, ResponseHasMetaInformationCont
 
         if ($this->expiresAt !== null) {
             $result['expires_at'] = $this->expiresAt;
+        }
+
+        if ($this->keyType !== null) {
+            $result['key_type'] = $this->keyType;
         }
 
         return array_replace($this->attributes, $result);

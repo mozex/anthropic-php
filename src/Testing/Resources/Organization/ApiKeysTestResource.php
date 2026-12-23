@@ -28,8 +28,8 @@ class ApiKeysTestResource implements ApiKeysContract
     }
 
     /**
-     * Lists every API key, page by page: the client follows the cursor until the last page and yields one
-     * `ApiKeyResponse` at a time. Nothing is requested until you loop over it.
+     * Lists every API key (Admin API keys only when `key_types` asks for them), page by page: the client follows the cursor
+     * until the last page and yields one `ApiKeyResponse` at a time. Nothing is requested until you loop over it.
      *
      * @param  array<string, mixed>  $parameters
      * @return Generator<int, ApiKeyResponse, mixed, void>

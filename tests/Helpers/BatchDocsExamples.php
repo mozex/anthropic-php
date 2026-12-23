@@ -64,6 +64,7 @@ function batchesDocsExamples(): array
         'deleted' => <<<'JSON'
             {
               "id": "msgbatch_013Zva2CMHLNnXjNJJKqJ2EF",
+              "message_batch_id": "msgbatch_013Zva2CMHLNnXjNJJKqJ2EF",
               "type": "message_batch_deleted"
             }
             JSON,

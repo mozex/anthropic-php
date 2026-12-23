@@ -49,6 +49,7 @@ test('the new capabilities are typed', function () {
         ->and($capabilities->effort->xhigh?->supported)->toBeTrue()
         ->and($capabilities->thinking->types->disabled?->supported)->toBeTrue()
         ->and($capabilities->thinking->types->betweenTools?->supported)->toBeTrue()
+        ->and($capabilities->asyncTools?->supported)->toBeTrue()
         ->and($capabilities->compaction)->toBeNull();
 });
 

@@ -336,6 +336,9 @@ test('the analytics row reads every dimension of the reference\'s example and it
         ->slackChannelId->toBe('C0123ABCDEF')
         ->claudeTagCategory->toBe('dm')
         ->claudeTagUserId->toBe('U0123ABCDEF')
+        ->claudeProjectId->toBe('claude_proj_01Nm7PqRsTuVwXyZaBcDeFgH')
+        ->organizationId->toBe('12345678-1234-5678-1234-567812345678')
+        ->tags->toBe(['foo' => ['foo' => 'string']])
         ->costType->toBeNull()
         ->tokenType->toBeNull()
         ->and($row->group->actor)->toBeInstanceOf(AnalyticsActor::class)
@@ -529,4 +532,21 @@ test('a fake usage or cost page takes overrides at any depth', function () {
         ->and(ClaudeCodeUsageReportResponse::fake()->data[0]->toolActions['write_tool']->rejected)->toBe(0)
         ->and(CostReportResponse::fake()['data'][0]['results'][0]['amount'])->toBe('123.78912')
         ->and(AnalyticsCostListResponse::fake()->data[0]->group->tokenType)->toBe('cache_creation.ephemeral_1h_input_tokens');
+});
+
+test('a tags filter that can be read only once goes on every page of a walk', function () {
+    $history = [];
+    $client = historyClient($history, usageCostDocsExamples()['analytics usage'], usageCostLastPage('analytics usage'));
+    $codes = (fn (): Generator => yield 'CC4410')();
+
+    iterator_to_array($client->organization()->analytics()->usage()->iterate([
+        'starting_at' => '2026-09-01T00:00:00Z',
+        'tags' => ['claude_project' => ['cost_code' => $codes]],
+        'claude_project_ids' => ['claude_proj_01Nm7PqRsTuVwXyZaBcDeFgH'],
+    ]), false);
+
+    expect(urldecode(sentRequest($history)->getUri()->getQuery()))
+        ->toBe('starting_at=2026-09-01T00:00:00Z&tags[claude_project][cost_code][]=CC4410&claude_project_ids[]=claude_proj_01Nm7PqRsTuVwXyZaBcDeFgH')
+        ->and(urldecode(sentRequest($history, 1)->getUri()->getQuery()))
+        ->toBe('starting_at=2026-09-01T00:00:00Z&tags[claude_project][cost_code][]=CC4410&claude_project_ids[]=claude_proj_01Nm7PqRsTuVwXyZaBcDeFgH&page=next_page');
 });

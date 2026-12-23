@@ -12,12 +12,15 @@ use Anthropic\Responses\Meta\MetaInformation;
 use Anthropic\Testing\Responses\Concerns\Organization\Fakeable;
 
 /**
- * @implements ResponseContract<array{id: string, type: string}>
+ * The user's ID is `$userId`; `$id` is the name the API deprecates for it, and either is read from the other when an answer has
+ * one of them only.
+ *
+ * @implements ResponseContract<array{id: string, type: string, user_id?: string}>
  */
 class DeletedUserResponse implements ResponseContract, ResponseHasMetaInformationContract
 {
     /**
-     * @use ArrayAccessible<array{id: string, type: string}>
+     * @use ArrayAccessible<array{id: string, type: string, user_id?: string}>
      */
     use ArrayAccessible;
 
@@ -25,11 +28,12 @@ class DeletedUserResponse implements ResponseContract, ResponseHasMetaInformatio
     use HasMetaInformation;
 
     /**
-     * @param  array{id: string, type: string}  $attributes
+     * @param  array{id?: string, type: string, user_id?: string}  $attributes
      */
     private function __construct(
         public readonly string $id,
         public readonly string $type,
+        public readonly string $userId,
         private readonly MetaInformation $meta,
         protected readonly array $attributes,
     ) {}
@@ -37,13 +41,14 @@ class DeletedUserResponse implements ResponseContract, ResponseHasMetaInformatio
     /**
      * Acts as static factory, and returns a new Response instance.
      *
-     * @param  array{id: string, type: string}  $attributes
+     * @param  array{id?: string, type: string, user_id?: string}  $attributes
      */
     public static function from(array $attributes, MetaInformation $meta): self
     {
         return new self(
-            $attributes['id'],
+            $attributes['id'] ?? $attributes['user_id'] ?? '',
             $attributes['type'],
+            $attributes['user_id'] ?? $attributes['id'] ?? '',
             $meta,
             $attributes,
         );

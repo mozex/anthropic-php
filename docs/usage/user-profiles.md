@@ -34,7 +34,7 @@ Send the profile's ID through the `user_profile_id` option, on every request you
 
 ```php
 $response = $client->withOptions(['user_profile_id' => $profile->id])->messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello, Claude'],
@@ -85,7 +85,8 @@ $profile = $client->userProfiles()->update('uprof_011CZkZCu8hGbp5mYRQgUmz9', [
 ]);
 
 $response = $client->userProfiles()->delete('uprof_011CZkZCu8hGbp5mYRQgUmz9');
-$response->type; // 'user_profile_deleted'
+$response->type;          // 'user_profile_deleted'
+$response->userProfileId; // 'uprof_011CZkZCu8hGbp5mYRQgUmz9'
 ```
 
 Each field you send replaces the stored one, and the rest stay as they are. `metadata` merges: a key you send overwrites, and an empty string removes it. A value set in `external_user_details` can be replaced but never cleared. An empty `metadata` or `external_user_details` array goes out as `{}`.

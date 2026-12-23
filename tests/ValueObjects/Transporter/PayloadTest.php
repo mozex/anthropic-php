@@ -316,6 +316,39 @@ test('null and an empty list are left out of the query, and an object with publi
         ->and(payloadRequest(Payload::raw('GET', 'skills', ['filter' => (object) ['name' => 'a'], 'empty' => new stdClass]))->getUri()->getQuery())->toBe('filter%5Bname%5D=a');
 });
 
+test('a map of lists goes into the query as the analytics reference writes its tags filter', function (mixed $tags, string $query) {
+    expect(urldecode(payloadRequest(Payload::list('organizations/analytics/usage', ['tags' => $tags]))->getUri()->getQuery()))->toBe($query);
+})->with([
+    'the reference\'s' => [['claude_project' => ['cost_code' => ['CC4410']]], 'tags[claude_project][cost_code][]=CC4410'],
+    'two values' => [['claude_project' => ['cost_code' => ['CC4410', 'CC4411']]], 'tags[claude_project][cost_code][]=CC4410&tags[claude_project][cost_code][]=CC4411'],
+    // usage with no value for the key
+    'an empty value' => [['claude_apps' => ['cost_code' => ['']]], 'tags[claude_apps][cost_code][]='],
+    'a key of digits' => [['claude_project' => ['2026' => ['x']]], 'tags[claude_project][2026][]=x'],
+    'gaps, as array_filter() leaves them' => [['claude_project' => ['cost_code' => [1 => 'CC4410', 3 => 'CC4411']]], 'tags[claude_project][cost_code][]=CC4410&tags[claude_project][cost_code][]=CC4411'],
+    'a collection' => [['claude_project' => ['cost_code' => new ArrayObject(['CC4410'])]], 'tags[claude_project][cost_code][]=CC4410'],
+    'decoded JSON' => [json_decode('{"claude_project":{"cost_code":["CC4410"]}}'), 'tags[claude_project][cost_code][]=CC4410'],
+    'nothing to filter by' => [['claude_project' => ['cost_code' => [], 'team' => null]], ''],
+]);
+
+test('a value inside a map or a nested list goes into the query as one at the top does', function () {
+    // composed: no other endpoint takes a map today
+    $query = fn (mixed $filter): string => urldecode(payloadRequest(Payload::raw('GET', 'files', ['filter' => $filter]))->getUri()->getQuery());
+
+    expect($query(['on' => true, 'off' => false, 'since' => new DateTimeImmutable('2026-10-30T00:00:00Z'), 'method' => Method::GET]))
+        ->toBe('filter[on]=true&filter[off]=false&filter[since]=2026-10-30T00:00:00+00:00&filter[method]=GET')
+        // each map's fields stay together
+        ->and($query(['any' => [['x' => 1, 'y' => 2], ['x' => 3]]]))->toBe('filter[any][0][x]=1&filter[any][0][y]=2&filter[any][1][x]=3')
+        ->and($query([['x' => 1], ['x' => 2]]))->toBe('filter[][x]=1&filter[][x]=2')
+        ->and(fn () => $query(['role' => PayloadTestRole::Developer]))->toThrow(InvalidArgumentException::class, 'The query parameter [filter[role]]');
+});
+
+test('a date keeps its fraction of a second in the query, and gains none', function () {
+    $query = fn (string $date): string => urldecode(payloadRequest(Payload::list('organizations/analytics/usage', ['starting_at' => new DateTimeImmutable($date)]))->getUri()->getQuery());
+
+    expect($query('2026-09-01T00:00:00.123456Z'))->toBe('starting_at=2026-09-01T00:00:00.123456+00:00')
+        ->and($query('2026-09-01T00:00:00Z'))->toBe('starting_at=2026-09-01T00:00:00+00:00');
+});
+
 test('a boolean goes into the query as true or false, alone or in a list, as the official SDKs send it', function () {
     // the workspaces guide's list, then the rate limits guide's include_inherited
     expect(payloadRequest(Payload::list('organizations/workspaces', ['limit' => 10, 'include_archived' => false]))->getUri()->getQuery())
@@ -330,7 +363,7 @@ test('a boolean goes into the query as true or false, alone or in a list, as the
 });
 
 test('the query keeps the keys of a map, skips nulls and empty lists, and keeps the factory query params', function () {
-    // composed: no list endpoint takes a map today
+    // composed: a map of plain values
     $request = payloadRequest(
         Payload::list('models', ['metadata' => ['team' => 'billing'], 'after_id' => null, 'lifecycle' => []]),
         QueryParams::create()->withParam('region', 'eu'),

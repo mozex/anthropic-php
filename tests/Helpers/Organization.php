@@ -19,7 +19,7 @@ function organizationDocsExamples(): array
 {
     $user = '{"id":"user_01WxYzAbCdEfGhJkMnPqRsTu","added_at":"2024-10-30T23:58:27.427722Z","email":"user@emaildomain.com","name":"Jane Doe","role":"admin","type":"user"}';
     $invite = '{"id":"invite_015gWxCN9Hfg2QhZwTK7Mdeu","accepted_at":"2019-12-27T18:11:19.117Z","email":"user@emaildomain.com","expires_at":"2024-11-20T23:58:27.427722Z","invited_at":"2024-10-30T23:58:27.427722Z","rbac_group_ids":["string"],"role":"admin","status":"pending","type":"invite"}';
-    $apiKey = '{"id":"apikey_01Rj2N8SVvo6BePZj99NhmiT","created_at":"2024-10-30T23:58:27.427722Z","created_by":{"id":"user_01WxYzAbCdEfGhJkMnPqRsTu","type":"user"},"expires_at":"2024-10-30T23:58:27.427722Z","name":"Developer Key","partial_key_hint":"sk-ant-api03-R2D...igAA","principal":{"type":"user_actor","user_id":"user_01WxYzAbCdEfGhJkMnPqRsTu"},"scope":{"type":"workspace","workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ"},"status":"active","type":"api_key"}';
+    $apiKey = '{"id":"apikey_01Rj2N8SVvo6BePZj99NhmiT","created_at":"2024-10-30T23:58:27.427722Z","created_by":{"id":"user_01WxYzAbCdEfGhJkMnPqRsTu","type":"user"},"expires_at":"2024-10-30T23:58:27.427722Z","key_type":"user","name":"Developer Key","partial_key_hint":"sk-ant-api03-R2D...igAA","principal":{"type":"user_actor","user_id":"user_01WxYzAbCdEfGhJkMnPqRsTu"},"scope":{"type":"workspace","workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ"},"status":"active","type":"api_key"}';
     $workspace = '{"id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","archived_at":"2024-11-01T23:59:27.427722Z","compartment_id":"f8a7b6c5-4d3e-4f1a-8b9c-0d1e2f3a4b5c","created_at":"2024-10-30T23:58:27.427722Z","data_residency":{"allowed_inference_geos":"unrestricted","default_inference_geo":"global","workspace_geo":"us"},"display_color":"#6C5BB9","external_key_id":"ekey_01SDCCSbTxrXDpWc1phhtcfK","name":"Workspace Name","tags":{"env":"prod","team":"platform"},"type":"workspace","user_profile_id":"uprof_01SDCCSbTxrXDpWc1phhtcfK"}';
     $workspaceMember = '{"type":"workspace_member","user_id":"user_01WxYzAbCdEfGhJkMnPqRsTu","workspace_id":"wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ","workspace_role":"workspace_admin"}';
     $serviceAccount = '{"id":"svac_01SDCCSbTxrXDpWc1phhtcfK","archived_at":"2019-12-27T18:11:19.117Z","archived_by_actor_id":"archived_by_actor_id","created_at":"2024-10-30T23:58:27.427722Z","created_by_actor_id":"created_by_actor_id","description":"description","name":"ci-deploy-bot","organization_role":"admin","type":"service_account","updated_at":"2024-10-30T23:58:27.427722Z","updated_by_actor_id":"updated_by_actor_id"}';
@@ -34,10 +34,10 @@ function organizationDocsExamples(): array
         'organization' => '{"id":"12345678-1234-5678-1234-567812345678","name":"Organization Name","type":"organization"}',
         'user' => $user,
         'user list' => '{"data":['.$user.'],"first_id":"first_id","has_more":true,"last_id":"last_id"}',
-        'deleted user' => '{"id":"user_01WxYzAbCdEfGhJkMnPqRsTu","type":"user_deleted"}',
+        'deleted user' => '{"id":"user_01WxYzAbCdEfGhJkMnPqRsTu","type":"user_deleted","user_id":"user_01WxYzAbCdEfGhJkMnPqRsTu"}',
         'invite' => $invite,
         'invite list' => '{"data":['.$invite.'],"first_id":"first_id","has_more":true,"last_id":"last_id"}',
-        'deleted invite' => '{"id":"invite_015gWxCN9Hfg2QhZwTK7Mdeu","type":"invite_deleted"}',
+        'deleted invite' => '{"id":"invite_015gWxCN9Hfg2QhZwTK7Mdeu","invite_id":"invite_015gWxCN9Hfg2QhZwTK7Mdeu","type":"invite_deleted"}',
         'API key' => $apiKey,
         'API key list' => '{"data":['.$apiKey.'],"first_id":"first_id","has_more":true,"last_id":"last_id"}',
         'rate limit list' => '{"data":[{"id":"id","group":{"id":"id","display_name":"display_name","type":"model_group"},"limits":[{"type":"type","value":0}],"models":["string"],"type":"rate_limit"}],"next_page":"next_page"}',
@@ -67,7 +67,7 @@ function organizationDocsExamples(): array
         'deleted federation rule workspace' => '{"federation_rule_id":"federation_rule_id","type":"federation_rule_workspace_deleted","workspace_id":"workspace_id"}',
         'external key' => $externalKey,
         'external key list' => '{"data":['.$externalKey.'],"next_page":"next_page"}',
-        'deleted external key' => '{"id":"ekey_01AbCdEfGhIjKlMnOpQrStUv","type":"external_key_deleted"}',
+        'deleted external key' => '{"id":"ekey_01AbCdEfGhIjKlMnOpQrStUv","external_key_id":"ekey_01AbCdEfGhIjKlMnOpQrStUv","type":"external_key_deleted"}',
         'external key validation' => '{"error":"error","status":"failure","type":"external_key_validation"}',
         'external key validation (guide)' => '{"type":"external_key_validation","status":"success","error":null}',
     ];
@@ -95,7 +95,8 @@ function organizationLastCursorPage(string $example): string
  * The reference's API key in the shapes no docs example shows, all composed from it and the API keys guide:
  * `2023-06-01`'s, which adds a top-level `workspace_id`; the same for a key in the Default Workspace, where that
  * `workspace_id` is null and `scope` holds the workspace's own ID; a key scoped to the organization; a workspace key,
- * with no principal and nothing else recorded; a service account's key; and a key from before `scope` was sent.
+ * with no principal and nothing else recorded; a service account's key; an Admin API key; and a key from before `scope`,
+ * and one from before `key_type`, was sent.
  *
  * https://platform.claude.com/docs/en/manage-claude/admin-api#api-keys
  *
@@ -109,10 +110,12 @@ function apiKeyComposedShapes(): array
         '2023-06-01' => [...$key, 'workspace_id' => 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ'],
         'Default Workspace' => [...$key, 'workspace_id' => null],
         'organization scope' => [...$key, 'scope' => ['type' => 'organization']],
-        'workspace key' => [...$key, 'created_by' => null, 'expires_at' => null, 'partial_key_hint' => null, 'principal' => null],
+        'workspace key' => [...$key, 'key_type' => 'legacy_workspace', 'created_by' => null, 'expires_at' => null, 'partial_key_hint' => null, 'principal' => null],
         // the guide's `svac_...` with its dots dropped
-        'service account key' => [...$key, 'principal' => ['type' => 'service_account_actor', 'service_account_id' => 'svac_']],
+        'service account key' => [...$key, 'key_type' => 'service_account', 'principal' => ['type' => 'service_account_actor', 'service_account_id' => 'svac_']],
+        'Admin API key' => [...$key, 'key_type' => 'legacy_admin', 'principal' => null, 'scope' => ['type' => 'organization']],
         'no scope' => array_diff_key($key, ['scope' => true]),
+        'no key type' => array_diff_key($key, ['key_type' => true]),
     ];
 }
 
