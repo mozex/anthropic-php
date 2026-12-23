@@ -289,6 +289,63 @@ test('a tool that adds a message to the parameters keeps the thread, its results
         ->and(runnerSent($fake)[1]['messages'][1]['content'])->toBe('Be brief.');
 });
 
+test('results go after their calls, though a tool added a whole exchange as it ran', function (Closure $add, bool $thread) {
+    $runner = null;
+    $own = null;
+    $weather = Tool::make('get_weather', function (string $location) use (&$runner, &$own, $add): string {
+        $add($runner, $own, [['role' => 'user', 'content' => 'What time is it?'], ['role' => 'assistant', 'content' => 'Noon.'], ['role' => 'user', 'content' => 'Thanks.']]);
+
+        return '15 degrees';
+    });
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $own = $thread ? $fake->messages()->thread() : null;
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [$weather, runnerSum()], thread: $own ?? false);
+    $runner->runUntilDone();
+    $sent = array_slice(runnerSent($fake)[1]['messages'], -4);
+
+    expect(array_column($sent[0]['content'], 'type'))->toBe(['tool_result', 'tool_result'])
+        ->and(array_column(array_slice($sent, 1), 'content'))->toBe(['What time is it?', 'Noon.', 'Thanks.']);
+})->with([
+    'appended to the thread' => [fn ($runner, $own, array $messages) => $own->append(...$messages), true],
+    'added to the parameters' => [fn ($runner, $own, array $messages) => $runner->setMessagesParams(fn (array $parameters): array => [...$parameters, 'messages' => [...$parameters['messages'], ...$messages]]), true],
+    'added to the parameters, without a thread' => [fn ($runner, $own, array $messages) => $runner->setMessagesParams(fn (array $parameters): array => [...$parameters, 'messages' => [...$parameters['messages'], ...$messages]]), false],
+]);
+
+test('a result the thread\'s holder gave stands, and what its call pushed follows it', function () {
+    $runner = null;
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $thread = $fake->messages()->thread();
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [pushingWeather($runner), runnerSum()], thread: $thread);
+
+    foreach ($runner as $reply) {
+        if ($reply->stop_reason === 'tool_use') {
+            $thread->append(['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => 'from the cache']]]);
+        }
+    }
+
+    $sent = runnerSent($fake)[1]['messages'];
+
+    expect(array_column($sent[0]['content'], 'content'))->toBe(['42'])
+        ->and(array_column($sent[1]['content'], 'content'))->toBe(['from the cache'])
+        ->and($sent[2]['content'])->toBe('The forecast is attached.');
+});
+
+test('a reply the caller pushes keeps its response in the thread\'s state', function () {
+    $fake = new ClientFake([runnerCalls(), runnerAnswer()]);
+    $thread = $fake->messages()->thread();
+    $runner = $fake->messages()->toolRunner(runnerParameters(), [runnerWeather(), runnerSum()], thread: $thread);
+
+    foreach ($runner as $reply) {
+        if ($reply->stop_reason === 'tool_use') {
+            $runner->pushMessages(['role' => 'user', 'content' => 'In Celsius, please.'], $reply);
+        }
+    }
+
+    $stored = array_values(array_filter($thread->toArray()['messages'], fn (array $message): bool => $message['role'] === 'assistant'));
+
+    expect($stored[0]['response']['id'] ?? null)->toBe('msg_011CgZT9wyRuVTS1vFiVBniU');
+});
+
 test('a caller who pushes the reply after its tool replaced the messages has the results sent', function () {
     $runner = null;
     $weather = Tool::make('get_weather', function (string $location) use (&$runner): string {

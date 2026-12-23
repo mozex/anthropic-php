@@ -443,7 +443,7 @@ abstract class BaseToolRunner implements IteratorAggregate
 
                 break;
             } else {
-                $this->resultsAreIn(self::sinceTheLastReply($history));
+                $this->resultsAreIn(self::blocksOf(array_slice($history, self::afterTheLastReply($history))));
             }
         }
 
@@ -872,31 +872,38 @@ abstract class BaseToolRunner implements IteratorAggregate
 
     /**
      * Puts a turn's results straight after it, ahead of what was added since. The history is read here, once the calls have
-     * run: a tool can append to the thread, or replace the messages, as it runs. A result whose call the last assistant turn
-     * no longer holds would answer nothing, so it doesn't go.
+     * run: a tool can append to the thread, or replace the messages, as it runs. The turn is the last one that holds a call
+     * these answer; a result whose call it no longer holds, or that a later message has given already, doesn't go.
      *
      * @param  array{role: 'user', content: list<array<string, mixed>>}  $answer
      */
     private function addResults(array $answer): void
     {
         $messages = $this->history();
-        $next = self::afterTheLastReply($messages);
-        $open = array_fill_keys(array_map(self::idOf(...), self::callsOf($messages[$next - 1] ?? null)), true);
+        $answered = array_filter(array_column($answer['content'], 'tool_use_id'), is_string(...));
+        $next = count($messages);
 
-        foreach (self::sinceTheLastReply($messages) as $block) {
-            unset($open[is_array($block) && is_string($block['tool_use_id'] ?? null) ? $block['tool_use_id'] : '']);
+        while ($next > 0 && array_intersect(array_map(self::idOf(...), self::callsOf($messages[$next - 1])), $answered) === []) {
+            $next--;
         }
 
-        $answer['content'] = array_values(array_filter($answer['content'], fn (array $result): bool => is_string($result['tool_use_id'] ?? null) && isset($open[$result['tool_use_id']])));
+        $calls = array_map(self::idOf(...), self::callsOf($messages[$next - 1] ?? null));
+        $given = array_column(array_filter(self::blocksOf(array_slice($messages, $next)), is_array(...)), 'tool_use_id');
+        $answer['content'] = array_values(array_filter($answer['content'], fn (array $result): bool => in_array($result['tool_use_id'] ?? null, $calls, true) && ! in_array($result['tool_use_id'] ?? null, $given, true)));
 
-        if ($answer['content'] === []) {
-            return;
+        if ($next > 0 && $answer['content'] !== []) {
+            if ($next === count($messages)) {
+                // at the end, the thread's own copy of the turn stays as it is, a reply with its response
+                $this->add([$answer]);
+            } else {
+                array_splice($messages, $next, 0, [$answer]);
+                $this->messages = self::messageList($messages);
+                $this->thread?->setMessages($messages);
+            }
         }
 
-        array_splice($messages, $next, 0, [$answer]);
-        $this->messages = self::messageList($messages);
-        $this->thread?->setMessages($messages);
-        $this->resultsAreIn($answer['content']);
+        // what the calls pushed follows a result the thread's holder gave, too
+        $this->resultsAreIn($next > 0 ? self::blocksOf(array_slice($this->history(), $next)) : []);
     }
 
     /**
@@ -916,16 +923,16 @@ abstract class BaseToolRunner implements IteratorAggregate
     }
 
     /**
-     * The blocks after a history's last assistant turn: where its results are.
+     * The blocks of the messages after a turn, where its results are.
      *
-     * @param  list<array<array-key, mixed>|CreateResponse>  $history
+     * @param  list<array<array-key, mixed>|CreateResponse>  $messages
      * @return list<mixed>
      */
-    private static function sinceTheLastReply(array $history): array
+    private static function blocksOf(array $messages): array
     {
         $blocks = [];
 
-        foreach (array_slice($history, self::afterTheLastReply($history)) as $message) {
+        foreach ($messages as $message) {
             array_push($blocks, ...(is_array($message) && is_array($message['content'] ?? null) ? array_values($message['content']) : []));
         }
 
