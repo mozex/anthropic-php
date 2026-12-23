@@ -839,7 +839,9 @@ class RefusalFallbackStream implements StreamInterface
                 return rtrim($line, "\r");
             }
 
-            $this->raw .= self::readReady($this->body);
+            $ready = self::readReady($this->body);
+            $this->upstreamEnded = $ready === null;
+            $this->raw .= $ready;
         }
 
         $line = substr($this->raw, 0, $position);

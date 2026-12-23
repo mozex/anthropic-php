@@ -22,7 +22,6 @@ use Anthropic\Exceptions\UnprocessableEntityException;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
-use GuzzleHttp\Exception\TransferException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
@@ -321,7 +320,7 @@ test('a timeout throws a TimeoutException, which is a ConnectionException', func
 
 test('a guzzle failure without a response, such as a reset connection, throws a ConnectionException', function (string $message) {
     $request = new Request('POST', 'https://api.anthropic.com/v1/messages');
-    $client = typedErrorsClient(new RequestException($message, $request));
+    $client = typedErrorsClient(guzzleUnanswered($message, $request));
 
     $e = typedErrorsCaught(fn () => $client->messages()->create(typedErrorsMessage()));
 
@@ -330,6 +329,15 @@ test('a guzzle failure without a response, such as a reset connection, throws a 
     'reset' => ['cURL error 56: Recv failure: Connection reset by peer'],
     'certificate' => ['cURL error 60: SSL certificate problem: unable to get local issuer certificate'],
 ]);
+
+test('a request Guzzle 8 can\'t send throws a TransporterException, which isn\'t retried', function () {
+    $request = new Request('POST', 'https://api.anthropic.com/v1/messages');
+    $client = typedErrorsClient(new RequestException('The request body stream could not be read', $request));
+
+    $e = typedErrorsCaught(fn () => $client->messages()->create(typedErrorsMessage()));
+
+    expect($e::class)->toBe(TransporterException::class);
+})->skip(GuzzleClient::MAJOR_VERSION < 8, 'Guzzle 7 throws the same for a reset connection.');
 
 test('a timeout in the url alone is not a timeout', function () {
     $request = new Request('POST', 'https://llm.example.com/timeout-proxy/v1/messages');
@@ -341,7 +349,7 @@ test('a timeout in the url alone is not a timeout', function () {
 });
 
 test('any other client failure stays a TransporterException', function () {
-    $client = typedErrorsClient(new TransferException('Something went wrong with the transfer'));
+    $client = typedErrorsClient(guzzleFailure('Something went wrong with the transfer', new Request('POST', 'https://api.anthropic.com/v1/messages')));
 
     $e = typedErrorsCaught(fn () => $client->messages()->create(typedErrorsMessage()));
 

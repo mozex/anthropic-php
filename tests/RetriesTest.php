@@ -13,7 +13,6 @@ use Anthropic\Exceptions\TransporterException;
 use Anthropic\Factory;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectException;
-use GuzzleHttp\Exception\TransferException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
@@ -328,7 +327,7 @@ test('a connection failure is retried, any other client failure is not', functio
         $sleeps,
         new ConnectException('cURL error 7: Failed to connect to api.anthropic.com port 443', $request),
         retriesModel(),
-        new TransferException('Something went wrong with the transfer'),
+        guzzleFailure('Something went wrong with the transfer', $request),
         retriesModel(),
     )->withMaxRetries(1)->make();
 

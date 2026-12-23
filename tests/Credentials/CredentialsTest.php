@@ -22,7 +22,6 @@ use Google\Auth\FetchAuthTokenInterface;
 use Google\Auth\ProjectIdProviderInterface;
 use GuzzleHttp\Exception\ClientException;
 use GuzzleHttp\Exception\ConnectException;
-use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Exception\ServerException;
 use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Request;
@@ -1315,9 +1314,9 @@ test('Google\'s refusal has its status and the error it names, and nothing of wh
     'an error about what else was sent' => [fn () => googleRefusal(400, '{"error":"invalid_request","error_description":"unknown grant refresh_token"}'), OAuthException::class, 400, 'Google gave no access token: status 400: invalid_request unknown grant refresh_token'],
     'an error that does' => [fn () => googleRefusal(400, '{"error":"invalid_request","error_description":"bad 1//google-refresh-token or 1%2F%2Fgoogle-refresh-token"}'), OAuthException::class, 400, 'Google gave no access token: status 400: invalid_request bad ******** or ********'],
     'out of reach' => [fn () => new ConnectException('Connection refused', googleTokenRequest()), ConnectionException::class, null, 'Google gave no access token: Connection refused'],
-    'cut off' => [fn () => new RequestException('Connection reset', googleTokenRequest()), ConnectionException::class, null, 'Google gave no access token: Connection reset'],
+    'cut off' => [fn () => guzzleUnanswered('Connection reset', googleTokenRequest()), ConnectionException::class, null, 'Google gave no access token: Connection reset'],
     // cURL's error for a body shorter than its headers said, which Guzzle gives the response
-    'cut off after its headers' => [fn () => new RequestException('transfer closed', googleTokenRequest(), new Response(200)), ConnectionException::class, null, 'Google gave no access token: transfer closed'],
+    'cut off after its headers' => [fn () => guzzleCutOff('transfer closed', googleTokenRequest(), new Response(200)), ConnectionException::class, null, 'Google gave no access token: transfer closed'],
 ]);
 
 test('a project Google can\'t name says so', function () {

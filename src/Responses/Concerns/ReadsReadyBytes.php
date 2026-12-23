@@ -20,15 +20,27 @@ trait ReadsReadyBytes
      * What the stream has ready, waiting only while it has nothing. PHP keeps `fread()` waiting for the whole length
      * asked for when an answer comes in chunks (`Transfer-Encoding: chunked`, as the API streams), which would hand over
      * a stream's events in batches: so one byte is waited for, and the rest of what came with it is then in PHP's buffer.
+     *
+     * @return string|null null when the body was cut off
      */
-    private static function readReady(StreamInterface $stream): string
+    private static function readReady(StreamInterface $stream): ?string
     {
         // a file or memory has it all; a stream without PHP's metadata (one this client splices) gives what it has
         if ($stream->isSeekable() || $stream->getMetadata('unread_bytes') === null) {
             return $stream->read(65536);
         }
 
+        // Guzzle 8 decodes the chunks itself: it gives what it has too, and holds it where PHP's metadata doesn't count it
+        if (str_starts_with($stream::class, 'GuzzleHttp\\Handler\\')) {
+            return self::readWaiting($stream, 65536);
+        }
+
         $byte = self::readWaiting($stream, 1);
+
+        if ($byte === null) {
+            return null;
+        }
+
         $buffered = $stream->getMetadata('unread_bytes');
 
         return is_int($buffered) && $buffered > 0 ? $byte.$stream->read($buffered) : $byte;
@@ -38,16 +50,19 @@ trait ReadsReadyBytes
      * A read that waits the HTTP client's timeout twice before it fails: a model can think for longer than the timeout
      * without sending anything.
      *
+     * @return string|null null when the body was cut off: Guzzle 8 throws then, its body never at its end, where Guzzle 7
+     *                     gives an empty string and says it's at the end
+     *
      * @throws TimeoutException when the second read waits it out too
      */
-    private static function readWaiting(StreamInterface $stream, int $length): string
+    private static function readWaiting(StreamInterface $stream, int $length): ?string
     {
         for ($silent = false; ; $silent = true) {
             try {
                 return $stream->read($length);
             } catch (RuntimeException $exception) {
                 if ($stream->getMetadata('timed_out') !== true) {
-                    throw $exception;
+                    return str_starts_with($exception->getMessage(), 'Response body ended before') ? null : throw $exception;
                 }
 
                 if ($silent) {

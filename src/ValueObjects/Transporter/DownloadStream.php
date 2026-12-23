@@ -43,15 +43,18 @@ class DownloadStream implements StreamInterface
         try {
             $bytes = $this->body->read($length);
         } catch (RuntimeException $exception) {
-            throw $this->body->getMetadata('timed_out') === true
-                ? new TimeoutException(new class('The download timed out: nothing arrived for the HTTP client\'s timeout.', 0, $exception) extends RuntimeException implements ClientExceptionInterface {})
-                : $exception;
+            throw match (true) {
+                $this->body->getMetadata('timed_out') === true => new TimeoutException(new class('The download timed out: nothing arrived for the HTTP client\'s timeout.', 0, $exception) extends RuntimeException implements ClientExceptionInterface {}),
+                // Guzzle 8 counts the bytes itself, those of an answer sent in chunks too
+                str_starts_with($exception->getMessage(), 'Response body ended before') => $this->cutOff(),
+                default => $exception,
+            };
         }
 
         $this->position += strlen($bytes);
 
         if ($this->body->eof() && $this->isShort()) {
-            throw new TransporterException(new class("The download was cut off: {$this->position} of {$this->length} bytes arrived.") extends RuntimeException implements ClientExceptionInterface {});
+            throw $this->cutOff();
         }
 
         return $bytes;
@@ -142,6 +145,13 @@ class DownloadStream implements StreamInterface
     public function getMetadata(?string $key = null): mixed
     {
         return $this->body->getMetadata($key);
+    }
+
+    private function cutOff(): TransporterException
+    {
+        $arrived = $this->length === null ? $this->position : "{$this->position} of {$this->length}";
+
+        return new TransporterException(new class("The download was cut off: {$arrived} bytes arrived.") extends RuntimeException implements ClientExceptionInterface {});
     }
 
     private function isShort(): bool

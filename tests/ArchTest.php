@@ -78,6 +78,7 @@ arch('platforms')->expect('Anthropic\Platforms')->toOnlyUse([
     'Anthropic\Exceptions\OAuthException',
     'GuzzleHttp\Exception\ConnectException',
     'GuzzleHttp\Exception\RequestException',
+    'Psr\Http\Client\NetworkExceptionInterface',
     // AwsSigner only: the suggested aws/aws-sdk-php (class by class, since the whole namespace takes a minute to read), its
     // promise, and the trace headers it leaves unsigned
     'Aws\Configuration\ConfigurationResolver',

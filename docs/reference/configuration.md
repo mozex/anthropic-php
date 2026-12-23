@@ -235,7 +235,7 @@ $client = Anthropic::factory()
     ->make();
 ```
 
-These build a Guzzle client, so they need `guzzlehttp/guzzle` installed. With a client of your own passed to `withHttpClient()`, `make()` throws an `InvalidArgumentException`: set the timeouts on that client instead, as below. A negative one throws. A timeout that runs out throws a `TimeoutException` (see [Error Handling](./error-handling.md#http-transport-errors)), for a stream that went silent too.
+These build a Guzzle client, so they need `guzzlehttp/guzzle` installed (7 or 8). With a client of your own passed to `withHttpClient()`, `make()` throws an `InvalidArgumentException`: set the timeouts on that client instead, as below. A negative one throws. A timeout that runs out throws a `TimeoutException` (see [Error Handling](./error-handling.md#http-transport-errors)), for a stream that went silent too.
 
 On a client you pass in, with Guzzle:
 

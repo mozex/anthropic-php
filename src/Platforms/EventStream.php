@@ -215,7 +215,7 @@ class EventStream
     {
         $taken = '';
 
-        while (strlen($taken) < $length && ($chunk = self::readWaiting($this->body, $length - strlen($taken))) !== '') {
+        while (strlen($taken) < $length && ($chunk = self::readWaiting($this->body, $length - strlen($taken)) ?? '') !== '') {
             $taken .= $chunk;
         }
 

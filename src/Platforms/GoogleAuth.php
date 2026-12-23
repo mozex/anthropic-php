@@ -14,6 +14,7 @@ use Google\Auth\ProjectIdProviderInterface;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
 use Http\Discovery\Psr17Factory;
+use Psr\Http\Client\NetworkExceptionInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
@@ -175,12 +176,13 @@ class GoogleAuth
     {
         try {
             return $call();
-        } catch (ConnectException|RequestException $exception) {
+        } catch (NetworkExceptionInterface|RequestException $exception) {
             $request = $exception->getRequest();
-            $response = $exception instanceof RequestException ? $exception->getResponse() : null;
+            // Guzzle 8 gives the method only to an exception that has a response
+            $response = method_exists($exception, 'getResponse') ? $exception->getResponse() : null;
 
             // Guzzle attaches the response whose body was cut off, whatever its status
-            if ($response !== null && $response->getStatusCode() >= 400) {
+            if ($response instanceof ResponseInterface && $response->getStatusCode() >= 400) {
                 throw new OAuthException($response->getStatusCode(), "Google gave no {$wanted}: status {$response->getStatusCode()}".self::reason($request, $response));
             }
 

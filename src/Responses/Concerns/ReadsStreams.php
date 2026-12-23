@@ -45,7 +45,13 @@ trait ReadsStreams
                 break;
             }
 
-            $this->unread = substr($this->unread, $this->unreadOffset).self::readReady($stream);
+            $ready = self::readReady($stream);
+
+            if ($ready === null) {
+                break;
+            }
+
+            $this->unread = substr($this->unread, $this->unreadOffset).$ready;
             $this->unreadOffset = 0;
         }
 

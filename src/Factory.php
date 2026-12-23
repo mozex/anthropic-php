@@ -719,7 +719,16 @@ class Factory
 
         if ($client instanceof GuzzleClient) {
             // No redirect is followed, as sendRequest() follows none: one would take the key and the body to another host.
-            return fn (RequestInterface $request): ResponseInterface => $client->send($request, ['stream' => true, 'allow_redirects' => false]);
+            $options = ['stream' => true, 'allow_redirects' => false];
+            $timeout = $client->getConfig('timeout');
+
+            // Guzzle 8 lets a stream be silent for 60 seconds, whatever its timeout is, unless it's told otherwise. Whole
+            // seconds, since Guzzle 7 cuts a fraction of one to a tenth.
+            if (is_numeric($timeout) && $timeout > 0 && $client->getConfig('read_timeout') === null) {
+                $options['read_timeout'] = (int) ceil((float) $timeout);
+            }
+
+            return fn (RequestInterface $request): ResponseInterface => $client->send($request, $options);
         }
 
         if ($client instanceof Psr18Client) { // @phpstan-ignore-line

@@ -291,12 +291,20 @@ class HttpTransporter implements TransporterContract
 
             throw match (true) {
                 $this->isTimeout($clientException) => new TimeoutException($clientException),
-                // Guzzle reports a cURL failure without a response (a reset connection, a TLS error) as a RequestException.
                 $clientException instanceof NetworkExceptionInterface,
-                $clientException instanceof RequestException && ! $clientException->hasResponse() => new ConnectionException($clientException),
+                self::gotNoAnswer($clientException) => new ConnectionException($clientException),
                 default => new TransporterException($clientException),
             };
         }
+    }
+
+    /**
+     * Whether it's Guzzle 7's exception for a cURL failure without a response (a reset connection, a TLS error). Guzzle 8
+     * throws PSR-18's network exception for those, and its `RequestException`, for a request it can't send, has no response.
+     */
+    private static function gotNoAnswer(ClientExceptionInterface $exception): bool
+    {
+        return $exception instanceof RequestException && method_exists($exception, 'hasResponse') && $exception->hasResponse() === false;
     }
 
     /**
