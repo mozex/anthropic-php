@@ -2,12 +2,14 @@
 
 declare(strict_types=1);
 
+use Anthropic\Responses\Agents\AgentListResponse;
 use Anthropic\Responses\Batches\BatchIndividualResponse;
 use Anthropic\Responses\Batches\BatchListResponse;
 use Anthropic\Responses\Batches\BatchResponse;
 use Anthropic\Responses\Batches\DeletedBatchResponse;
 use Anthropic\Responses\Completions\CreateResponse as CompletionsCreateResponse;
 use Anthropic\Responses\Completions\CreateStreamedResponse as CompletionsCreateStreamedResponse;
+use Anthropic\Responses\Environments\EnvironmentListResponse;
 use Anthropic\Responses\Files\DeletedFileResponse;
 use Anthropic\Responses\Files\FileListResponse;
 use Anthropic\Responses\Files\FileResponse;
@@ -35,6 +37,8 @@ use Anthropic\Responses\Organization\ServiceAccountWorkspaceMemberResponse;
 use Anthropic\Responses\Organization\WorkspaceMemberResponse;
 use Anthropic\Responses\Organization\WorkspaceRateLimitResponse;
 use Anthropic\Responses\Organization\WorkspaceResponse;
+use Anthropic\Responses\Sessions\DeletedSessionResponse;
+use Anthropic\Responses\Sessions\SessionListResponse;
 use Anthropic\Responses\Skills\SkillResponse;
 use Anthropic\Responses\Skills\SkillVersionResponse;
 use Anthropic\Responses\UserProfiles\UserProfileResponse;
@@ -232,6 +236,46 @@ test('responses keep the fields they do not type', function (Closure $build, arr
     'analytics federated actor' => [
         fn (array $attributes) => AnalyticsActor::from($attributes),
         array_replace_recursive(usageCostComposedShapes()['AWS identity'], ['provider' => ['future_field' => 'value'], 'future_field' => 'value']),
+    ],
+    'agent' => [
+        fn (array $attributes) => AgentListResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(managedAgentsDocsExamples()['agent list'], true), [
+            'data' => [[
+                'model' => ['effort' => ['future_field' => 'value'], 'future_field' => 'value'],
+                'tools' => [['default_config' => ['future_field' => 'value'], 'future_field' => 'value']],
+                'execution_identity' => ['future_field' => 'value'],
+                'future_field' => ['value' => 1],
+            ]],
+            'future_field' => 'value',
+        ]),
+    ],
+    'environment' => [
+        fn (array $attributes) => EnvironmentListResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(managedAgentsDocsExamples()['environment list'], true), [
+            // the live API sends `state`, which the reference doesn't name
+            'data' => [['config' => ['networking' => ['future_field' => 'value'], 'future_field' => 'value'], 'state' => 'active']],
+            'future_field' => 'value',
+        ]),
+    ],
+    'session' => [
+        fn (array $attributes) => SessionListResponse::from($attributes, meta()),
+        array_replace_recursive(json_decode(managedAgentsDocsExamples()['session list'], true), [
+            'data' => [[
+                'agent' => ['model' => ['future_field' => 'value'], 'future_field' => 'value'],
+                'async_tools' => ['future_field' => 'value'],
+                'budget' => ['type' => 'limit', 'max_list_cost' => ['amount' => '125', 'currency' => 'USD', 'future_field' => 'value'], 'future_field' => 'value'],
+                'outcome_evaluations' => [['future_field' => 'value']],
+                'resources' => [['future_field' => 'value'], ['checkout' => ['future_field' => 'value']]],
+                'stats' => ['future_field' => 'value'],
+                'usage' => ['cache_creation' => ['future_field' => 0], 'server_tool_use' => ['future_field' => 0], 'list_cost' => ['future_field' => 'value'], 'future_field' => 'value'],
+                'future_field' => 'value',
+            ]],
+            'future_field' => 'value',
+        ]),
+    ],
+    'deleted session' => [
+        fn (array $attributes) => DeletedSessionResponse::from($attributes, meta()),
+        [...json_decode(managedAgentsDocsExamples()['deleted session'], true), 'future_field' => 'value'],
     ],
     'file' => [
         fn (array $attributes) => FileResponse::from($attributes, meta()),

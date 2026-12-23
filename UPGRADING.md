@@ -1,5 +1,23 @@
 # Upgrading
 
+## To 1.19.0
+
+### The Client Contract Gains agents(), environments() And sessions()
+
+**Likelihood Of Impact: Low**
+
+For implementers of the contracts: `ClientContract` has three new methods, for Claude Managed Agents. A class of your own that implements it needs them:
+
+```php
+public function agents(): AgentsContract;
+public function environments(): EnvironmentsContract;
+public function sessions(): SessionsContract;
+```
+
+`Client` and `ClientFake` implement them. No class is final, so a subclass of either that already declares one of these methods needs its signature, or a new name for its method.
+
+If you use `mozex/anthropic-laravel`, update both packages together: `composer update mozex/anthropic-php mozex/anthropic-laravel`. Its versions below 1.19 implement `ClientContract` without the new methods, so Composer keeps this release away from them.
+
 ## To 1.18.0
 
 ### A Float In The Messages Stays One

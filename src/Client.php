@@ -6,13 +6,16 @@ namespace Anthropic;
 
 use Anthropic\Contracts\ClientContract;
 use Anthropic\Contracts\TransporterContract;
+use Anthropic\Resources\Agents;
 use Anthropic\Resources\Batches;
 use Anthropic\Resources\Completions;
+use Anthropic\Resources\Environments;
 use Anthropic\Resources\Files;
 use Anthropic\Resources\Messages;
 use Anthropic\Resources\Models;
 use Anthropic\Resources\Organization;
 use Anthropic\Resources\Raw;
+use Anthropic\Resources\Sessions;
 use Anthropic\Resources\Skills;
 use Anthropic\Resources\UserProfiles;
 use Anthropic\Responses\Raw\RawResponse;
@@ -99,6 +102,36 @@ class Client implements ClientContract
     public function userProfiles(): UserProfiles
     {
         return new UserProfiles($this->transporter);
+    }
+
+    /**
+     * Create, list, retrieve, update and archive the agents Claude Managed Agents run, and list their versions.
+     *
+     * @see https://platform.claude.com/docs/en/managed-agents/agent-setup
+     */
+    public function agents(): Agents
+    {
+        return new Agents($this->transporter);
+    }
+
+    /**
+     * Create, list, retrieve, update, archive and delete the environments that sessions run in.
+     *
+     * @see https://platform.claude.com/docs/en/managed-agents/environments
+     */
+    public function environments(): Environments
+    {
+        return new Environments($this->transporter);
+    }
+
+    /**
+     * Start, list, retrieve, update, archive and delete the sessions of your agents, and manage what they have mounted.
+     *
+     * @see https://platform.claude.com/docs/en/managed-agents/sessions
+     */
+    public function sessions(): Sessions
+    {
+        return new Sessions($this->transporter);
     }
 
     /**

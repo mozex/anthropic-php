@@ -94,6 +94,17 @@ Every response class has a `fake()` method:
 | `UserProfiles\UserProfileListResponse::fake()` | User profiles list |
 | `UserProfiles\DeletedUserProfileResponse::fake()` | User profiles delete |
 | `UserProfiles\UserProfileUrlResponse::fake()` | User profiles action and enrollment URLs |
+| `Agents\AgentResponse::fake()` | Agents create/retrieve/update/archive |
+| `Agents\AgentListResponse::fake()` | Agents list, agent versions list |
+| `Environments\EnvironmentResponse::fake()` | Environments create/retrieve/update/archive |
+| `Environments\EnvironmentListResponse::fake()` | Environments list |
+| `Environments\DeletedEnvironmentResponse::fake()` | Environments delete |
+| `Sessions\SessionResponse::fake()` | Sessions create/retrieve/update/archive |
+| `Sessions\SessionListResponse::fake()` | Sessions list |
+| `Sessions\DeletedSessionResponse::fake()` | Sessions delete |
+| `Sessions\SessionResourceResponse::fake()` | Session resources add/retrieve/update |
+| `Sessions\SessionResourceListResponse::fake()` | Session resources list |
+| `Sessions\DeletedSessionResourceResponse::fake()` | Session resources delete |
 | `Organization\OrganizationResponse::fake()` | Organization retrieve |
 | `Organization\UserResponse::fake()` | Organization users retrieve/update |
 | `Organization\UserListResponse::fake()` | Organization users list |

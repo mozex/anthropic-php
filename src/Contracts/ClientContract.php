@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Anthropic\Contracts;
 
+use Anthropic\Contracts\Resources\AgentsContract;
 use Anthropic\Contracts\Resources\BatchesContract;
 use Anthropic\Contracts\Resources\CompletionsContract;
+use Anthropic\Contracts\Resources\EnvironmentsContract;
 use Anthropic\Contracts\Resources\FilesContract;
 use Anthropic\Contracts\Resources\MessagesContract;
 use Anthropic\Contracts\Resources\ModelsContract;
 use Anthropic\Contracts\Resources\OrganizationContract;
+use Anthropic\Contracts\Resources\SessionsContract;
 use Anthropic\Contracts\Resources\SkillsContract;
 use Anthropic\Contracts\Resources\UserProfilesContract;
 use Anthropic\Responses\Raw\RawResponse;
@@ -66,6 +69,27 @@ interface ClientContract
      * @see https://platform.claude.com/docs/en/manage-claude/user-profiles
      */
     public function userProfiles(): UserProfilesContract;
+
+    /**
+     * Create, list, retrieve, update and archive the agents Claude Managed Agents run, and list their versions.
+     *
+     * @see https://platform.claude.com/docs/en/managed-agents/agent-setup
+     */
+    public function agents(): AgentsContract;
+
+    /**
+     * Create, list, retrieve, update, archive and delete the environments that sessions run in.
+     *
+     * @see https://platform.claude.com/docs/en/managed-agents/environments
+     */
+    public function environments(): EnvironmentsContract;
+
+    /**
+     * Start, list, retrieve, update, archive and delete the sessions of your agents, and manage what they have mounted.
+     *
+     * @see https://platform.claude.com/docs/en/managed-agents/sessions
+     */
+    public function sessions(): SessionsContract;
 
     /**
      * The Admin API: the organization, its members, workspaces, invites, API keys, rate limits, service accounts,

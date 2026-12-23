@@ -2,11 +2,13 @@
 
 declare(strict_types=1);
 
+use Anthropic\Responses\Agents\AgentResponse;
 use Anthropic\Responses\Batches\BatchResponse;
 use Anthropic\Responses\Batches\BatchResultResponse;
 use Anthropic\Responses\Completions\CreateResponse as CompletionsCreateResponse;
 use Anthropic\Responses\Completions\CreateStreamedResponse as CompletionsCreateStreamedResponse;
 use Anthropic\Responses\Completions\StreamResponse as CompletionsStreamResponse;
+use Anthropic\Responses\Environments\EnvironmentResponse;
 use Anthropic\Responses\Files\FileResponse;
 use Anthropic\Responses\Messages\CreateResponse as MessagesCreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse as MessagesCreateStreamedResponse;
@@ -18,6 +20,7 @@ use Anthropic\Responses\Organization\ExternalKeyResponse;
 use Anthropic\Responses\Organization\FederationRuleResponse;
 use Anthropic\Responses\Organization\ServiceAccountResponse;
 use Anthropic\Responses\Organization\WorkspaceResponse;
+use Anthropic\Responses\Sessions\SessionResponse;
 use Anthropic\Responses\Skills\SkillResponse;
 use Anthropic\Responses\UserProfiles\UserProfileResponse;
 
@@ -51,6 +54,12 @@ class SubclassedFederationRuleResponse extends FederationRuleResponse {}
 
 class SubclassedExternalKeyResponse extends ExternalKeyResponse {}
 
+class SubclassedAgentResponse extends AgentResponse {}
+
+class SubclassedEnvironmentResponse extends EnvironmentResponse {}
+
+class SubclassedSessionResponse extends SessionResponse {}
+
 class SubclassedRetrieveResponse extends RetrieveResponse {}
 
 test('a subclass of a response fakes from its parent fixture', function (string $subclass, string $parent) {
@@ -67,6 +76,9 @@ test('a subclass of a response fakes from its parent fixture', function (string 
     'models' => [SubclassedRetrieveResponse::class, RetrieveResponse::class],
     'skills' => [SubclassedSkillResponse::class, SkillResponse::class],
     'user profiles' => [SubclassedUserProfileResponse::class, UserProfileResponse::class],
+    'agents' => [SubclassedAgentResponse::class, AgentResponse::class],
+    'environments' => [SubclassedEnvironmentResponse::class, EnvironmentResponse::class],
+    'sessions' => [SubclassedSessionResponse::class, SessionResponse::class],
     'organization' => [SubclassedApiKeyResponse::class, ApiKeyResponse::class],
     'workspaces' => [SubclassedWorkspaceResponse::class, WorkspaceResponse::class],
     'usage and cost' => [SubclassedAnalyticsUsageListResponse::class, AnalyticsUsageListResponse::class],

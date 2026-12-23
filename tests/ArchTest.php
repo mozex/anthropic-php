@@ -48,6 +48,8 @@ arch('resources')->expect('Anthropic\Resources')->toOnlyUse([
     // Messages alone: what its threads and runners know a client that resumes turns by itself by
     'Anthropic\Resumption\AutoResume',
     'Anthropic\Resumption\AutoResumes',
+    // the {} of a tool's schema in an agent sent back
+    'Anthropic\Schema\EmptyObjects',
 ]);
 
 arch('responses')->expect('Anthropic\Responses')->toOnlyUse([

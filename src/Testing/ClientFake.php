@@ -13,13 +13,16 @@ use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse as MessagesStreamResponse;
 use Anthropic\Responses\Raw\RawResponse;
 use Anthropic\Testing\Requests\TestRequest;
+use Anthropic\Testing\Resources\AgentsTestResource;
 use Anthropic\Testing\Resources\BatchesTestResource;
 use Anthropic\Testing\Resources\CompletionsTestResource;
+use Anthropic\Testing\Resources\EnvironmentsTestResource;
 use Anthropic\Testing\Resources\FilesTestResource;
 use Anthropic\Testing\Resources\MessagesTestResource;
 use Anthropic\Testing\Resources\ModelsTestResource;
 use Anthropic\Testing\Resources\OrganizationTestResource;
 use Anthropic\Testing\Resources\RawTestResource;
+use Anthropic\Testing\Resources\SessionsTestResource;
 use Anthropic\Testing\Resources\SkillsTestResource;
 use Anthropic\Testing\Resources\UserProfilesTestResource;
 use Anthropic\ValueObjects\Transporter\RequestOptions;
@@ -416,6 +419,21 @@ class ClientFake implements ClientContract
     public function userProfiles(): UserProfilesTestResource
     {
         return new UserProfilesTestResource($this);
+    }
+
+    public function agents(): AgentsTestResource
+    {
+        return new AgentsTestResource($this);
+    }
+
+    public function environments(): EnvironmentsTestResource
+    {
+        return new EnvironmentsTestResource($this);
+    }
+
+    public function sessions(): SessionsTestResource
+    {
+        return new SessionsTestResource($this);
     }
 
     public function organization(): OrganizationTestResource

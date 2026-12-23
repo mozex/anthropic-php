@@ -12,6 +12,8 @@ use Anthropic\Platforms\Foundry;
 use Anthropic\Platforms\GoogleCloud;
 use Anthropic\Platforms\Platform;
 use Anthropic\Platforms\Vertex;
+use Anthropic\Resources\SessionResources;
+use Anthropic\Resources\Sessions;
 use Anthropic\ValueObjects\Transporter\Headers;
 
 /**
@@ -91,4 +93,7 @@ test('the methods that take a credential keep it out of a trace', function (stri
     [Factory::class, 'withHttpHeader', 1],
     [Headers::class, 'sendable'],
     [Client::class, 'withOptions'],
+    // a repository's token rides in both
+    [Sessions::class, 'create'],
+    [SessionResources::class, 'update', 2],
 ]);

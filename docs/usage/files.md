@@ -119,7 +119,7 @@ foreach ($client->files()->iterate(['limit' => 100]) as $file) {
 }
 ```
 
-`ids` (up to 100) fetches those files on one page. The old `after_id` and `before_id` cursors keep working: a list that pages with them goes out with the Files API's former beta header, which answers with `firstId`, `lastId` and `hasMore` as it always did. With a Managed Agents beta in `betas`, `scope_id` filters by a session's files, and the first one, `managed-agents-2026-04-01`, takes `after_id` and `before_id` itself.
+`ids` (up to 100) fetches those files on one page. The old `after_id` and `before_id` cursors keep working: a list that pages with them goes out with the Files API's former beta header, which answers with `firstId`, `lastId` and `hasMore` as it always did. With a Managed Agents beta in `betas`, `scope_id` filters by [a session's files](./managed-agents.md#files-repositories-and-memory-stores), and the first one, `managed-agents-2026-04-01`, takes `after_id` and `before_id` itself.
 
 ## Retrieving metadata
 
