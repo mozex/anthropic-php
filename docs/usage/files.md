@@ -143,7 +143,7 @@ $file->scope?->id;   // 'session_01AbCdEfGhIjKlMnOpQrStUv'
 
 ## Downloading a file
 
-Only files created by the [code execution tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) or [Skills](https://platform.claude.com/docs/en/build-with-claude/skills-guide) can be downloaded. Files you upload yourself can't be read back. `downloadable` on the metadata tells you which is which.
+Only files created by the [code execution tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool), [Skills](https://platform.claude.com/docs/en/build-with-claude/skills-guide) or a [Managed Agents session](./managed-agents.md#files-repositories-and-memory-stores) can be downloaded. Files you upload yourself can't be read back. `downloadable` on the metadata tells you which is which.
 
 `download()` returns the raw bytes as a string:
 

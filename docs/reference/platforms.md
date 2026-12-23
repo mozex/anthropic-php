@@ -69,7 +69,9 @@ Aws::fromEnvironment(); // ANTHROPIC_AWS_API_KEY, ANTHROPIC_AWS_WORKSPACE_ID, AW
 
 Requests go to `https://aws-external-anthropic.{region}.api.aws` with the API key from the AWS console as `Authorization: Bearer`, or signed for the `aws-external-anthropic` service without one. Every request names its workspace in `anthropic-workspace-id`; `withOptions(['workspace_id' => ...])` sends another for one request. The workspace is required, and so is the region, unless a `baseUrl` replaces it and an API key is given. Responses carry AWS's `x-amzn-requestid` (the ID AWS support asks for) beside Anthropic's `request-id`, which `requestId` reads first; the AWS one stays in `$response->meta()->custom`.
 
-The gateway serves no user profile action URLs, so `createActionUrl()` throws before anything is sent. `$client->userProfiles()->createEnrollmentUrl($id)` gives the customer's enrollment link there. [Managed Agents](../usage/managed-agents.md) work as on the Claude API.
+The gateway serves no user profile action URLs, so `createActionUrl()` throws before anything is sent. `$client->userProfiles()->createEnrollmentUrl($id)` gives the customer's enrollment link there.
+
+[Managed Agents](../usage/managed-agents.md) work there with [a few differences](https://platform.claude.com/docs/en/build-with-claude/claude-platform-on-aws#claude-managed-agents): a session that has run for 6 hours without a message from you stops until you send one, and a session in a self-hosted environment can't have a memory store.
 
 ## Claude in Amazon Bedrock
 

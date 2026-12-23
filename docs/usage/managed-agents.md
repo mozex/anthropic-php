@@ -52,7 +52,7 @@ $agent = $client->agents()->create([
 ]);
 ```
 
-A custom tool takes only those five keys. The API refuses `strict` and `cache_control`, which the Messages API takes, and a schema with a `$ref`. `permission_policy` says who decides on a call: `always_allow` (the default for custom tools and the built-in set), `always_ask` (you confirm each one) or `auto` (Anthropic checks each call, and asks you when it can't tell).
+A custom tool takes only those five keys. The API refuses `strict` and `cache_control`, which the Messages API takes, and a schema with a `$ref`. `permission_policy` says who decides on a call: `always_allow` (the default for custom tools and the built-in set), `always_ask` (you confirm each one, the default for an `mcp_toolset`) or `auto` (Anthropic checks each call: it allows it, denies one it judges high-risk, or asks you when it can't tell). A toolset takes its policy in `default_config`.
 
 Create an agent once, keep its ID, and start every session with it.
 
@@ -85,7 +85,7 @@ $client->agents()->update($agent->id, [
 ]);
 ```
 
-Keep each custom tool's `permission_policy` in the list: a tool sent without one goes back to `always_allow`. `model` is replaced whole too, except that `effort` stays when the model does.
+Keep each custom tool's `permission_policy` in the list: a tool sent without one goes back to `always_allow`. `model` is replaced whole too, except that `effort` stays when the model does. A `multiagent` block of the `multiagent_20261001` type merges into the stored one, so turn a part of it off with `['type' => 'disabled']`.
 
 ```php
 // every version, page by page
@@ -123,7 +123,7 @@ $environment->id;                                     // 'env_011CZkZ9X2dpNyB7Hs
 $environment->config['networking']['allowed_hosts']; // ['api.example.com']
 ```
 
-`limited` networking reaches only the hosts you list, and `web_search` and `web_fetch` keep to them as well. `packages` needs `allow_package_managers` there. With `unrestricted`, a prompt injection in something the agent reads can send your data anywhere, so list the hosts when you know them. `['type' => 'self_hosted']` runs the tools on [your own machines](https://platform.claude.com/docs/en/managed-agents/self-hosted-sandboxes) instead.
+`limited` networking reaches only the hosts you list, and `web_search` and `web_fetch` keep to them as well. `packages` needs `allow_package_managers` there, which also opens the public registries and code hosts, such as npm, PyPI and GitHub. An environment created without `networking` is `unrestricted`. A prompt injection in something the agent reads can send your data to any host the sandbox reaches, so list the few it needs when that input isn't yours. `['type' => 'self_hosted']` runs the tools on [your own machines](https://platform.claude.com/docs/en/managed-agents/self-hosted-sandboxes) instead.
 
 Many sessions can share an environment, and each one still gets a sandbox of its own. `update()` keeps what you leave out, `archive()` stops new sessions from using the environment, and `delete()` removes it. Environments have no versions.
 
@@ -243,13 +243,16 @@ $resources->delete($session->id, $added->id);
 What the agent writes to `/mnt/session/outputs/` comes back through the [Files API](./files.md), a few seconds after the session goes idle:
 
 ```php
-$files = $client->files()->list([
+$files = $client->files()->iterate([
     'scope_id' => $session->id,
     'betas' => ['managed-agents-2026-04-01'],
 ]);
 
-foreach ($files->data as $file) {
-    file_put_contents(basename($file->filename), $client->files()->download($file->id));
+foreach ($files as $file) {
+    // the files you mounted are listed too, and can't be downloaded
+    if ($file->downloadable) {
+        file_put_contents(basename($file->filename), $client->files()->download($file->id));
+    }
 }
 ```
 

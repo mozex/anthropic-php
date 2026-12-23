@@ -55,7 +55,7 @@ class SessionAgent
             array_map(EmptyObjects::plain(...), $attributes['tools'] ?? []),
             $attributes['mcp_servers'] ?? [],
             $attributes['skills'] ?? [],
-            $attributes['multiagent'] ?? null,
+            isset($attributes['multiagent']) ? EmptyObjects::plain($attributes['multiagent']) : null,
             $attributes['execution_identity'] ?? null,
             $attributes,
         );
@@ -96,7 +96,7 @@ class SessionAgent
         }
 
         if ($this->multiagent !== null) {
-            $result['multiagent'] = $this->multiagent;
+            $result['multiagent'] = self::withTools($this->multiagent);
         }
 
         if ($this->executionIdentity !== null) {
@@ -104,5 +104,24 @@ class SessionAgent
         }
 
         return array_replace($this->attributes, $result);
+    }
+
+    /**
+     * What an agent can hand work to, with `{}` back in the tools of every agent it lists, at whichever level.
+     *
+     * @template TKey of array-key
+     *
+     * @param  array<TKey, mixed>  $multiagent
+     * @return array<TKey, mixed>
+     */
+    private static function withTools(array $multiagent): array
+    {
+        foreach ($multiagent as $key => $value) {
+            if (is_array($value)) {
+                $multiagent[$key] = $key === 'tools' ? array_map(EmptyObjects::anyDefinition(...), $value) : self::withTools($value);
+            }
+        }
+
+        return $multiagent;
     }
 }

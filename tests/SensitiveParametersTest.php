@@ -83,6 +83,31 @@ test('a platform keeps a base URL, a region and a resource out of a trace, since
     expect($unmarked)->toBe([]);
 })->with([Platform::class, Foundry::class, Aws::class, BedrockMantle::class, Bedrock::class, GoogleCloud::class, Vertex::class]);
 
+test('a request that can\'t be encoded keeps a repository\'s token out of the trace', function (Closure $call) {
+    $ignoreArgs = (string) ini_set('zend.exception_ignore_args', '0');
+    $exception = null;
+
+    try {
+        $call(Anthropic::client('foo')->sessions());
+    } catch (JsonException $exception) {
+    } finally {
+        ini_set('zend.exception_ignore_args', $ignoreArgs);
+    }
+
+    // the last frame is this test's own closure being called
+    $frames = array_filter($exception?->getTrace() ?? [], fn (array $frame): bool => str_starts_with($frame['class'] ?? '', 'Anthropic\\') || $frame['function'] === 'json_encode');
+
+    expect($exception)->toBeInstanceOf(JsonException::class)
+        ->getMessage()->toContain('UTF-8')
+        ->and($frames)->not->toBeEmpty()
+        ->and(traceHolds(array_column($frames, 'args'), 'ghp_exampletoken'))->toBeFalse();
+})->with([
+    // text that isn't UTF-8 beside the token
+    'a session' => [fn (Sessions $sessions) => $sessions->create(['agent' => 'agent_1', 'title' => "Caf\xE9", 'resources' => [['type' => 'github_repository', 'authorization_token' => 'ghp_exampletoken']]])],
+    'a session with messages' => [fn (Sessions $sessions) => $sessions->create(['messages' => "Caf\xE9", 'resources' => [['authorization_token' => 'ghp_exampletoken']]])],
+    'a repository' => [fn (Sessions $sessions) => $sessions->resources()->update('sesn_1', 'sesrsc_1', ['authorization_token' => "ghp_exampletoken\xE9"])],
+]);
+
 test('the methods that take a credential keep it out of a trace', function (string $class, string $method, int $position = 0) {
     expect((new ReflectionParameter([$class, $method], $position))->getAttributes(SensitiveParameter::class))->not->toBeEmpty();
 })->with([

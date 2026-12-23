@@ -14,8 +14,10 @@ use BackedEnum;
 use DateTimeInterface;
 use Http\Discovery\Psr17Factory;
 use Http\Message\MultipartStream\MultipartStreamBuilder;
+use JsonException;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\StreamInterface;
+use SensitiveParameter;
 use stdClass;
 use Stringable;
 use Traversable;
@@ -433,25 +435,38 @@ class Payload
      * a float).
      *
      * @param  array<array-key, mixed>  $parameters
+     *
+     * @throws JsonException
      */
-    public static function json(array $parameters): string
+    public static function json(#[SensitiveParameter] array $parameters): string
     {
-        $flags = JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE;
-
         if ($parameters === []) {
             return '{}';
         }
 
         if (! isset($parameters['messages'])) {
-            return json_encode($parameters, $flags);
+            return self::encode($parameters);
         }
 
         $fields = [];
 
         foreach ($parameters as $name => $value) {
-            $fields[] = json_encode((string) $name, $flags).':'.json_encode($value, $name === 'messages' ? $flags | JSON_PRESERVE_ZERO_FRACTION : $flags);
+            $fields[] = self::encode((string) $name).':'.self::encode($value, $name === 'messages' ? JSON_PRESERVE_ZERO_FRACTION : 0);
         }
 
         return '{'.implode(',', $fields).'}';
+    }
+
+    /**
+     * A value as JSON. The exception is made here, since `json_encode()`'s own has the value among its trace's arguments,
+     * and a body can hold a credential (a repository's token, an MCP server's).
+     *
+     * @throws JsonException
+     */
+    private static function encode(#[SensitiveParameter] mixed $value, int $flags = 0): string
+    {
+        $json = json_encode($value, $flags | JSON_UNESCAPED_UNICODE);
+
+        return $json === false ? throw new JsonException(json_last_error_msg(), json_last_error()) : $json;
     }
 }

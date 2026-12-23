@@ -14,9 +14,9 @@ use Anthropic\Testing\Responses\Concerns\Agents\Fakeable;
 
 /**
  * An agent: a versioned configuration sessions run, `version` going up with each update that changes it. `tools`,
- * `mcpServers`, `skills`, `multiagent` and `executionIdentity` are the arrays an update takes back, so change one and
- * send it whole: a list replaces the stored one, and a custom tool sent without its `permission_policy` goes back to
- * `always_allow`.
+ * `mcpServers`, `skills`, `multiagent` and `executionIdentity` are arrays in the shape an update takes. A list replaces
+ * the stored one, so change it and send it whole (a custom tool sent without its `permission_policy` goes back to
+ * `always_allow`); a `multiagent_20261001` block merges into the stored one instead.
  *
  * @phpstan-type AgentShape array{id: string, type: string, name: string, version: int, description?: string|null, model: array{id: string, effort?: array{type: string}|null, inference_geo?: string|null, speed?: string|null}, system?: string|null, tools?: array<int, array<string, mixed>>, mcp_servers?: array<int, array{type: string, name: string, url: string}>, skills?: array<int, array{type: string, skill_id: string, version: string}>, multiagent?: array<string, mixed>|null, execution_identity?: array{type: string, role_arn?: string}|null, metadata?: array<string, string>, created_at: string, updated_at: string, archived_at?: string|null}
  *

@@ -51,8 +51,9 @@ interface AgentsContract
     public function retrieve(string $agentId, array $parameters = []): AgentResponse;
 
     /**
-     * Updates an agent, which makes a new version when something changes. A field left out stays and `null` clears one;
-     * a list replaces the stored one whole, `metadata` merges (a `null` value removes its key). With `version`, the one
+     * Updates an agent, which makes a new version when something changes. A field left out stays and `null` clears one; a
+     * list replaces the stored one whole, while `metadata` merges (a `null` value removes its key), and so does a
+     * `multiagent_20261001` block, setting by setting (`['type' => 'disabled']` turns one off). With `version`, the one
      * you last read, the update is refused with a 409 if the agent has changed since.
      *
      * @see https://platform.claude.com/docs/en/api/beta/agents/update

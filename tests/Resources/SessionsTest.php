@@ -129,6 +129,16 @@ test('a session is retrieved, updated, archived, deleted and listed, back a page
     }
 });
 
+test('sessions are walked page by page, the order and the filters carried over', function () {
+    $history = [];
+    $session = managedAgentsDocsExamples()['session'];
+    $client = historyClient($history, managedAgentsDocsExamples()['session list'], '{"data":['.$session.'],"prev_page":"page_MjAyNS0wNS0xM1QwMDowMDowMFo="}');
+
+    expect(iterator_to_array($client->sessions()->iterate(['order' => 'asc', 'statuses' => ['idle']]), false))->toHaveCount(2)
+        ->and($history)->toHaveCount(2)
+        ->and(urldecode(sentRequest($history, 1)->getUri()->getQuery()))->toBe('order=asc&statuses[]=idle&page=page_MjAyNS0wNS0xNFQwMDowMDowMFo=');
+});
+
 test('the tools of a session\'s agent go back with their empty objects, on an update and as overrides', function () {
     $history = [];
     $session = json_decode(managedAgentsDocsExamples()['session'], true);

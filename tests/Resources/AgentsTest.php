@@ -120,6 +120,16 @@ test('metadata keyed 0, 1, ... stays an object, and lists stay lists', function 
     expect((string) sentRequest($history)->getBody())->toBe('{"metadata":{"0":"a","1":"b"},"tools":[],"skills":[],"mcp_servers":null}');
 });
 
+test('agents are walked page by page, the filters carried over', function () {
+    $history = [];
+    $agent = managedAgentsDocsExamples()['agent'];
+    $client = historyClient($history, managedAgentsDocsExamples()['agent list'], '{"data":['.$agent.']}');
+
+    expect(iterator_to_array($client->agents()->iterate(['include_archived' => true]), false))->toHaveCount(2)
+        ->and(sentRequest($history, 1)->getUri()->getPath())->toBe('/v1/agents')
+        ->and(sentRequest($history, 1)->getUri()->getQuery())->toBe('include_archived=true&page=next_page');
+});
+
 test('an agent\'s versions are walked page by page, and a page without a cursor is the last', function () {
     $history = [];
     $agent = managedAgentsDocsExamples()['agent'];

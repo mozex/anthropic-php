@@ -61,6 +61,34 @@ test('a session does the same for the agent it runs', function () {
         ->and($response->agent->tools)->toBe($agent['tools']);
 });
 
+test('the agents a session can hand work to keep theirs too, whichever way they are listed', function (array $multiagent, string $path) {
+    // composed: no docs example shows a session's subagents
+    $session = json_decode(managedAgentsDocsExamples()['session'], true);
+    $agent = json_decode(managedAgentsCustomToolAgent(), true);
+    $session['agent']['multiagent'] = $multiagent;
+    $list = &$session['agent']['multiagent'];
+
+    foreach (explode('.', $path) as $key) {
+        $list = &$list[$key];
+    }
+
+    $list[] = $agent;
+    unset($list);
+    $tools = json_encode(json_decode(managedAgentsCustomToolAgent())->tools);
+
+    $response = SessionResponse::from($session, meta());
+    $again = SessionResponse::from($response->toArray(), meta());
+
+    expect(json_encode($response->toArray()['agent']['multiagent']))->toContain('"tools":'.$tools)
+        ->not->toContain('"properties":[]')
+        ->and($response->agent->multiagent)->toBe($session['agent']['multiagent'])
+        ->and($again->agent->multiagent)->toBe($response->agent->multiagent);
+})->with([
+    'coordinator' => [['type' => 'coordinator', 'agents' => []], 'agents'],
+    'subagents' => [['type' => 'multiagent_20261001', 'advisor' => ['type' => 'disabled'], 'subagents' => ['type' => 'enabled', 'inline_agents' => ['type' => 'enabled'], 'predefined_agents' => []], 'workflows' => ['type' => 'disabled']], 'subagents.predefined_agents'],
+    'workflows' => [['type' => 'multiagent_20261001', 'advisor' => ['type' => 'disabled'], 'subagents' => ['type' => 'disabled'], 'workflows' => ['type' => 'enabled', 'inline_agents' => ['type' => 'enabled'], 'predefined_agents' => []]], 'workflows.predefined_agents'],
+]);
+
 test('a deletion reads its ID under either name', function (string $class, string $property, string $key) {
     expect($class::from(['type' => 'deleted', 'id' => 'the_id'], meta()))
         ->id->toBe('the_id')

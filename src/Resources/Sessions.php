@@ -92,9 +92,9 @@ class Sessions implements SessionsContract
     }
 
     /**
-     * Updates a session: `title`, `metadata` (merged, a `null` value removing its key), `vault_ids`, `budget` (a higher
-     * one, or `null` to remove it, lets a session that reached its budget go on) and, while it's idle, `agent` with its
-     * `tools` or `mcp_servers`, each list replacing the session's own whole.
+     * Updates a session: `title`, `metadata` (merged, a `null` value removing its key), `budget` (a higher one, or
+     * `null` to remove it, lets a session that reached its budget go on) and, while it's idle, `agent` with its `tools`
+     * or `mcp_servers`, each list replacing the session's own whole.
      *
      * @see https://platform.claude.com/docs/en/api/beta/sessions/update
      *

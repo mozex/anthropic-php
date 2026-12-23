@@ -252,8 +252,7 @@ test('responses keep the fields they do not type', function (Closure $build, arr
     'environment' => [
         fn (array $attributes) => EnvironmentListResponse::from($attributes, meta()),
         array_replace_recursive(json_decode(managedAgentsDocsExamples()['environment list'], true), [
-            // the live API sends `state`, which the reference doesn't name
-            'data' => [['config' => ['networking' => ['future_field' => 'value'], 'future_field' => 'value'], 'state' => 'active']],
+            'data' => [['config' => ['networking' => ['future_field' => 'value'], 'future_field' => 'value'], 'future_field' => 'value']],
             'future_field' => 'value',
         ]),
     ],
