@@ -622,6 +622,25 @@ test('what a stream held back reaches the reader before the failure that ended i
     'a read that fails' => [null],
 ]);
 
+test('a stream can be read on after a read that failed once', function () {
+    $body = Utils::streamFor(resumableEvents(1, resumable('end_turn', [['type' => 'text', 'text' => GUIDE]])));
+    $reads = 0;
+    $flaky = new FnStream([
+        'isSeekable' => fn (): bool => false,
+        'getMetadata' => fn (): mixed => null,
+        'eof' => fn (): bool => $body->eof(),
+        'close' => fn (): null => null,
+        'read' => function (int $length) use ($body, &$reads): string {
+            return ++$reads === 3 ? throw new RuntimeException('timed out') : $body->read(300);
+        },
+    ]);
+    $stream = (new ResumableClient(new Response(200, [], $flaky)))->client()->messages()->createStreamed(['model' => 'claude-opus-5-6', 'max_tokens' => 10, 'messages' => [['role' => 'user', 'content' => 'Hi']]]);
+
+    expect(fn () => $stream->finalMessage())->toThrow(RuntimeException::class, 'timed out')
+        ->and($stream->finalMessage()->content[0]->text)->toBe(GUIDE)
+        ->and($stream->completed())->toBeTrue();
+});
+
 test('a stream is one because it was asked for, whatever content type a gateway gives it', function () {
     $http = new ResumableClient(
         new Response(200, [], resumableEvents(1, resumable('max_tokens', [['type' => 'text', 'text' => GUIDE]], 'token-1', cut: 6))),

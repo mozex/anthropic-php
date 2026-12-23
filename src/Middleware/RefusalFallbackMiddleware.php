@@ -8,6 +8,7 @@ use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\InvalidArgumentException;
 use Anthropic\Exceptions\RetryableException;
 use Anthropic\Responses\Concerns\ReadsReadyBytes;
+use Anthropic\ValueObjects\Transporter\Payload;
 use Closure;
 use Http\Discovery\Psr17Factory;
 use JsonException;
@@ -618,7 +619,7 @@ class RefusalFallbackMiddleware
         $message->usage = $usage;
 
         return $response
-            ->withBody((new Psr17Factory)->createStream(json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)))
+            ->withBody((new Psr17Factory)->createStream(json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION)))
             ->withoutHeader('Content-Length');
     }
 
@@ -652,7 +653,7 @@ class RefusalFallbackMiddleware
     private static function withBody(RequestInterface $request, array $body): RequestInterface
     {
         return $request
-            ->withBody((new Psr17Factory)->createStream(json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)))
+            ->withBody((new Psr17Factory)->createStream(Payload::json($body)))
             ->withoutHeader('Content-Length');
     }
 

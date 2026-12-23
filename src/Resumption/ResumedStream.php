@@ -76,7 +76,15 @@ class ResumedStream extends SplicedStream
      */
     private bool $resuming = false;
 
+    /**
+     * What the check threw, which ends the stream.
+     */
     private ?Throwable $failure = null;
+
+    /**
+     * A failed read's exception, thrown once the reader has what came before it; the stream can be read on after it.
+     */
+    private ?Throwable $unread = null;
 
     /**
      * @param  Closure(): bool  $wants  whether to resume the turn from where it stopped
@@ -93,6 +101,12 @@ class ResumedStream extends SplicedStream
 
     protected function advance(): void
     {
+        if ($this->unread !== null) {
+            [$exception, $this->unread] = [$this->unread, null];
+
+            throw $exception;
+        }
+
         if ($this->failure !== null || $this->resuming) {
             $this->next();
 
@@ -102,9 +116,12 @@ class ResumedStream extends SplicedStream
         try {
             $event = $this->nextEvent();
         } catch (Throwable $exception) {
-            // what came before a failed read is the reader's first
+            if ($this->ending === []) {
+                throw $exception;
+            }
+
             $this->sendEnding();
-            $this->failure = $exception;
+            $this->unread = $exception;
 
             return;
         }

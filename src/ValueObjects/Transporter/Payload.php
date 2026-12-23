@@ -222,7 +222,7 @@ class Payload
 
                 $headers = $headers->withContentType($this->contentType, '; boundary='.$streamBuilder->getBoundary());
             } else {
-                $body = $psr17Factory->createStream($this->json());
+                $body = $psr17Factory->createStream(self::json($this->parameters));
             }
         }
 
@@ -427,25 +427,28 @@ class Payload
     }
 
     /**
-     * The parameters as a JSON object: no parameters is an empty one, since the API refuses a body that is a list ("got
-     * list"). A float in `messages` stays one (`1.0`, never `1`), so a tool input goes back as Claude wrote it; anywhere
-     * else a whole one goes out as an integer, which is all the API takes for `max_tokens` (PHP's `ceil()` gives a float).
+     * A request's parameters as a JSON object: no parameters is an empty one, since the API refuses a body that is a list
+     * ("got list"). A float in `messages` stays one (`1.0`, never `1`), so a tool input goes back as Claude wrote it;
+     * anywhere else a whole one goes out as an integer, which is all the API takes for `max_tokens` (PHP's `ceil()` gives
+     * a float).
+     *
+     * @param  array<array-key, mixed>  $parameters
      */
-    private function json(): string
+    public static function json(array $parameters): string
     {
         $flags = JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE;
 
-        if ($this->parameters === []) {
+        if ($parameters === []) {
             return '{}';
         }
 
-        if (! isset($this->parameters['messages'])) {
-            return json_encode($this->parameters, $flags);
+        if (! isset($parameters['messages'])) {
+            return json_encode($parameters, $flags);
         }
 
         $fields = [];
 
-        foreach ($this->parameters as $name => $value) {
+        foreach ($parameters as $name => $value) {
             $fields[] = json_encode((string) $name, $flags).':'.json_encode($value, $name === 'messages' ? $flags | JSON_PRESERVE_ZERO_FRACTION : $flags);
         }
 

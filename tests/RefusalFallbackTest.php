@@ -1094,3 +1094,21 @@ test('a request with resumption enabled throws, since a refused turn has another
 
     expect($http->requests)->toHaveCount(1);
 });
+
+test('a float in the messages stays one through the fallback, and a whole one of an entry goes out as an integer', function () {
+    // composed: a tool input with a whole float, in the history and in the fallback's answer
+    $call = ['type' => 'tool_use', 'id' => 'toolu_01', 'name' => 'scale', 'input' => ['ratio' => 1.0]];
+    $http = new FallbackRecordingClient(
+        new Response(200, ['Content-Type' => 'application/json'], json_encode(messagesCompletionWithRefusal())),
+        new Response(200, ['Content-Type' => 'application/json'], json_encode([...messagesCompletion(), 'content' => [$call]], JSON_PRESERVE_ZERO_FRACTION)),
+    );
+
+    $reply = fallbackClient($http, new RefusalFallbackMiddleware([['model' => 'claude-opus-4-8', 'max_tokens' => ceil(249.2)]]))->messages()->create(fallbackRequest(['messages' => [
+        ['role' => 'user', 'content' => 'Scale it'],
+        ['role' => 'assistant', 'content' => [$call]],
+        ['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => 'toolu_01', 'content' => 'ok']]],
+    ]]));
+
+    expect((string) $http->requests[1]->getBody())->toContain('"input":{"ratio":1.0}')->toContain('"max_tokens":250,')
+        ->and(array_values(array_filter($reply->content, fn ($block): bool => $block->type === 'tool_use'))[0]->input)->toBe(['ratio' => 1.0]);
+});

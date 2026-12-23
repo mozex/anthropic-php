@@ -188,6 +188,8 @@ arch('middleware')->expect('Anthropic\Middleware')->toOnlyUse([
     'Psr\Http\Message\StreamInterface',
     // a spliced stream reads the API's as the responses do
     'Anthropic\Responses\Concerns\ReadsReadyBytes',
+    // a request's JSON, as the client itself encodes it
+    'Anthropic\ValueObjects\Transporter\Payload',
 ]);
 
 arch('resumption')->expect('Anthropic\Resumption')->toOnlyUse([
