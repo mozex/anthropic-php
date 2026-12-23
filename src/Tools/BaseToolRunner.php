@@ -385,7 +385,7 @@ abstract class BaseToolRunner implements IteratorAggregate
             $this->unrun->takeBackPausedTurn();
         }
 
-        $this->thread->rewindTo($this->unrun, $this->summarized);
+        $this->thread->rewindTo($this->unrun, $this->summarized, refused: true);
         $this->unrun = null;
         $this->afterResults = $this->pendingToolChanges = [];
     }
@@ -715,7 +715,7 @@ abstract class BaseToolRunner implements IteratorAggregate
     {
         $turn = $this->unrun === null ? null : self::lastTurn($this->history());
 
-        return is_array($turn['content'] ?? null) && $this->withoutWaits(self::callsOf($turn)) === [] && $this->runningCalls() !== [] && ! $this->hasResults();
+        return is_array($turn['content'] ?? null) && ! MessageThread::waitsForServer($turn['content']) && $this->withoutWaits(self::callsOf($turn)) === [] && $this->runningCalls() !== [] && ! $this->hasResults();
     }
 
     /**
@@ -1127,7 +1127,8 @@ abstract class BaseToolRunner implements IteratorAggregate
 
     /**
      * The current parameters, as `setMessagesParams()` takes them: the fields, the history in `messages`, the `tools`
-     * as given and `max_iterations`. Once the run is over, the history ends with whatever came of a call that ran on.
+     * as given and `max_iterations`. Once the run is over, the history ends with whatever came of a call that ran on, unless the run
+     * stopped where a server tool paused the turn, which takes no message: finish the call on the next run then.
      *
      * @return array<string, mixed>
      */

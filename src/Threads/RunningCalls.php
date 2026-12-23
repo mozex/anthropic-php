@@ -345,10 +345,11 @@ class RunningCalls
      *
      * @param  self|null  $then  what waited there, when that is known: a result refused already isn't tried again, and one
      *                           that was to be a call's first waits there again
+     * @param  array<string, array{result: array<string, mixed>, pushed: list<array<array-key, mixed>>}>  $ran  the first results kept there for calls that wait for one
      * @param  list<array<array-key, mixed>>  $kept
      * @param  list<array<array-key, mixed>>  $history  the messages until now
      */
-    public function goBack(array $kept, array $history, bool $refused, ?self $then = null): void
+    public function goBack(array $kept, array $history, bool $refused, ?self $then = null, array $ran = []): void
     {
         $open = self::openIn($kept);
         $sent = [];
@@ -369,13 +370,15 @@ class RunningCalls
             }
         }
 
-        // a call that waits there for its first result, and has run on since: its outcome, given on the way or before
-        foreach (self::resultsByCall($history) as $id => $results) {
-            $last = $results[count($results) - 1];
-            $ranOn = array_filter($results, fn (array $result): bool => ($result['status'] ?? null) === 'running') !== [];
+        // a run that is taken back can have answered a call that waits there for its first result again: what came after that
+        // one. A fork's caller answers such a call anew, with another job perhaps
+        foreach ($then === null ? [] : self::resultsByCall($history) as $id => $results) {
+            $since = array_slice($results, ($results[0]['status'] ?? null) === 'running' ? 1 : 0);
+            // an outcome can have gone in the place of the running result that is kept there
+            $ranOn = count($since) < count($results) || ($ran[$id]['result']['status'] ?? null) === 'running';
 
-            if ($ranOn && ($last['status'] ?? null) !== 'running' && ! isset($open[$id]) && ! isset($this->late[$id]) && self::takes((string) $id, $kept)) {
-                $sent[$id] = ['result' => $last];
+            if ($since !== [] && $ranOn && ! isset($open[$id]) && self::takes((string) $id, $kept)) {
+                $sent[$id] = [...(isset($then->late[$id]['refused']) ? ['refused' => true] : []), 'result' => array_reduce(array_slice($since, 1), ToolOutput::joined(...), $since[0])];
             }
         }
 
@@ -401,6 +404,18 @@ class RunningCalls
     }
 
     /**
+     * Drops what waits for a call that these messages leave without a result though the history has one: a fork's caller
+     * answers it anew.
+     *
+     * @param  list<array<array-key, mixed>>  $kept
+     * @param  list<array<array-key, mixed>>  $history
+     */
+    public function answeredAnew(array $kept, array $history): void
+    {
+        $this->late = array_diff_key($this->late, array_diff_key(self::resultsIn($history), self::resultsIn($kept)));
+    }
+
+    /**
      * Goes on from messages the caller has edited: a call that still runs in them gets its outcome again when that is gone from
      * them. A result that is there still counts as sent, whatever is left of it, and an update they leave out stays out.
      *
@@ -410,12 +425,16 @@ class RunningCalls
     public function goOnFrom(array $edited, array $history): void
     {
         $open = self::openIn($edited);
+        $had = self::resultsByCall($history);
 
-        foreach ($open === [] ? [] : array_intersect_key(self::resultsByCall($history), $open) as $id => $results) {
-            $last = $results[count($results) - 1];
+        foreach ($open === [] ? [] : array_intersect_key(self::resultsByCall($edited), $open) as $id => $results) {
+            $last = isset($had[$id]) ? $had[$id][count($had[$id]) - 1] : ['status' => 'running'];
 
             if (($last['status'] ?? null) !== 'running') {
                 $this->putBack([$id => ['result' => $last]]);
+            } elseif (isset($this->late[$id]) && ! $this->hasEnded((string) $id) && count($results) > count($had[$id] ?? []) && ToolOutput::endsWith($results[count($results) - 1], $this->late[$id]['result'])) {
+                // the caller's copy has the update that waited
+                unset($this->late[$id]);
             }
         }
     }

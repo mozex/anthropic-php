@@ -71,7 +71,7 @@ foreach ($runner as $reply) {
 }
 ```
 
-An outcome that's there when Claude waits or ends its turn carries the run on. Without a thread of your own, `getParams()` holds the whole conversation after the run, any later outcome included.
+An outcome that's there when Claude waits or ends its turn carries the run on. Without a thread of your own, `getParams()` holds the whole conversation after the run, any later outcome included. The exception is a run that `maxIterations` stopped at a `pause_turn`, since no message can follow one: call `finish()` on the next run then.
 
 ### Holding the run
 
@@ -95,7 +95,7 @@ new WaitTool(maxSeconds: 600, until: function (BaseToolRunner $runner, ?int $sec
 })
 ```
 
-`$seconds` is the smaller of your limit and the one Claude asked for, or `null` when there's neither. When the time is over with no news, Claude is told so and decides what to do. If the closure returns early with nothing, the run ends, which is how you stop it when your worker shuts down.
+`$seconds` is the smaller of your limit and the one Claude asked for, or `null` when there's neither. When a wait's time is over with no news, Claude is told so and decides what to do. It can wait again, and each answer is a billed request, so give the run a `maxIterations`. If the closure returns early with nothing, the run ends, which is how you stop it when your worker shuts down. So does a run whose closure brings nothing after Claude ended its turn.
 
 The closure can also call `$runner->pushMessages()` with something the user wrote in the meantime.
 

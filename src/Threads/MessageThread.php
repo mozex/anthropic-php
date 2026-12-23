@@ -571,6 +571,7 @@ class MessageThread
         $fork->staged = array_slice($fork->staged, 0, $at - count($fork->stored));
         $fork->ran = $fork->stillRan();
         // a call that ran there gets again what came of it since
+        $fork->calls->answeredAnew($fork->asSent(), $this->asSent());
         $fork->calls->goBack($fork->asSent(), $this->asSent(), refused: false);
 
         return $fork;
@@ -865,7 +866,7 @@ class MessageThread
         $this->resumes = $before->resumes;
         $this->ran = $before->ran;
         $this->tookBack = $before->tookBack;
-        $this->calls->goBack($this->asSent(), $history, $refused, $before->calls);
+        $this->calls->goBack($this->asSent(), $history, $refused, $before->calls, $this->ran);
         $this->startNewThread();
     }
 
@@ -1464,6 +1465,13 @@ class MessageThread
         }
 
         $sent = self::withoutRefusedParts(self::ended($recorded, array_map(self::messageParam(...), $recorded)));
+        $goes = array_merge(...array_map(self::blocks(...), array_slice($sent, $start, $end - $start)));
+
+        // no message follows a turn a server tool paused: what came waits for the turn after it
+        if (self::waitsForServer($goes) && ! in_array('tool_use', array_column(array_filter($goes, is_array(...)), 'type'), true)) {
+            return null;
+        }
+
         $calls->keepOnly($sent);
 
         if ($waits['ids'] === [] && ! $calls->hasLate()) {

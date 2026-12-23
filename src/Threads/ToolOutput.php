@@ -93,6 +93,25 @@ class ToolOutput
     }
 
     /**
+     * Whether a result's output ends with another's, or is it, as one joined to it does.
+     *
+     * @param  array<string, mixed>  $result
+     * @param  array<string, mixed>  $other
+     */
+    public static function endsWith(array $result, array $other): bool
+    {
+        [$whole, $end] = [$result['content'] ?? '', $other['content'] ?? ''];
+
+        if (is_string($whole) && is_string($end)) {
+            return $whole === $end || str_ends_with($whole, "\n".$end);
+        }
+
+        $end = self::blocks($end);
+
+        return $end !== [] && array_slice(self::blocks($whole), -count($end)) == $end;
+    }
+
+    /**
      * @param  string|list<mixed>  $content
      * @return array<string, mixed>
      */

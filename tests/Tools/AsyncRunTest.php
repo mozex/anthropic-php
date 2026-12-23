@@ -578,6 +578,7 @@ test('an outcome given while the refused run went on waits again for a call the 
         resumable('max_tokens', [runsTests(), says('The tests')], 'token-1', cut: 3),
         resumable('tool_use', [listsPackages()]),
         resumable('tool_use', [['id' => 'toolu_list2'] + listsPackages()]),
+        resumable('tool_use', [['id' => 'toolu_list3'] + listsPackages()]),
         resumable('refusal', []),
         resumable('end_turn', [says('test_login failed.')]),
     );
@@ -589,13 +590,15 @@ test('an outcome given while the refused run went on waits again for a call the 
     }
 
     foreach (asyncRun($api, $tools, $thread, message: ['role' => 'user', 'content' => 'Something refused.']) as $reply) {
-        count($api->requests) === 2 && $thread->finish('toolu_api', ASYNC_OUTCOME);
+        count($api->requests) === 2 && $thread->progress('toolu_api', '120 of 228 done. FAILED test_login');
+        count($api->requests) === 3 && $thread->finish('toolu_api', 'The other 108 passed.');
     }
 
     $thread->send(['role' => 'user', 'content' => 'And now?']);
 
-    expect($api->histories[4])->toHaveCount(4)
-        ->and($api->histories[4][2]['content'])->toBe([resultOf('toolu_api', ASYNC_OUTCOME)]);
+    // the update too, which the outcome alone doesn't repeat
+    expect($api->histories[5])->toHaveCount(4)
+        ->and($api->histories[5][2]['content'])->toBe([resultOf('toolu_api', "120 of 228 done. FAILED test_login\nThe other 108 passed.")]);
 });
 
 test('an outcome given after the caller left a turn taken over is in getParams()', function (bool $thread) {
@@ -624,3 +627,140 @@ test('no message follows a turn a server tool paused, a refusal right after it i
         ->and($runner->getParams()['messages'])->toHaveCount(4)
         ->and($runner->getParams()['messages'][3]['content'])->toBe([$search]);
 })->with(['paused' => [null], 'refused' => [fn (): array => resumable('refusal', [])]]);
+
+test('an update in getParams() handed back to the run isn\'t sent twice', function (bool $thread, string|array $update) {
+    $api = new AsyncToolsApi(resumable('tool_use', [runsTests()]), resumable('tool_use', [waits()]), resumable('end_turn', [says('Halfway.')]));
+    $thread = $thread ? asyncThread($api) : false;
+    $runner = asyncRun($api, thread: $thread);
+    $runner->runUntilDone();
+    $runner->progress('toolu_api', $update);
+    $runner->setMessagesParams(fn (array $parameters): array => ['max_tokens' => 2048] + $parameters);
+    $runner->finish('toolu_api', ASYNC_OUTCOME);
+
+    // the update is in the messages, and only the outcome still to come
+    expect(substr_count(json_encode($runner->getParams()['messages']), '120 of 228 done.'))->toBe(1);
+})->with(['threaded' => [true], 'without a thread' => [false]])->with(['text' => ['120 of 228 done.'], 'blocks' => [[says('120 of 228 done.')]]]);
+
+test('an outcome whose text a first result ends with is still an outcome', function (bool $thread) {
+    $api = new AsyncToolsApi(resumable('tool_use', [runsTests()]), resumable('end_turn', [says('It failed.')]));
+    $runner = null;
+    $tool = Tool::make('run_tests', function (string $package, ToolCall $call) use (&$runner): ToolRunning {
+        // an exit code
+        $runner->finish($call->id, 1);
+
+        return new ToolRunning('Started job 1');
+    });
+    $runner = asyncRun($api, [$tool, new WaitTool], $thread);
+
+    foreach ($runner as $reply) {
+        $results = $runner->generateToolResponse();
+        $results === null || $runner->setMessagesParams(['messages' => [...$runner->getParams()['messages'], $reply, $results]]);
+    }
+
+    expect(lastSent($api, 1)['content'])->toBe([resultOf('toolu_api', '1')]);
+})->with(['threaded' => [true], 'without a thread' => [false]]);
+
+test('an update whose text the first result ends with goes after it all the same', function () {
+    $api = new AsyncToolsApi(resumable('tool_use', [runsTests()]), resumable('tool_use', [listsPackages()]), resumable('end_turn', [says('Running.')]));
+    $runner = null;
+    $tool = Tool::make('run_tests', function (string $package, ToolCall $call) use (&$runner): ToolRunning {
+        $runner->progress($call->id, 0);
+
+        return new ToolRunning('Started job 10');
+    });
+    $runner = asyncRun($api, [$tool, packagesTool(), new WaitTool], false);
+
+    foreach ($runner as $reply) {
+        $results = $runner->generateToolResponse();
+        $results === null || $runner->setMessagesParams(['messages' => [...$runner->getParams()['messages'], $reply, $results]]);
+    }
+
+    expect(lastSent($api, 2)['content'])->toBe([resultOf('toolu_api', '0', 'running'), resultOf('toolu_list', 'api, web')]);
+});
+
+test('an outcome given before a run over a paused history starts waits for the turn after the pause', function (bool $thread) {
+    $search = ['type' => 'server_tool_use', 'id' => 'srvtoolu_1', 'name' => 'web_search', 'input' => ['query' => 'x']];
+    $found = ['type' => 'web_search_tool_result', 'tool_use_id' => 'srvtoolu_1', 'content' => []];
+    $api = new AsyncToolsApi(resumable('tool_use', [runsTests()]), resumable('pause_turn', [$search]), resumable('end_turn', [$found, says('Found it.')]), resumable('end_turn', [says('test_login failed.')]));
+    $first = asyncRun($api, thread: $thread, maxIterations: 2);
+    $first->runUntilDone();
+    $parameters = $first->getParams();
+    $runner = asyncRun($api, thread: $thread, message: null, parameters: ['messages' => $parameters['messages']]);
+
+    expect($runner->finish('toolu_api', ASYNC_OUTCOME))->toBeTrue()
+        ->and($runner->runUntilDone()->content[0]->text)->toBe('test_login failed.')
+        ->and($api->histories[2])->toHaveCount(4)
+        ->and(lastSent($api, 3)['content'])->toBe([resultOf('toolu_api', ASYNC_OUTCOME)]);
+})->with(['threaded' => [true], 'without a thread' => [false]]);
+
+test('an outcome given before a run\'s first request waits again when the run is refused', function () {
+    $api = new AsyncToolsApi(
+        resumable('max_tokens', [runsTests(), says('The tests')], 'token-1', cut: 3),
+        resumable('tool_use', [listsPackages()]),
+        resumable('refusal', []),
+        resumable('end_turn', [says('test_login failed.')]),
+    );
+    $tools = [slowTool(), packagesTool(), new WaitTool(600)];
+    $thread = asyncThread($api, ['resumption' => ['type' => 'enabled'], 'tools' => $tools]);
+
+    foreach (asyncRun($api, $tools, $thread, stream: true, eager: true) as $stream) {
+        $stream->finalMessage();
+    }
+
+    $runner = asyncRun($api, $tools, $thread, message: ['role' => 'user', 'content' => 'Something refused.']);
+    expect($runner->finish('toolu_api', ASYNC_OUTCOME))->toBeTrue();
+    $runner->runUntilDone();
+    $thread->send(['role' => 'user', 'content' => 'And now?']);
+
+    expect($api->histories[3][2]['content'])->toBe([resultOf('toolu_api', ASYNC_OUTCOME)]);
+});
+
+test('such an outcome refused a second time is withheld, however far the run it went with had come', function () {
+    $refusal = resumable('refusal', []);
+    $api = new AsyncToolsApi(
+        resumable('max_tokens', [runsTests(), says('The tests')], 'token-1', cut: 3),
+        $refusal,
+        resumable('tool_use', [listsPackages()]),
+        $refusal,
+        resumable('end_turn', [says('Withheld.')]),
+    );
+    $tools = [slowTool(), packagesTool(), new WaitTool(600)];
+    $thread = asyncThread($api, ['resumption' => ['type' => 'enabled'], 'tools' => $tools]);
+
+    foreach (asyncRun($api, $tools, $thread, stream: true, eager: true) as $stream) {
+        $stream->finalMessage();
+    }
+
+    $thread->finish('toolu_api', ASYNC_OUTCOME);
+    asyncRun($api, $tools, $thread, message: ['role' => 'user', 'content' => 'Something refused.'])->runUntilDone();
+    asyncRun($api, $tools, $thread, message: ['role' => 'user', 'content' => 'Something else.'])->runUntilDone();
+    $thread->send(['role' => 'user', 'content' => 'And now?']);
+
+    expect($api->histories[2][2]['content'])->toBe([resultOf('toolu_api', ASYNC_OUTCOME)])
+        ->and($api->histories[4][2]['content'][0]['content'])->toContain('Its output was withheld');
+});
+
+test('a run over a thread built from a paused history goes on with the turn, whatever came of a call', function (Closure $came) {
+    $search = ['type' => 'server_tool_use', 'id' => 'srvtoolu_1', 'name' => 'web_search', 'input' => ['query' => 'x']];
+    $found = ['type' => 'web_search_tool_result', 'tool_use_id' => 'srvtoolu_1', 'content' => []];
+    $api = new AsyncToolsApi(resumable('tool_use', [runsTests()]), resumable('pause_turn', [$search]), resumable('end_turn', [$found, says('Found it.')]));
+    $first = asyncRun($api, thread: false, maxIterations: 2);
+    $first->runUntilDone();
+    $thread = asyncThread($api, ['messages' => $first->getParams()['messages']]);
+    $came($thread);
+
+    expect(asyncRun($api, thread: $thread, message: null)->runUntilDone()->content[1]->text)->toBe('Found it.')
+        ->and($api->histories[2])->toHaveCount(4);
+})->with(['nothing' => [fn (): Closure => fn (): null => null], 'an update' => [fn (): Closure => fn (MessageThread $thread): bool => $thread->progress('toolu_api', '120 of 228 done.')]]);
+
+test('a run that an outcome alone began, refused after its first turn, ends the call without it', function () {
+    $api = new AsyncToolsApi(...upToTheWait(resumable('tool_use', [runsTests('web')]), resumable('refusal', []), resumable('end_turn', [says('It was withheld.')])));
+    $thread = waitingThread($api);
+    $thread->finish('toolu_api', 'something refused');
+
+    expect(asyncRun($api, thread: $thread, message: null)->runUntilDone()->stop_reason)->toBe('refusal')
+        ->and($thread->messages())->toHaveCount(4);
+    $thread->send();
+
+    expect(lastSent($api, 4)['content'])->toBe([resultOf('toolu_wait', NEWS), resultOf('toolu_api', 'run_tests: This tool call has finished. Its output was withheld.')]);
+});

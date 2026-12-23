@@ -454,3 +454,19 @@ test('updates of such a call that come while a stream is dropped join the ones i
 
     expect(end($api->histories[3])['content'][0]['content'])->toBe("60 of 228 done.\n120 of 228 done.");
 });
+
+test('a fork between a call and its result has it answered anew, with a job of its own', function (bool $sent) {
+    $api = new AsyncToolsApi(...upToTheWait(resumable('end_turn', [says('Failed.')]), resumable('end_turn', [says('Running again.')]), resumable('end_turn', [says('Passed.')])));
+    $thread = waitingThread($api);
+    // one more turn, so the requests below are the same ones either way
+    $sent || $thread->send(['role' => 'user', 'content' => 'How far is it?']);
+    $thread->finish('toolu_api', ASYNC_OUTCOME);
+    $sent && $thread->send();
+    $fork = $thread->fork(2);
+    $fork->send(['role' => 'user', 'content' => [resultOf('toolu_api', 'Started job 2 after the fix.', 'running')]]);
+
+    expect(end($api->histories[3])['content'])->toBe([resultOf('toolu_api', 'Started job 2 after the fix.', 'running')])
+        ->and($fork->finish('toolu_api', 'All passed.'))->toBeTrue();
+    $fork->send();
+    expect(end($api->histories[4])['content'])->toBe([resultOf('toolu_api', 'All passed.')]);
+})->with(['its outcome sent' => [true], 'its outcome waiting' => [false]]);
